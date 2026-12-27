@@ -25,11 +25,31 @@ export class ShipAssets {
   readonly glass: MeshStandardMaterial;
   readonly lights: MeshBasicMaterial;
 
-  constructor(readonly glow: Texture) {
+  /**
+   * @param environment what the metal reflects (see buildEnvironment); omit for plain lit surfaces
+   */
+  constructor(
+    readonly glow: Texture,
+    environment: Texture | null = null,
+  ) {
     this.panel = panelTexture();
-    this.hull = new MeshStandardMaterial({ vertexColors: true, map: this.panel, metalness: 0.3, roughness: 0.5 });
-    this.glass = new MeshStandardMaterial({ color: 0x0b1622, metalness: 0.3, roughness: 0.06, emissive: 0x050d16 });
+    this.hull = new MeshStandardMaterial({ vertexColors: true, map: this.panel, metalness: 0.5, roughness: 0.46, envMap: environment });
+    this.glass = new MeshStandardMaterial({ color: 0x0b1622, metalness: 0.4, roughness: 0.05, emissive: 0x050d16, envMap: environment });
     this.lights = new MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: DoubleSide });
+  }
+
+  /**
+   * Turns the reflected sky so its sun lines up with the real one.
+   * @param toSun unit vector from the viewer's neighbourhood to the sun
+   * @param sunlight 0 in a planet's shadow, 1 in full sun
+   */
+  setSun(toSun: Vector3, sunlight: number): void {
+    const turn = Math.atan2(-toSun.z, toSun.x);
+    this.hull.envMapRotation.y = turn;
+    this.glass.envMapRotation.y = turn;
+    const strength = 0.2 + 0.8 * sunlight;
+    this.hull.envMapIntensity = strength;
+    this.glass.envMapIntensity = strength * 1.3;
   }
 
   dispose(): void {

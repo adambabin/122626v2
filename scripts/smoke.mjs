@@ -1,7 +1,11 @@
 // End-to-end smoke test. Serves the production build, boots the game in
 // headless Chromium at an iPhone-landscape viewport and plays through the core
-// loop: launch, steer, dock, station screens, map, cruise drive, pause, save,
-// and finally an offline reload from the service worker cache.
+// loop: launch, steer, sound, dock, station screens, map, cruise drive, the
+// in-flight ship screen, cockpit view, pause, save, and finally an offline
+// reload from the service worker cache.
+//
+// Screens are opened and closed by touch, every way the game offers, because
+// "I could not get out of that screen" is the bug this most needs to catch.
 //
 //   npm run build && npm run test:e2e
 //
@@ -70,6 +74,9 @@ try {
     }
   };
 
+  /** A finger tap, which is how the game is played. Fails if the control is hidden or covered. */
+  const tap = (selector) => page.locator(selector).first().tap({ timeout: 10_000 });
+
   const step = async (name, run) => {
     const start = Date.now();
     try {
@@ -89,9 +96,27 @@ try {
   });
 
   await step('launches into flight', async () => {
-    await page.locator('.title .pill.primary').click();
+    await page.locator('.title .pill.primary').tap();
     await until((s) => s.mode === 'flight' && s.speed > 50, 'ship never got under way');
     await page.screenshot({ path: `${shots}smoke-flight.png` });
+  });
+
+  await step('plays sound from the first tap, and mutes', async () => {
+    const audio = () => page.evaluate(() => window.vg18.debugAudio());
+    const start = Date.now();
+    while (!(await audio()).ready && Date.now() - start < 10_000) await wait(250);
+    await wait(1500);
+    let level = await audio();
+    expect(level.ready && level.rms > 0.005, `no sound after the first tap (${JSON.stringify(level)})`);
+    await tap('.btn-pause');
+    await tap('.chip:has-text("Sound on")');
+    await wait(700);
+    level = await audio();
+    expect(level.muted && level.rms < 0.002, `mute did not silence the game (${JSON.stringify(level)})`);
+    await tap('.chip:has-text("Sound off")');
+    await tap('.overlay .pill:has-text("Resume")');
+    await until((s) => !s.paused, 'did not resume after the sound check');
+    expect(!(await audio()).muted, 'sound stayed muted');
   });
 
   await step('steers with the touch stick', async () => {
@@ -117,17 +142,55 @@ try {
     }
     await page.locator('.panel-body .pill', { hasText: 'Accept' }).first().click();
     await page.screenshot({ path: `${shots}smoke-station.png` });
-    await page.locator('.panel-head .pill', { hasText: 'Launch' }).click();
+    await tap('.float-action:has-text("Launch")');
     await until((s) => s.mode === 'flight', 'did not launch from the station');
   });
 
-  await step('opens the map and sets a course', async () => {
-    await page.keyboard.press('KeyM');
-    await page.locator('.map-item').first().waitFor();
+  await step('opens the map and closes it four different ways', async () => {
+    const openMap = async () => {
+      await tap('.btn-small[aria-label="System map"]');
+      await until((s) => s.map && s.paused, 'map did not open');
+    };
+    const closed = (how) => until((s) => !s.map && !s.paused && s.mode === 'flight', `map did not close with ${how}`, 5_000);
+    await openMap();
     await page.screenshot({ path: `${shots}smoke-map.png` });
-    await page.locator('.map-item', { hasText: 'Tempest' }).first().click();
-    await page.locator('.map-info .pill', { hasText: 'Set course' }).click();
-    await until((s) => s.nav !== null, 'course was not set');
+    await tap('.close[aria-label="Close map"]');
+    await closed('the close button');
+    await openMap();
+    await tap('.map-foot .pill');
+    await closed('"Back to flight"');
+    await openMap();
+    await page.keyboard.press('Escape');
+    await closed('Escape');
+    await page.keyboard.press('KeyM');
+    await until((s) => s.map, 'map did not open with M');
+    await page.keyboard.press('KeyM');
+    await closed('M');
+  });
+
+  await step('sets a course from the map', async () => {
+    await tap('.btn-small[aria-label="System map"]');
+    await page.locator('.map-item').first().waitFor();
+    await page.locator('.map-item', { hasText: 'Tempest' }).first().tap();
+    await tap('.map-info .pill:has-text("Set course")');
+    await until((s) => s.nav !== null && !s.map && !s.paused, 'course was not set, or the map stayed open');
+  });
+
+  await step('opens the ship screen in flight and changes the ship', async () => {
+    await tap('.btn-small[aria-label="Ship and upgrades"]');
+    await until((s) => s.shipView && s.paused, 'ship screen did not open');
+    for (const tab of ['shipyard', 'upgrades', 'overview']) {
+      await tap(`.tab[data-tab="${tab}"]`);
+      await wait(150);
+    }
+    expect(await page.locator('.tab[data-tab="market"]').isHidden(), 'the market should only be offered when docked');
+    await page.screenshot({ path: `${shots}smoke-ship.png` });
+    await tap('.float-action:has-text("Back to flight")');
+    await until((s) => !s.shipView && !s.paused && s.mode === 'flight', 'ship screen did not close');
+    await page.keyboard.press('KeyU');
+    await until((s) => s.shipView, 'ship screen did not open with U');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'ship screen did not close with Escape');
   });
 
   await step('crosses space on the cruise drive', async () => {
@@ -138,15 +201,48 @@ try {
     await until((s) => !s.cruising, 'cruise drive never disengaged');
   });
 
-  await step('cycles cameras, pauses and resumes', async () => {
-    for (let i = 0; i < 3; i++) {
-      await page.keyboard.press('KeyC');
-      await wait(200);
-    }
+  await step('flies from the cockpit', async () => {
+    await until((s) => s.camera === 0, 'expected to start in the chase view', 2_000);
+    await tap('.btn-small[aria-label="Change view"]');
+    await tap('.btn-small[aria-label="Change view"]');
+    await until((s) => s.camera === 2, 'cockpit view was not reached');
+    await wait(600);
+    expect(await page.locator('.hud-speed').isHidden(), 'in the cockpit the speed belongs on the dashboard, not on screen');
+    await page.screenshot({ path: `${shots}smoke-cockpit.png` });
+    await tap('.btn-small[aria-label="Change view"]');
+    await until((s) => s.camera === 0, 'did not return to the chase view');
+  });
+
+  await step('pauses and resumes every way on offer', async () => {
+    const paused = () => until((s) => s.paused && s.menu, 'did not pause', 5_000);
+    const resumed = (how) => until((s) => !s.paused && !s.menu, `did not resume with ${how}`, 5_000);
+    await tap('.btn-pause');
+    await paused();
+    await page.screenshot({ path: `${shots}smoke-pause.png` });
+    await tap('.overlay .pill:has-text("Resume")');
+    await resumed('Resume');
+    await tap('.btn-pause');
+    await paused();
+    await page.touchscreen.tap(30, 30); // anywhere outside the sheet
+    await resumed('a tap outside the sheet');
+    await tap('.btn-pause');
+    await paused();
+    await tap('.panel-head .close');
+    await resumed('the close button');
     await page.keyboard.press('Escape');
-    await until((s) => s.paused, 'did not pause');
-    await page.locator('.overlay .pill', { hasText: 'Resume' }).click();
-    await until((s) => !s.paused, 'did not resume');
+    await paused();
+    await page.keyboard.press('Escape');
+    await resumed('Escape');
+    // Settings and help are one step in: the arrow goes back a step, the cross straight to flight.
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await page.locator('.panel h2', { hasText: 'Settings' }).waitFor();
+    await tap('.panel-head .tool[aria-label="Back"]');
+    await page.locator('.overlay .pill', { hasText: 'Resume' }).waitFor();
+    await tap('.tile:has-text("How to fly")');
+    await page.locator('.panel h2', { hasText: 'How to Fly' }).waitFor();
+    await tap('.panel-head .close');
+    await resumed('the close button in How to fly');
   });
 
   await step('saves progress', async () => {

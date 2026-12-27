@@ -120,6 +120,8 @@ function expectValid(save: SaveData): void {
     expect(volume).toBeLessThanOrEqual(1);
   }
   expect([0, 1, 2]).toContain(s.camera);
+  expect(['minimal', 'full']).toContain(s.hud);
+  expect(typeof s.muted).toBe('boolean');
   // Must survive storage unchanged.
   expect(JSON.parse(JSON.stringify(save))).toEqual(save);
 }
@@ -144,7 +146,7 @@ function richSave(): SaveData {
   save.kills = 9;
   save.playTime = 5432.1;
   save.tutorial = true;
-  save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, quality: 'high', sfx: 0.4, music: 0, camera: 2 };
+  save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, quality: 'high', sfx: 0.4, music: 0, camera: 2, hud: 'full', muted: true };
   return save;
 }
 
@@ -325,8 +327,13 @@ describe('sanitizeSave', () => {
   });
 
   it('sanitises every setting independently', () => {
-    const s = sanitizeSave({ settings: { control: 'tilt', invertY: 'yes', sensitivity: 9, assist: false, rollButtons: 1, quality: 'low', sfx: -1, music: 0.25, camera: 1.6 } }).settings;
-    expect(s).toEqual({ control: 'tilt', invertY: false, sensitivity: 1.5, assist: false, rollButtons: false, quality: 'low', sfx: 0, music: 0.25, camera: 2 });
+    const s = sanitizeSave({ settings: { control: 'tilt', invertY: 'yes', sensitivity: 9, assist: false, rollButtons: 1, quality: 'low', sfx: -1, music: 0.25, camera: 1.6, hud: 'full', muted: 'no' } }).settings;
+    expect(s).toEqual({ control: 'tilt', invertY: false, sensitivity: 1.5, assist: false, rollButtons: false, quality: 'low', sfx: 0, music: 0.25, camera: 2, hud: 'full', muted: false });
+    // A save from before these settings existed gets the defaults: minimal display, sound on.
+    const old = sanitizeSave({ settings: { control: 'tilt', sfx: 0.3 } }).settings;
+    expect(old.hud).toBe('minimal');
+    expect(old.muted).toBe(false);
+    expect(sanitizeSave({ settings: { hud: 'everything', muted: true } }).settings).toMatchObject({ hud: 'minimal', muted: true });
     expect(sanitizeSave({ settings: { control: 'joystick', quality: 'ultra', camera: -4, sensitivity: 0.1 } }).settings).toEqual({ ...DEFAULT_SETTINGS, sensitivity: 0.5 });
   });
 

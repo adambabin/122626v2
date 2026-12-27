@@ -18,18 +18,26 @@ For full screen, tap **Share → Add to Home Screen** and start it from the icon
 | Control | What it does |
 | --- | --- |
 | Left thumb (drag anywhere on the left) | Steer. Pull down to climb; "Invert pitch" in Settings flips it. |
-| THR strip (far left) | Set speed |
-| FIRE / MSL | Lasers / homing missile at the locked target |
-| BOOST / BRAKE | Afterburner (uses power) / retro-thrust |
-| CRUISE | Cruise drive for crossing the system. Set a course on the MAP and it steers itself and drops out on arrival. |
-| DOCK | Appears when you are slow and close to a station |
-| TGT / FA / CAM / MAP / II | Cycle targets, toggle flight assist (off = Newtonian drift), change camera (chase, wide, cockpit), system map, pause |
+| Strip on the far left | Set speed |
+| Fire, boost, brake (bottom right) | Lasers; afterburner (uses power); retro-thrust |
+| Missile, target (above them) | Only on screen while hostiles are near. Homing missile at the locked target; cycle targets. |
+| Cruise (bottom centre) | Cruise drive for crossing the system. Set a course on the map and it steers itself and drops out on arrival. |
+| Dock | Appears when you are slow and close to a station |
+| Ship (top right) | Your ship: parts, upgrades and paint, without docking. Repairs, missiles and trading stay station services. |
+| View | Chase, wide, or the cockpit, where the readouts move onto the dashboard |
+| Map | System map. Close it with the cross, "Back to flight", or by setting a course. |
+| Pause | Resume with the big button, the cross, or a tap outside the sheet |
+
+The screen stays as empty as it can: gauges show while they are changing, the
+scope while hostiles are near, the course while one is set. **Settings → Flight
+display → Full** keeps everything up, and adds the flight-assist button.
 
 Settings also offers **tilt steering** (hold the phone like a wheel), steering
-sensitivity, optional roll buttons, graphics quality and volume.
+sensitivity, optional roll buttons, graphics quality, volume and a sound test.
 A keyboard works too, for testing on a computer: WASD/arrows steer, R/F
 throttle, Shift boost, X brake, Space fire, B missile, J cruise, T target,
-C camera, M map, G dock, V flight assist, Esc pause.
+C view, M map, U ship, G dock, V flight assist, Esc pause — and Esc again
+backs out of whatever is open.
 
 What there is to do:
 
@@ -70,13 +78,16 @@ src/
   main.ts            entry: loading screen, page behaviour, service worker
   game.ts            the game loop and state machine (title, flight, docked, dead)
   engine/            renderer (three depth-separated passes), GPU texture baking,
-                     quality profiles + dynamic resolution, seeded RNG
+                     reflection environment, quality profiles + dynamic
+                     resolution, seeded RNG
   world/             data.ts (the whole star system as plain data), planets, sun,
                      sky, asteroid fields, stations, traffic, landmarks
   ship/              parts and stats, flight model, procedural ship geometry
-  systems/           input, camera, combat, racing, audio, effects, economy,
-                     missions, progress (all buying/selling/reward rules), save
-  ui/                HUD, menus, system map, station screens (plain DOM + CSS)
+  systems/           input, camera, cockpit (modelled, with live instruments),
+                     combat, racing, audio, effects, economy, missions,
+                     progress (all buying/selling/reward rules), save
+  ui/                HUD, menus, system map, station and ship screens, icons
+                     (plain DOM + CSS)
 tests/               unit tests for the rule and simulation modules
 scripts/smoke.mjs    end-to-end test
 public/              manifest, icons, service worker

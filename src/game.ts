@@ -1,14 +1,16 @@
 import { Color, DirectionalLight, HemisphereLight, Matrix4, Quaternion, Vector3 } from 'three';
 import { Baker } from './engine/bake';
+import { buildEnvironment } from './engine/environment';
 import { qualityProfile, type QualityProfile } from './engine/quality';
 import { Renderer } from './engine/renderer';
-import { Rng } from './engine/rng';
+import { damp, Rng } from './engine/rng';
 import { flareTexture, glowTexture } from './engine/textures';
 import { bounce, ShipState, steerToward, stepFlight, type FlightEnv } from './ship/flight';
 import { computeStats, type ShipStats } from './ship/parts';
 import { ShipAssets, ShipModel } from './ship/shipmesh';
 import { Audio } from './systems/audio';
 import { CAMERA_MODES, CameraRig } from './systems/camera';
+import type { DashData } from './systems/cockpit';
 import { Combat, type Pirate, type PlayerCombatant } from './systems/combat';
 import { marketDay } from './systems/economy';
 import { Effects } from './systems/fx';
@@ -134,6 +136,8 @@ export class Game {
   readonly player = new Player();
   private mode: Mode = 'title';
   private paused = false;
+  /** Paused with the camera circling the ship (the in-flight ship screen). */
+  private shipView = false;
   private loaded = false;
   private last = 0;
   private time = 0;
@@ -161,6 +165,25 @@ export class Game {
   private readonly bountyCooldown = new Map<string, number>();
   private readonly rng = new Rng(Date.now() & 0xffff);
   private readonly blips: RadarBlip[] = Array.from({ length: 32 }, () => ({ x: 0, y: 0, z: 0, kind: 0 as const }));
+  /** What the cockpit instruments show; refilled in place, never reallocated. */
+  private readonly dash: DashData = {
+    speed: 0,
+    speedFraction: 0,
+    throttle: 0,
+    status: '',
+    navName: null,
+    navSub: '',
+    shield: 1,
+    hull: 1,
+    energy: 1,
+    missiles: 0,
+    targetName: null,
+    targetShield: 0,
+    targetHull: 0,
+    warning: null,
+    blips: this.blips,
+    blipCount: 0,
+  };
   private readonly discoveredSet = new Set<string>();
   private nearSphere: Sphere | null = null;
   private altitude = Infinity;
@@ -212,7 +235,7 @@ export class Game {
 
     progress(0.82, 'Raising stations');
     await nextFrame();
-    this.assets = new ShipAssets(glow);
+    this.assets = new ShipAssets(glow, buildEnvironment(r.gl));
     this.stations = new Stations(r.nearScene, this.assets);
     this.pois = new Pois(r.nearScene, r.farScene, this.assets, glow);
     this.fx = new Effects(r.nearScene, glow, profile.dustCount, r.pixelRatio);
@@ -259,11 +282,12 @@ export class Game {
     p.model = new ShipModel(this.assets, this.save.ship);
     r.nearScene.add(p.model.group);
     r.nearScene.add(this.sunLight, this.shine, this.fill, this.hemi);
-    this.cameraRig = new CameraRig(r);
+    this.cameraRig = new CameraRig(r, glow);
     this.cameraRig.mode = this.save.settings.camera;
     this.shipChanged();
 
     // UI.
+    this.ui.appendChild(el('div', 'vignette'));
     this.hud = new Hud(this.ui);
     this.input = new Input(this.ui, this.save.settings);
     this.buildMenus();
@@ -298,12 +322,17 @@ export class Game {
   }
 
   private buildMenus(): void {
-    const sound = (kind: 'click' | 'buy' | 'deny') => {
+    const sound = (kind: 'click' | 'buy' | 'deny' | 'test') => {
       this.audio.unlock();
       if (kind === 'click') this.audio.click();
       else if (kind === 'buy') this.audio.buy();
-      else this.audio.deny();
+      else if (kind === 'test') {
+        // The first tap may still be waking the phone's audio; play once it is up.
+        if (this.audio.ready) this.audio.chime();
+        else window.setTimeout(() => this.audio.chime(), 250);
+      } else this.audio.deny();
     };
+    this.audio.onChange = () => this.menus.soundChanged();
     this.menus = new Menus(this.ui, {
       settings: () => this.save.settings,
       settingsChanged: () => {
@@ -320,6 +349,8 @@ export class Game {
         this.transition(() => this.enterTitle());
       },
       openMap: () => this.openMap(),
+      openShip: () => this.openShip(),
+      soundReady: () => this.audio.ready,
       respawn: () => {
         this.menus.close();
         this.transition(() => {
@@ -351,15 +382,18 @@ export class Game {
         sound('click');
         this.transition(() => this.launch());
       },
+      closeShip: () => this.closeShip(),
       sound,
     });
   }
 
   private bindWindow(): void {
-    // iOS only starts audio from a gesture; any first touch will do.
+    // iOS only starts (or restarts) audio from a gesture, and which events
+    // count has changed between versions: a finger lifting always does.
     const unlock = () => this.audio.unlock();
-    window.addEventListener('pointerdown', unlock, { capture: true });
-    window.addEventListener('keydown', unlock, { capture: true });
+    for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) {
+      window.addEventListener(type, unlock, { capture: true, passive: true });
+    }
 
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
@@ -372,6 +406,23 @@ export class Game {
         this.last = performance.now();
       }
     });
+    window.addEventListener('pageshow', () => this.audio.resume());
+
+    // Keys that close things. Flight keys are handled by Input, but that only
+    // runs while flying, and a menu must never need the mouse to get out of.
+    window.addEventListener('keydown', (event) => {
+      if (event.repeat || event.metaKey || event.ctrlKey) return;
+      const code = event.code;
+      if (code === 'Escape') {
+        if (this.closeTop()) event.preventDefault();
+      } else if (code === 'KeyM' && this.map.open) {
+        this.closeMap();
+      } else if (code === 'KeyU' && this.stationUi.inFlight) {
+        this.closeShip();
+      } else if (code === 'KeyP' && this.paused && this.menus.open) {
+        this.resume();
+      }
+    });
     window.addEventListener('pagehide', () => {
       this.syncSave();
       this.writeSave();
@@ -382,7 +433,7 @@ export class Game {
     let lastX = 0;
     let lastY = 0;
     this.canvas.addEventListener('pointerdown', (event) => {
-      if (this.mode !== 'docked') return;
+      if (this.mode !== 'docked' && !this.shipView) return;
       dragging = event.pointerId;
       lastX = event.clientX;
       lastY = event.clientY;
@@ -427,7 +478,9 @@ export class Game {
     const s = this.save.settings;
     this.input.applySettings(s);
     this.input.flight.assist = s.assist;
+    this.hud.setMode(s.hud);
     this.audio.setVolumes(s.sfx, s.music);
+    this.audio.setMuted(s.muted);
     if (live) {
       const profile = qualityProfile(s.quality, window.devicePixelRatio || 1);
       if (profile.maxPixelRatio !== this.profile.maxPixelRatio || profile.minPixelRatio !== this.profile.minPixelRatio) {
@@ -452,12 +505,16 @@ export class Game {
   private shipChanged(): void {
     const p = this.player;
     const fraction = p.stats ? p.hull / p.stats.hull : this.save.hull;
+    // Refitting in flight keeps shield and power where they were: a new part
+    // must not be a free recharge in the middle of a fight.
+    const shield = p.stats ? p.shield / p.stats.shield : 1;
+    const energy = p.stats ? p.energy / p.stats.energy : 1;
     p.model.setConfig(this.save.ship);
     p.stats = computeStats(this.save.ship, this.save.upgrades);
     p.radius = Math.max(5, p.model.geo.radius * 0.7);
     p.hull = fraction * p.stats.hull;
-    p.shield = p.stats.shield;
-    p.energy = p.stats.energy;
+    p.shield = shield * p.stats.shield;
+    p.energy = energy * p.stats.energy;
     this.cameraRig.setGlow(this.save.ship.glow);
   }
 
@@ -500,6 +557,8 @@ export class Game {
   private enterTitle(): void {
     this.mode = 'title';
     this.paused = false;
+    this.shipView = false;
+    this.audio.setInterior(false);
     this.combat.clear();
     this.racing.abort('');
     this.map.hide();
@@ -577,6 +636,8 @@ export class Game {
     this.syncSave();
     this.mode = 'docked';
     this.paused = false;
+    this.shipView = false;
+    this.audio.setInterior(false);
     this.hud.setVisible(false);
     this.hud.setHint(null);
     this.input.setVisible(false);
@@ -596,16 +657,43 @@ export class Game {
     this.menus.showPause();
   }
 
+  /** Back to flying, from the pause sheet, the map or the ship screen. */
   private resume(): void {
+    const wasShipView = this.shipView;
     this.paused = false;
+    this.shipView = false;
     this.menus.close();
     this.map.hide();
-    this.input.setVisible(this.mode === 'flight');
+    if (this.mode !== 'flight') return;
+    this.stationUi.hide();
+    if (wasShipView) {
+      this.renderer.setViewShift(0);
+      this.cameraRig.reset(this.player.state);
+    }
+    this.hud.setVisible(true);
+    this.input.setVisible(true);
     this.input.clearActions();
     this.last = performance.now();
   }
 
+  /**
+   * Closes whatever is on top (Escape). Returns false when there was nothing
+   * to close, so the key can go on to mean "pause".
+   */
+  private closeTop(): boolean {
+    if (this.map.open) {
+      this.closeMap();
+      return true;
+    }
+    if (this.stationUi.inFlight) {
+      this.closeShip();
+      return true;
+    }
+    return this.menus.back();
+  }
+
   private openMap(): void {
+    if (this.mode !== 'flight') return;
     const p = this.player;
     this.menus.close();
     this.paused = true;
@@ -623,6 +711,31 @@ export class Game {
 
   private closeMap(): void {
     this.map.hide();
+    this.resume();
+  }
+
+  /** The ship screen, straight from flight: the game holds while the camera circles the ship. */
+  private openShip(): void {
+    if (this.mode !== 'flight') return;
+    const p = this.player;
+    this.syncSave();
+    this.menus.close();
+    this.paused = true;
+    this.shipView = true;
+    this.input.setVisible(false);
+    this.hud.setVisible(false);
+    this.audio.engine(0, 0, 0, false);
+    p.model.setExteriorVisible(true);
+    this.renderer.setViewShift(VIEW_SHIFT);
+    // Start on the rear quarter, the side of the ship the chase camera shows.
+    this.cameraRig.orbitYaw = Math.atan2(-p.state.forward.x, -p.state.forward.z) + 0.7;
+    this.cameraRig.orbitPitch = 0.24;
+    this.orbitDragged = 0;
+    this.stationUi.showShip();
+  }
+
+  private closeShip(): void {
+    this.writeSave();
     this.resume();
   }
 
@@ -663,11 +776,17 @@ export class Game {
       this.updateCameraAndWorld(dt);
       if (this.mode === 'flight') this.updateHud(dt);
       this.audio.music(dt);
+    } else if (this.shipView) {
+      // The world holds still; only the camera moves.
+      this.orbitDragged = Math.max(0, this.orbitDragged - dt);
+      this.updateCameraAndWorld(dt, true);
     }
     r.render();
   };
 
-  private updateCameraAndWorld(dt: number): void {
+  /** @param frozen move the camera only: the world's clocks stand still */
+  private updateCameraAndWorld(cameraDt: number, frozen = false): void {
+    const dt = frozen ? 0 : cameraDt;
     const p = this.player;
     const r = this.renderer;
     const state = p.state;
@@ -677,10 +796,10 @@ export class Game {
     p.model.group.position.copy(state.position);
     p.model.group.quaternion.copy(state.quaternion);
 
-    if (this.mode === 'flight' || this.mode === 'dead') {
-      this.cameraRig.update(dt, state, p.model, cruise, this.sunlight);
+    if ((this.mode === 'flight' || this.mode === 'dead') && !this.shipView) {
+      this.cameraRig.update(dt, state, p.model, cruise, this.sunlight, this.input.flight);
     } else {
-      this.cameraRig.orbit(dt, state.position, p.model.geo.radius, this.orbitDragged <= 0);
+      this.cameraRig.orbit(cameraDt, state.position, p.model.geo.radius, this.orbitDragged <= 0);
     }
     const camera = r.camera;
 
@@ -689,6 +808,15 @@ export class Game {
     const toSun = tmpA.copy(state.position).multiplyScalar(-1).normalize();
     this.sunLight.position.copy(toSun);
     this.sunLight.intensity = 3 * this.sunlight;
+    this.assets.setSun(toSun, this.sunlight);
+
+    // Exposure, as an eye or a camera would set it: stopped down with the sun
+    // in view, opened up in a planet's shadow. Eased, so it reads as adapting.
+    const facing = Math.max(0, tmpB.set(0, 0, -1).applyQuaternion(camera.quaternion).dot(toSun));
+    const apparent = Math.min(1, 220_000 / Math.max(1, state.position.length()));
+    const glare = Math.pow(facing, 8) * this.sunlight * (0.4 + 0.6 * apparent);
+    const exposure = 1 - 0.3 * glare + 0.2 * (1 - this.sunlight);
+    r.gl.toneMappingExposure += (exposure - r.gl.toneMappingExposure) * damp(1.6, cameraDt);
     const near = nearestSphere(state.position);
     this.nearSphere = near.sphere;
     this.altitude = near.altitude;
@@ -704,7 +832,7 @@ export class Game {
       this.shine.intensity = 0;
     }
     this.fill.position.copy(tmpB.subVectors(camera.position, state.position).normalize());
-    this.fill.intensity = this.mode === 'flight' ? 0.6 : 1.1;
+    this.fill.intensity = this.mode === 'flight' && !this.shipView ? 0.6 : 1.1;
 
     camera.updateMatrixWorld();
     this.sky.update(camera);
@@ -726,6 +854,7 @@ export class Game {
     const p = this.player;
     if (input.consume('pause')) return this.pause();
     if (input.consume('map')) return this.openMap();
+    if (input.consume('ship')) return this.openShip();
     if (input.consume('camera')) {
       const mode = this.cameraRig.cycle();
       this.save.settings.camera = mode;
@@ -765,7 +894,7 @@ export class Game {
         this.audio.click();
         // Inside a mass lock the drive arms and engages by itself once clear.
         if (this.env.massLocked) this.hud.toast(`Cruise armed. ${this.massLockReason()}`);
-        else if (!this.nav) this.hud.toast('Cruise drive spooling. Set a course on the MAP for auto-steer.');
+        else if (!this.nav) this.hud.toast('Cruise drive spooling. Set a course on the map for auto-steer.');
       }
     }
     if (input.consume('dock') && this.dockable) {
@@ -1156,9 +1285,10 @@ export class Game {
       this.hintTimer += dt;
       const hints = [
         'Drag the left side of the screen to steer. Pull down to climb.',
-        'Slide THR to set your speed. Hold BOOST for a burst.',
-        'Open MAP, pick a destination, then press CRUISE to cross the system.',
-        'Slow down near a station and press DOCK to trade, take contracts and build your ship.',
+        'Slide the strip on the left edge to set your speed. Hold {boost} for a burst.',
+        'Open the map {map}, pick a destination, then press {cruise} to cross the system.',
+        'Slow down near a station and press {dock} to trade, take contracts and repair.',
+        'Tap {ship} any time for parts, upgrades and paint. {pause} pauses.',
       ];
       const step = Math.floor(this.hintTimer / 7);
       if (step >= hints.length) {
@@ -1220,25 +1350,46 @@ export class Game {
     if (this.hudTimer > 0) return;
     this.hudTimer = 0.1;
 
+    const settings = this.save.settings;
+    const inCockpit = this.cameraRig.mode === 2;
+    const threat = combat.hostileCount > 0;
     const cruiseState = state.cruising ? 'on' : this.cruiseOn ? 'charging' : this.env.massLocked ? 'locked' : 'off';
-    this.input.setContext(this.dockable !== null, cruiseState, this.save.settings.assist, this.save.missiles);
+    this.input.setContext(this.dockable !== null, cruiseState, settings.assist, this.save.missiles, threat, inCockpit);
+    this.audio.setInterior(inCockpit);
+    hud.setCockpit(inCockpit);
+    hud.setThreat(threat);
     hud.setCredits(this.save.credits);
-    const status = state.cruising ? 'CRUISE' : this.cruiseOn ? (this.env.massLocked ? 'CRUISE ARMED' : 'SPOOLING') : state.boosting ? 'BOOST' : this.save.settings.assist ? 'FLIGHT ASSIST' : 'NEWTONIAN';
+    // Only call out a flight state when it is not the everyday one.
+    const everyday = settings.assist ? (settings.hud === 'full' ? 'FLIGHT ASSIST' : '') : 'NEWTONIAN';
+    const status = state.cruising ? 'CRUISE' : this.cruiseOn ? (this.env.massLocked ? 'CRUISE ARMED' : 'SPOOLING') : state.boosting ? 'BOOST' : everyday;
     hud.setSpeed(state.speed, status);
+    hud.tick();
+    const dash = this.dash;
+    dash.speed = state.speed;
+    dash.speedFraction = state.speed / p.stats.maxSpeed;
+    dash.throttle = this.input.flight.throttle;
+    dash.status = status;
+    dash.shield = p.shield / p.stats.shield;
+    dash.hull = p.hull / p.stats.hull;
+    dash.energy = p.energy / p.stats.energy;
+    dash.missiles = this.save.missiles;
 
+    dash.navName = null;
+    dash.navSub = '';
     if (this.racing.active) {
-      hud.setNav(this.racing.active.def.name, `Gate ${this.racing.next} / ${this.racing.active.gates.length}`);
+      dash.navName = this.racing.active.def.name;
+      dash.navSub = `Gate ${this.racing.next} / ${this.racing.active.gates.length}`;
       hud.setRace(clock(this.racing.elapsed));
     } else {
       hud.setRace(null);
       if (nav) {
         const gap = Math.max(0, pos.distanceTo(nav.pos) - nav.radius);
         const closing = state.velocity.dot(tmpA.subVectors(nav.pos, pos).normalize());
-        hud.setNav(nav.name, closing > 40 ? `${distance(gap)} · ${duration(gap / closing)}` : distance(gap));
-      } else {
-        hud.setNav('No course set', 'Open MAP to choose a destination');
+        dash.navName = nav.name;
+        dash.navSub = closing > 40 ? `${distance(gap)} · ${duration(gap / closing)}` : distance(gap);
       }
     }
+    hud.setNav(dash.navName, dash.navSub);
 
     // Warnings, most urgent first.
     let warning: string | null = null;
@@ -1248,6 +1399,7 @@ export class Game {
     else if (body && this.altitude < Math.max(400, state.speed * 2.5) && state.velocity.dot(tmpA.subVectors(body.center, pos).normalize()) > 60) warning = 'PULL UP';
     else if (p.sinceHit < 2 && combat.hostileCount > 0) warning = 'UNDER FIRE';
     hud.setWarning(warning);
+    dash.warning = warning;
     if (warning && warning !== 'UNDER FIRE') {
       this.warnTimer -= 0.1;
       if (this.warnTimer <= 0) {
@@ -1258,17 +1410,27 @@ export class Game {
       this.warnTimer = 0;
     }
 
-    if (target && target.alive) hud.setTarget(`${target.name} · ${distance(pos.distanceTo(target.position))}`, target.shieldMax ? target.shield / target.shieldMax : 0, target.hull / target.hullMax);
-    else hud.setTarget(null);
+    if (target && target.alive) {
+      dash.targetName = `${target.name} · ${distance(pos.distanceTo(target.position))}`;
+      dash.targetShield = target.shieldMax ? target.shield / target.shieldMax : 0;
+      dash.targetHull = target.hull / target.hullMax;
+      hud.setTarget(dash.targetName, dash.targetShield, dash.targetHull);
+    } else {
+      dash.targetName = null;
+      hud.setTarget(null);
+    }
 
     hud.setMissions(
       this.save.missions.map((m) => ({
         title: m.title,
         detail: m.kind === 'courier' ? duration(m.timeLeft) : m.kind === 'survey' && this.surveyProgress.has(m.id) ? `scanning ${Math.round(((this.surveyProgress.get(m.id) ?? 0) / 6) * 100)}%` : '',
+        // Worth screen space only while it needs attention: a deadline closing in, or a scan under way.
+        urgent: (m.kind === 'courier' && m.timeLeft < 120) || (m.kind === 'survey' && this.surveyProgress.has(m.id)),
       })),
     );
 
-    // Radar.
+    // Radar: on screen when there is a threat, on the dashboard from the pilot's seat.
+    if (!hud.radarShown && !inCockpit) return;
     let count = 0;
     const inverse = tmpQ.copy(state.quaternion).invert();
     const push = (world: Vector3, kind: RadarBlip['kind']) => {
@@ -1285,6 +1447,10 @@ export class Game {
     for (const craft of this.traffic.craft) if (craft.visible) push(craft.position, 1);
     for (const pirate of combat.pirates) push(pirate.position, 0);
     hud.drawRadar(this.blips, count);
+    if (inCockpit) {
+      dash.blipCount = count;
+      this.cameraRig.drawDash(dash);
+    }
   }
 
   // ===========================================================================
@@ -1331,6 +1497,9 @@ export class Game {
       dockable: this.dockable?.def.id ?? null,
       racing: this.racing?.active?.def.id ?? null,
       shipRadius: p.model?.geo.radius ?? 0,
+      shipView: this.shipView,
+      map: this.map?.open ?? false,
+      menu: this.menus?.open ?? false,
       pirates: this.combat?.pirates.map((x) => `${x.mode}:${Math.round(x.position.distanceTo(p.state.position))}:${Math.round(x.hull)}`) ?? [],
       energy: p.energy,
       sunlight: this.sunlight,
@@ -1406,6 +1575,11 @@ export class Game {
 
   debugCredits(amount: number): void {
     this.save.credits += amount;
+  }
+
+  /** What the sound mixer is putting out right now. */
+  debugAudio(): { state: string; rms: number; above250: number; ready: boolean; muted: boolean } {
+    return { ...this.audio.debugLevel(), ready: this.audio.ready, muted: this.audio.isMuted };
   }
 
   /** Tint used by debug screenshots to verify colour management. */

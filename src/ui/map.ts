@@ -1,11 +1,15 @@
 import type { Vector3 } from 'three';
 import { BODIES, bodyById, bodyPosition, FIELDS, navPoints, type NavPoint } from '../world/data';
-import { add, button, clear, clock, distance, el, hex } from './dom';
+import { add, button, clear, clock, distance, el, hex, iconButton, onPress } from './dom';
 
 /**
  * System map: a top-down chart of the Helion system with pan and pinch-zoom,
  * plus a list of known destinations. Selecting one and pressing "Set course"
  * gives the nav computer (and the cruise drive's auto-steer) a target.
+ *
+ * Getting out is deliberately hard to miss: a wide "Back to flight" button
+ * sits under the right thumb at the bottom of the side panel, there is a close
+ * button in the header, and the map key and Escape close it too.
  */
 
 export interface MapState {
@@ -62,16 +66,22 @@ export class MapScreen {
     const panel = el('div', 'panel');
     const head = el('div', 'panel-head');
     head.appendChild(el('h2', '', 'Helion System'));
+    const close = () => {
+      this.host.sound('click');
+      this.host.closeMap();
+    };
     add(
       head,
-      button('pill small', '−', () => this.zoom(1.6)),
-      button('pill small', '+', () => this.zoom(1 / 1.6)),
-      button('pill small', 'Me', () => this.focusPlayer()),
-      button('pill small primary', 'Close', () => this.host.closeMap()),
+      iconButton('tool', 'minus', 'Zoom out', () => this.zoom(1.6)),
+      iconButton('tool', 'plus', 'Zoom in', () => this.zoom(1 / 1.6)),
+      iconButton('tool', 'target', 'Centre on my ship', () => this.focusPlayer()),
+      iconButton('close', 'close', 'Close map', close, { instant: true }),
     );
     const wrap = el('div', 'map-wrap');
     const side = el('div', 'map-side');
-    add(side, this.info, this.list);
+    const foot = el('div', 'map-foot');
+    foot.appendChild(iconButton('pill primary wide', 'play', 'Back to flight', close, { instant: true, text: true }));
+    add(side, this.info, this.list, foot);
     add(wrap, this.canvas, side);
     add(panel, head, wrap);
     this.overlay.appendChild(panel);
@@ -256,7 +266,7 @@ export class MapScreen {
     const row = el('div', 'menu-row');
     const isTarget = state.navTarget === point.id;
     row.appendChild(
-      button(`pill small ${isTarget ? '' : 'primary'}`, isTarget ? 'Clear course' : 'Set course', () => {
+      button(`pill ${isTarget ? '' : 'primary'}`, isTarget ? 'Clear course' : 'Set course', () => {
         this.host.sound('click');
         this.host.setCourse(isTarget ? null : point.id);
         if (!isTarget) this.host.closeMap();
@@ -281,7 +291,7 @@ export class MapScreen {
       item.dataset.id = point.id;
       if (this.selected === point) item.classList.add('on');
       add(item, el('span', '', point.name), el('small', '', distance(Math.max(0, point.pos.distanceTo(state.player) - point.radius))));
-      item.addEventListener('click', () => this.select(point, true));
+      onPress(item, () => this.select(point, true));
       this.list.appendChild(item);
     }
   }

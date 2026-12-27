@@ -1,5 +1,6 @@
 import { clamp } from '../engine/rng';
 import type { FlightInput } from '../ship/flight';
+import { icon, type IconName } from '../ui/icons';
 import type { Settings } from './save';
 
 /**
@@ -8,7 +9,7 @@ import type { Settings } from './save';
  * FlightInput, so the flight model never knows which one is in use.
  */
 
-export type Action = 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist';
+export type Action = 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist' | 'ship';
 
 const STICK_RADIUS = 58;
 const DEAD_ZONE = 0.07;
@@ -46,11 +47,17 @@ interface MotionPermission {
   requestPermission?: () => Promise<'granted' | 'denied' | 'default'>;
 }
 
-function button(parent: HTMLElement, className: string, label: string, aria: string): HTMLButtonElement {
+/** An on-screen control: an icon, optionally with a short caption beside it. */
+function button(parent: HTMLElement, className: string, glyph: IconName, aria: string, caption = ''): HTMLButtonElement {
   const el = document.createElement('button');
   el.type = 'button';
   el.className = `btn ${className}`;
-  el.textContent = label;
+  el.appendChild(icon(glyph));
+  if (caption) {
+    const text = document.createElement('span');
+    text.textContent = caption;
+    el.appendChild(text);
+  }
   el.setAttribute('aria-label', aria);
   parent.appendChild(el);
   return el;
@@ -90,7 +97,11 @@ export class Input {
   private readonly cruiseButton: HTMLButtonElement;
   private readonly assistButton: HTMLButtonElement;
   private readonly missileButton: HTMLButtonElement;
+  private readonly missileCount: HTMLSpanElement;
+  private readonly targetButton: HTMLButtonElement;
   private readonly rollButtons: HTMLButtonElement[] = [];
+  private cruiseState = '';
+  private missilesShown = -1;
 
   // Tilt
   private tiltSteer = 0;
@@ -132,36 +143,41 @@ export class Input {
     this.throttleFill = document.createElement('div');
     this.throttleFill.className = 'throttle-fill';
     this.throttleEl.appendChild(this.throttleFill);
-    const throttleLabel = document.createElement('span');
-    throttleLabel.textContent = 'THR';
-    this.throttleEl.appendChild(throttleLabel);
+    const throttleMark = document.createElement('i');
+    this.throttleEl.appendChild(throttleMark);
     root.appendChild(this.throttleEl);
     this.bindThrottle();
 
     // --- Action buttons ----------------------------------------------------
-    this.hold(button(root, 'btn-fire', 'FIRE', 'Fire lasers'), 'fire');
-    this.hold(button(root, 'btn-boost', 'BOOST', 'Boost'), 'boost');
-    this.hold(button(root, 'btn-brake', 'BRAKE', 'Brake'), 'brake');
-    this.missileButton = button(root, 'btn-missile', 'MSL', 'Launch missile');
+    this.hold(button(root, 'btn-fire', 'fire', 'Fire lasers'), 'fire');
+    this.hold(button(root, 'btn-boost', 'boost', 'Boost'), 'boost');
+    this.hold(button(root, 'btn-brake', 'brake', 'Brake'), 'brake');
+    // Weapons controls only appear when there is something to shoot at.
+    this.missileButton = button(root, 'btn-missile combat-only', 'missile', 'Launch missile');
+    this.missileCount = document.createElement('span');
+    this.missileCount.className = 'count';
+    this.missileButton.appendChild(this.missileCount);
     this.tap(this.missileButton, 'missile');
-    this.cruiseButton = button(root, 'btn-cruise', 'CRUISE', 'Toggle cruise drive');
+    this.targetButton = button(root, 'btn-target combat-only', 'target', 'Next target');
+    this.tap(this.targetButton, 'target');
+    this.cruiseButton = button(root, 'btn-cruise', 'cruise', 'Cruise drive');
     this.tap(this.cruiseButton, 'cruise');
-    this.dockButton = button(root, 'btn-dock', 'DOCK', 'Request docking');
+    this.dockButton = button(root, 'btn-dock', 'dock', 'Dock', 'Dock');
     this.tap(this.dockButton, 'dock');
     this.dockButton.hidden = true;
 
     const top = document.createElement('div');
     top.className = 'top-buttons';
     root.appendChild(top);
-    this.tap(button(top, 'btn-small', 'TGT', 'Cycle target'), 'target');
-    this.assistButton = button(top, 'btn-small', 'FA', 'Toggle flight assist');
+    this.assistButton = button(top, 'btn-small full-only', 'assist', 'Flight assist');
     this.tap(this.assistButton, 'assist');
-    this.tap(button(top, 'btn-small', 'CAM', 'Change camera'), 'camera');
-    this.tap(button(top, 'btn-small', 'MAP', 'Open system map'), 'map');
-    this.tap(button(top, 'btn-small', 'II', 'Pause'), 'pause');
+    this.tap(button(top, 'btn-small', 'ship', 'Ship and upgrades'), 'ship');
+    this.tap(button(top, 'btn-small', 'view', 'Change view'), 'camera');
+    this.tap(button(top, 'btn-small', 'map', 'System map'), 'map');
+    this.tap(button(top, 'btn-small btn-pause', 'pause', 'Pause'), 'pause');
 
-    const rollLeft = button(root, 'btn-roll btn-roll-left', '⟲', 'Roll left');
-    const rollRight = button(root, 'btn-roll btn-roll-right', '⟳', 'Roll right');
+    const rollLeft = button(root, 'btn-roll btn-roll-left', 'rollLeft', 'Roll left');
+    const rollRight = button(root, 'btn-roll btn-roll-right', 'rollRight', 'Roll right');
     this.hold(rollLeft, 'rollLeft');
     this.hold(rollRight, 'rollRight');
     this.rollButtons.push(rollLeft, rollRight);
@@ -280,7 +296,7 @@ export class Input {
   }
 
   private bindKeyboard(): void {
-    const taps: Record<string, Action> = { KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist' };
+    const taps: Record<string, Action> = { KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist', KeyU: 'ship' };
     window.addEventListener('keydown', (event) => {
       if (event.repeat || event.metaKey || event.ctrlKey) return;
       this.keys.add(event.code);
@@ -345,6 +361,7 @@ export class Input {
   applySettings(settings: Settings): void {
     this.settings = settings;
     for (const el of this.rollButtons) el.hidden = !settings.rollButtons;
+    this.root.classList.toggle('full', settings.hud === 'full');
   }
 
   /** True once, when the action was requested since the last call. */
@@ -368,14 +385,25 @@ export class Input {
     }
   }
 
-  /** Reflects game state on the contextual buttons. */
-  setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number): void {
+  /**
+   * Reflects game state on the contextual buttons.
+   * @param combat hostiles are close enough to fight: show the weapons controls
+   * @param cockpit first-person view: keep the bottom-centre buttons clear of the dashboard
+   */
+  setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number, combat: boolean, cockpit: boolean): void {
     if (this.dockButton.hidden === canDock) this.dockButton.hidden = !canDock;
-    const cls = `btn btn-cruise cruise-${cruise}`;
-    if (this.cruiseButton.className !== cls && !this.cruiseButton.classList.contains('down')) this.cruiseButton.className = cls;
+    if (cruise !== this.cruiseState && !this.cruiseButton.classList.contains('down')) {
+      this.cruiseState = cruise;
+      this.cruiseButton.className = `btn btn-cruise cruise-${cruise}`;
+    }
     this.assistButton.classList.toggle('off', !assist);
-    const label = `MSL ${missiles}`;
-    if (this.missileButton.textContent !== label) this.missileButton.textContent = label;
+    this.root.classList.toggle('combat', combat);
+    this.root.classList.toggle('cockpit', cockpit);
+    if (missiles !== this.missilesShown) {
+      this.missilesShown = missiles;
+      this.missileCount.textContent = String(missiles);
+      this.missileButton.classList.toggle('empty', missiles === 0);
+    }
   }
 
   update(dt: number): void {

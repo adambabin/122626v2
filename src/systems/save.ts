@@ -27,6 +27,9 @@ export interface Settings {
   music: number;
   /** Camera mode index, restored on launch. */
   camera: number;
+  /** Minimal shows only what matters right now; full keeps every readout up. */
+  hud: 'minimal' | 'full';
+  muted: boolean;
 }
 
 export interface SaveData {
@@ -64,6 +67,8 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   sfx: 0.8,
   music: 0.5,
   camera: 0,
+  hud: 'minimal',
+  muted: false,
 };
 
 export const STARTING_MISSILES = 4;
@@ -177,6 +182,8 @@ export function sanitizeSave(raw: unknown): SaveData {
     sfx: num(s.sfx, DEFAULT_SETTINGS.sfx, 0, 1),
     music: num(s.music, DEFAULT_SETTINGS.music, 0, 1),
     camera: Math.round(num(s.camera, 0, 0, 2)),
+    hud: s.hud === 'full' ? 'full' : 'minimal',
+    muted: bool(s.muted, false),
   };
   return save;
 }

@@ -30,12 +30,17 @@ import {
 } from '../systems/progress';
 import { MAX_MISSILES, type SaveData } from '../systems/save';
 import { navPointById, type StationDef } from '../world/data';
-import { add, button, clear, credits, duration, el, hex } from './dom';
+import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
 
 /**
- * Docked UI: contracts, commodity market, the modular shipyard, upgrades and
- * services. It sits on the left half of the screen so the player's ship stays
- * in view on the right and every shipyard change is visible immediately.
+ * The ship and station screen. It sits on the left half of the screen so the
+ * player's ship stays in view on the right and every change is visible at once.
+ *
+ * Docked, it offers everything a station does: contracts, the commodity
+ * market, the modular shipyard, upgrades and services. In flight the same
+ * screen opens straight from the ship button with the parts of it that travel
+ * with the ship: an overview, the shipyard and upgrades. Repairs, missiles,
+ * trading and new contracts stay at stations.
  */
 
 export interface StationHost {
@@ -47,15 +52,19 @@ export interface StationHost {
   /** Credits, cargo or contracts changed: refresh and autosave. */
   changed(): void;
   launch(): void;
+  /** Leave the in-flight ship screen. */
+  closeShip(): void;
   sound(kind: 'click' | 'buy' | 'deny'): void;
 }
 
-type Tab = 'contracts' | 'market' | 'shipyard' | 'upgrades';
-const TABS: readonly [Tab, string][] = [
-  ['contracts', 'Contracts'],
-  ['market', 'Market'],
-  ['shipyard', 'Shipyard'],
-  ['upgrades', 'Upgrades'],
+type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'upgrades';
+/** Tab, label, and whether it is offered docked / in flight. */
+const TABS: readonly [Tab, string, boolean, boolean][] = [
+  ['overview', 'Overview', false, true],
+  ['contracts', 'Contracts', true, false],
+  ['market', 'Market', true, false],
+  ['shipyard', 'Shipyard', true, true],
+  ['upgrades', 'Upgrades', true, true],
 ];
 
 export class StationScreen {
@@ -64,11 +73,16 @@ export class StationScreen {
   private readonly creditsEl = el('span', 'credits');
   private readonly tabsEl = el('div', 'tabs');
   private readonly body = el('div', 'panel-body');
+  /** The station docked at, or null when the screen was opened in flight. */
   private station: StationDef | null = null;
   private tab: Tab = 'contracts';
+  private shipTab: Tab = 'shipyard';
   private slot: Slot = 'nose';
   private lot = 1;
   private notes: string[] = [];
+  private readonly closeButton: HTMLButtonElement;
+  private readonly launchButton: HTMLButtonElement;
+  private readonly backButton: HTMLButtonElement;
 
   constructor(
     parent: HTMLElement,
@@ -76,18 +90,27 @@ export class StationScreen {
   ) {
     const panel = el('div', 'panel left');
     const head = el('div', 'panel-head');
-    add(head, this.title, this.creditsEl, button('pill small primary', 'Launch', () => this.host.launch()));
+    const closeShip = () => {
+      this.host.sound('click');
+      this.host.closeShip();
+    };
+    this.closeButton = iconButton('close', 'close', 'Close', closeShip, { instant: true });
+    add(head, this.title, this.creditsEl, this.closeButton);
     for (const [id, label] of TABS) {
       const tab = button('tab', label, () => {
         this.host.sound('click');
         this.tab = id;
+        if (!this.station) this.shipTab = id;
         this.render();
       });
       tab.dataset.tab = id;
       this.tabsEl.appendChild(tab);
     }
     add(panel, head, this.tabsEl, this.body);
-    this.overlay.appendChild(panel);
+    // The way back to flying is always the large button under the right thumb.
+    this.launchButton = iconButton('pill primary float-action', 'play', 'Launch', () => this.host.launch(), { text: true });
+    this.backButton = iconButton('pill primary float-action', 'play', 'Back to flight', closeShip, { instant: true, text: true });
+    add(this.overlay, panel, this.launchButton, this.backButton);
     this.overlay.hidden = true;
     parent.appendChild(this.overlay);
   }
@@ -96,13 +119,40 @@ export class StationScreen {
     return !this.overlay.hidden;
   }
 
+  /** True when the screen is open in flight rather than at a station. */
+  get inFlight(): boolean {
+    return this.open && this.station === null;
+  }
+
   /** @param notes lines to show once at the top (deliveries paid out on arrival, etc.) */
   show(station: StationDef, notes: string[]): void {
     this.station = station;
     this.notes = notes;
     this.tab = 'contracts';
     this.title.textContent = station.name;
+    this.present();
+  }
+
+  /** Opens the parts of the screen that travel with the ship. */
+  showShip(): void {
+    this.station = null;
+    this.notes = [];
+    this.tab = this.shipTab;
+    this.title.textContent = 'Your ship';
+    this.present();
+  }
+
+  private present(): void {
+    const docked = this.station !== null;
+    for (const tab of Array.from(this.tabsEl.children) as HTMLElement[]) {
+      const def = TABS.find((t) => t[0] === tab.dataset.tab)!;
+      tab.hidden = !(docked ? def[2] : def[3]);
+    }
+    this.closeButton.hidden = docked;
+    this.launchButton.hidden = !docked;
+    this.backButton.hidden = docked;
     this.overlay.hidden = false;
+    this.body.scrollTop = 0;
     this.render();
   }
 
@@ -111,14 +161,15 @@ export class StationScreen {
   }
 
   private render(): void {
+    if (!this.open) return;
     const station = this.station;
-    if (!station) return;
     const scroll = this.body.scrollTop;
     this.creditsEl.textContent = credits(this.host.save().credits);
     for (const tab of Array.from(this.tabsEl.children)) tab.classList.toggle('on', (tab as HTMLElement).dataset.tab === this.tab);
     clear(this.body);
-    if (this.tab === 'contracts') this.renderContracts(station);
-    else if (this.tab === 'market') this.renderMarket(station);
+    if (this.tab === 'overview') this.renderOverview();
+    else if (this.tab === 'contracts' && station) this.renderContracts(station);
+    else if (this.tab === 'market' && station) this.renderMarket(station);
     else if (this.tab === 'shipyard') this.renderShipyard();
     else this.renderUpgrades();
     this.body.scrollTop = scroll;
@@ -133,15 +184,51 @@ export class StationScreen {
     this.render();
   }
 
+  // --- Overview (in flight) ----------------------------------------------------
+
+  private renderOverview(): void {
+    const save = this.host.save();
+    const stats = this.host.stats();
+    const body = this.body;
+    const used = cargoUsed(save.cargo) + missionCargo(save.missions);
+
+    const grid = el('div', 'stats');
+    const cell = (label: string, value: string) => {
+      const c = el('div');
+      add(c, el('b', '', value), label);
+      grid.appendChild(c);
+    };
+    cell('Hull', `${Math.round(save.hull * 100)}%`);
+    cell('Missiles', `${save.missiles}/${MAX_MISSILES}`);
+    cell('Hold', `${used}/${stats.cargo}`);
+    cell('Kills', `${save.kills}`);
+    body.appendChild(grid);
+
+    body.appendChild(el('h3', '', `Contracts ${save.missions.length}/${MAX_ACTIVE_MISSIONS}`));
+    if (!save.missions.length) body.appendChild(el('p', 'muted', 'None. Stations post work on their contract boards.'));
+    for (const mission of save.missions) body.appendChild(this.missionRow(mission, null));
+
+    body.appendChild(el('h3', '', 'In the hold'));
+    const held = COMMODITIES.filter((c) => (save.cargo[c.id] ?? 0) > 0);
+    if (!held.length) body.appendChild(el('p', 'muted', stats.cargo === 0 ? 'This ship has no cargo space.' : 'Empty.'));
+    for (const commodity of held) {
+      const row = el('div', 'row');
+      add(row, el('div', 'grow name', commodity.name), el('div', 'price', `×${save.cargo[commodity.id]}`));
+      body.appendChild(row);
+    }
+    body.appendChild(el('p', 'muted', 'Repairs, missiles, trading and new contracts are at stations.'));
+  }
+
   // --- Contracts -------------------------------------------------------------
 
-  private missionRow(mission: Mission, action: HTMLButtonElement): HTMLElement {
+  private missionRow(mission: Mission, action: HTMLButtonElement | null): HTMLElement {
     const row = el('div', 'row');
     const text = el('div', 'grow');
     const target = navPointById(mission.target);
     const extra = [mission.timeLeft > 0 ? `Time limit ${duration(mission.timeLeft)}` : '', mission.cargo ? `${mission.cargo} cargo` : '', target ? `→ ${target.name}` : ''].filter(Boolean).join(' · ');
     add(text, el('div', 'name', mission.title), el('div', 'desc', mission.text), el('div', 'desc', extra));
-    add(row, text, el('div', 'price', credits(mission.reward)), action);
+    add(row, text, el('div', 'price', credits(mission.reward)));
+    if (action) row.appendChild(action);
     return row;
   }
 
@@ -320,6 +407,35 @@ export class StationScreen {
 
   private renderUpgrades(): void {
     const save = this.host.save();
+    const body = this.body;
+
+    if (!this.station) body.appendChild(el('p', 'muted', `Hull ${Math.round(save.hull * 100)}% · Missiles ${save.missiles}/${MAX_MISSILES}. Dock at a station for repairs and missiles.`));
+    else this.renderServices();
+
+    body.appendChild(el('h3', '', 'Upgrades'));
+    for (const upgrade of UPGRADES) {
+      const level = save.upgrades[upgrade.id];
+      const row = el('div', 'row');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', upgrade.name);
+      add(name, ' ', el('span', 'pips', '●'.repeat(level) + '○'.repeat(MAX_UPGRADE - level)));
+      add(text, name, el('div', 'desc', upgrade.blurb));
+      row.appendChild(text);
+      if (level < MAX_UPGRADE) {
+        const price = upgradePrice(upgrade.id, level);
+        row.appendChild(el('div', 'price', credits(price)));
+        const b = button('pill small', 'Buy', () => this.act(buyUpgrade(save, upgrade.id), true));
+        b.disabled = save.credits < price;
+        row.appendChild(b);
+      } else {
+        row.appendChild(el('span', 'tag on', 'Max'));
+      }
+      body.appendChild(row);
+    }
+  }
+
+  private renderServices(): void {
+    const save = this.host.save();
     const stats = this.host.stats();
     const body = this.body;
 
@@ -349,27 +465,6 @@ export class StationScreen {
         const b = button('pill small', 'Restock', () => this.act(restock(save) > 0));
         b.disabled = save.credits < MISSILE_PRICE;
         row.appendChild(b);
-      }
-      body.appendChild(row);
-    }
-
-    body.appendChild(el('h3', '', 'Upgrades'));
-    for (const upgrade of UPGRADES) {
-      const level = save.upgrades[upgrade.id];
-      const row = el('div', 'row');
-      const text = el('div', 'grow');
-      const name = el('div', 'name', upgrade.name);
-      add(name, ' ', el('span', 'pips', '●'.repeat(level) + '○'.repeat(MAX_UPGRADE - level)));
-      add(text, name, el('div', 'desc', upgrade.blurb));
-      row.appendChild(text);
-      if (level < MAX_UPGRADE) {
-        const price = upgradePrice(upgrade.id, level);
-        row.appendChild(el('div', 'price', credits(price)));
-        const b = button('pill small', 'Buy', () => this.act(buyUpgrade(save, upgrade.id), true));
-        b.disabled = save.credits < price;
-        row.appendChild(b);
-      } else {
-        row.appendChild(el('span', 'tag on', 'Max'));
       }
       body.appendChild(row);
     }
