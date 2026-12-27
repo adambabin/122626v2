@@ -33,7 +33,10 @@ scope while hostiles are near, the course while one is set. **Settings → Fligh
 display → Full** keeps everything up, and adds the flight-assist button.
 
 Settings also offers **tilt steering** (hold the phone like a wheel), steering
-sensitivity, optional roll buttons, graphics quality, volume and a sound test.
+sensitivity, optional roll buttons, a **left-handed layout** (steering and
+speed under the right thumb, weapons under the left), **aim help** (off,
+normal or strong), graphics quality, a **battery saver** that draws 30 frames
+a second, volume and a sound test.
 A keyboard works too, for testing on a computer: WASD/arrows steer, R/F
 throttle, Shift boost, X brake, Space fire, B missile, J cruise, T target,
 C view, M map, U ship, G dock, V flight assist, Esc pause — and Esc again

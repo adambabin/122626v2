@@ -20,7 +20,8 @@ import { Effects } from './systems/fx';
 import { Input } from './systems/input';
 import { addCargo, applyDeath, completeDeliveries, completeMission, discover, discoveryReward, tickMissions } from './systems/progress';
 import { buildGates, Racing } from './systems/racing';
-import { clearSave, defaultSave, deviceStore, loadSave, writeSave, type KeyValueStore, type SaveData } from './systems/save';
+import { frameDue, frameGap, SAVER_FPS } from './engine/pacing';
+import { AIM_CONE, clearSave, defaultSave, deviceStore, loadSave, writeSave, type KeyValueStore, type SaveData } from './systems/save';
 import { Hud, type RadarBlip } from './ui/hud';
 import { clock, credits, distance, duration, el } from './ui/dom';
 import { MapScreen } from './ui/map';
@@ -165,6 +166,8 @@ export class Game {
   /** Station the approach computer is flying the ship into, if it has the ship. */
   private autoDock: Station | null = null;
   private autoDockTime = 0;
+  /** Least time between drawn frames, in ms. 0 draws every one. */
+  private frameGap = 0;
   private readonly wound = new DamageEmitter();
   /** Seconds since leaving a station: the Dock control stays out of the way just after a launch. */
   private sinceLaunch = 99;
@@ -520,6 +523,8 @@ export class Game {
     this.hud.setMode(s.hud);
     this.audio.setVolumes(s.sfx, s.music);
     this.audio.setMuted(s.muted);
+    this.combat.aimCone = AIM_CONE[s.aimHelp];
+    this.frameGap = s.frameRate === 'saver' ? frameGap(SAVER_FPS) : 0;
     if (live) {
       const profile = qualityProfile(s.quality, window.devicePixelRatio || 1);
       if (profile.maxPixelRatio !== this.profile.maxPixelRatio || profile.minPixelRatio !== this.profile.minPixelRatio) {
@@ -795,6 +800,8 @@ export class Game {
       this.last = now;
       return;
     }
+    // Battery saver: let every other screen refresh go by.
+    if (!frameDue(now, this.last, this.frameGap)) return;
     const frameMs = now - this.last;
     this.last = now;
     const dt = Math.min(0.05, Math.max(0.001, frameMs / 1000));
@@ -806,7 +813,8 @@ export class Game {
       this.time += dt;
       if (this.mode === 'flight') {
         // Only let resolution adapt during real gameplay frames.
-        r.adapt(frameMs);
+        // Measured against the frame budget in force, so the saver's slower pace is not read as a struggling phone.
+        r.adapt(this.frameGap > 0 ? frameMs * 0.5 : frameMs);
         this.updateFlight(dt);
       } else if (this.mode === 'dead') {
         this.updateDead(dt);
@@ -1462,9 +1470,10 @@ export class Game {
     // First-flight hints.
     if (this.hintStep > 0) {
       this.hintTimer += dt;
+      const side = save.settings.leftHanded ? 'right' : 'left';
       const hints = [
-        'Drag the left side of the screen to steer. Pull down to climb.',
-        'Slide the strip on the left edge to set your speed. Hold {boost} for a burst.',
+        `Drag the ${side} side of the screen to steer. Pull down to climb.`,
+        `Slide the strip on the ${side} edge to set your speed. Hold {boost} for a burst.`,
         'Open the map {map}, pick a destination, then press {cruise} to cross the system.',
         'Fly near a station and press {dock}: the autopilot takes you in. Trade, take contracts and repair there.',
         'Tap {ship} any time for parts, upgrades and paint. {pause} pauses.',
@@ -1667,6 +1676,9 @@ export class Game {
       position: p.state.position.toArray(),
       forward: p.state.forward.toArray(),
       camera: this.cameraRig?.mode ?? 0,
+      settings: { ...this.save.settings },
+      aimCone: this.combat?.aimCone ?? 0,
+      frameGap: this.frameGap,
       hostiles: this.combat?.hostileCount ?? 0,
       nav: this.nav?.id ?? null,
       discovered: this.save.discovered.length,

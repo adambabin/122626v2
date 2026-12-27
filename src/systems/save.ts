@@ -31,7 +31,18 @@ export interface Settings {
   /** Minimal shows only what matters right now; full keeps every readout up. */
   hud: 'minimal' | 'full';
   muted: boolean;
+  /** How far off the nose a shot is still pulled onto the target. */
+  aimHelp: AimHelp;
+  /** Mirrors the touch controls: steering on the right, buttons on the left. */
+  leftHanded: boolean;
+  /** 'saver' halves the frame rate to spare the battery. */
+  frameRate: 'full' | 'saver';
 }
+
+export type AimHelp = 'off' | 'normal' | 'strong';
+
+/** Half-angle of the aim-help cone in radians, per setting. */
+export const AIM_CONE: Readonly<Record<AimHelp, number>> = { off: 0, normal: 0.13, strong: 0.24 };
 
 export interface SaveData {
   version: number;
@@ -74,6 +85,9 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   camera: 0,
   hud: 'minimal',
   muted: false,
+  aimHelp: 'normal',
+  leftHanded: false,
+  frameRate: 'full',
 };
 
 export const STARTING_MISSILES = 4;
@@ -196,6 +210,9 @@ export function sanitizeSave(raw: unknown): SaveData {
     camera: Math.round(num(s.camera, 0, 0, 2)),
     hud: s.hud === 'full' ? 'full' : 'minimal',
     muted: bool(s.muted, false),
+    aimHelp: s.aimHelp === 'off' || s.aimHelp === 'strong' ? s.aimHelp : 'normal',
+    leftHanded: bool(s.leftHanded, false),
+    frameRate: s.frameRate === 'saver' ? 'saver' : 'full',
   };
   return save;
 }

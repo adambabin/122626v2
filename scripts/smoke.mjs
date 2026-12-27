@@ -263,6 +263,21 @@ try {
     await tap('.btn-pause');
     await tap('.tile:has-text("Settings")');
     await page.locator('.panel h2', { hasText: 'Settings' }).waitFor();
+    // Left-handed moves the weapons under the left thumb and steering under the right, at once.
+    // The controls are put away while a menu is up, so read which edge each one is pinned to.
+    const side = (selector) => page.evaluate((selector) => (getComputedStyle(document.querySelector(selector)).left === 'auto' ? 'right' : 'left'), selector);
+    expect((await side('.btn-fire')) === 'right' && (await side('.throttle')) === 'left', 'the default layout should be right-handed');
+    await tap('.setting:has-text("Layout") button:has-text("Left-handed")');
+    await until((s) => s.settings.leftHanded, 'the left-handed setting did not take');
+    expect((await side('.btn-fire')) === 'left' && (await side('.throttle')) === 'right' && (await side('.stick-zone')) === 'right', 'left-handed should mirror the controls');
+    await tap('.setting:has-text("Layout") button:has-text("Right-handed")');
+    expect((await side('.btn-fire')) === 'right', 'right-handed should put the controls back');
+    await tap('.setting:has-text("Aim help") button:has-text("Strong")');
+    await tap('.setting:has-text("Frame rate") button:has-text("Battery saver")');
+    await until((s) => s.settings.aimHelp === 'strong' && s.settings.frameRate === 'saver' && s.aimCone > 0.2 && s.frameGap > 25, 'aim help and battery saver did not take');
+    await tap('.setting:has-text("Aim help") button:has-text("Normal")');
+    await tap('.setting:has-text("Frame rate") button:has-text("Smooth")');
+    await until((s) => s.settings.aimHelp === 'normal' && s.frameGap === 0, 'the settings did not go back');
     await tap('.panel-head .tool[aria-label="Back"]');
     await page.locator('.overlay .pill', { hasText: 'Resume' }).waitFor();
     await tap('.tile:has-text("How to fly")');

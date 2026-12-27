@@ -290,3 +290,48 @@ describe('abilities', () => {
     expect(a.tally.cues.spawn).toBe(spawned);
   });
 });
+
+describe('aim help', () => {
+  /** Fires for two seconds at a raider pinned `angle` radians off the nose, and reports the damage it took. */
+  function shootAt(angle: number, cone: number): number {
+    const a = arena();
+    a.combat.aimCone = cone;
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, 700), 0, a.player.state.position, { count: 1 });
+    const spot = a.player.state.position.clone().add(new Vector3(Math.sin(angle), 0, -Math.cos(angle)).multiplyScalar(700));
+    const before = enemy!.hull + enemy!.shield;
+    let lowest = before;
+    for (let t = 0; t < 2; t += DT) {
+      // Held in place and kept quiet, so only the player's aim is being measured.
+      enemy!.state.position.copy(spot);
+      enemy!.state.velocity.set(0, 0, 0);
+      enemy!.cooldown = 5;
+      a.combat.firePlayer(a.player, DT, true);
+      a.combat.update(DT, a.player);
+      if (enemy!.hull > 0) lowest = Math.min(lowest, enemy!.hull + enemy!.shield);
+      else lowest = 0;
+    }
+    expect(a.tally.playerShots).toBeGreaterThan(5);
+    return before - lowest;
+  }
+
+  it('hits whatever is dead ahead with or without help', () => {
+    expect(shootAt(0, 0)).toBeGreaterThan(0);
+    expect(shootAt(0, 0.13)).toBeGreaterThan(0);
+  });
+
+  it('off means the shot goes where the nose points', () => {
+    expect(shootAt(0.08, 0)).toBe(0);
+    expect(shootAt(0.2, 0)).toBe(0);
+  });
+
+  it('normal pulls a near miss onto the target, and no further', () => {
+    expect(shootAt(0.08, 0.13)).toBeGreaterThan(0);
+    expect(shootAt(0.2, 0.13)).toBe(0);
+  });
+
+  it('strong reaches wider, but still wants the target in front', () => {
+    expect(shootAt(0.2, 0.24)).toBeGreaterThan(0);
+    expect(shootAt(0.4, 0.24)).toBe(0);
+    expect(shootAt(Math.PI, 0.24)).toBe(0);
+  });
+});

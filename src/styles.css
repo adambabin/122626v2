@@ -964,6 +964,51 @@ button {
   left: calc(50% + var(--u) * 0.8);
 }
 
+/* Left-handed: steering and speed under the right thumb, weapons under the left. */
+.lefty .stick-zone {
+  left: auto;
+  right: calc(var(--u) * 7 + var(--sar));
+}
+
+.lefty .stick-base {
+  transform: translate3d(calc(40vw - var(--u) * 12), calc(74vh - 26vh - 70px), 0);
+}
+
+.lefty .throttle {
+  left: auto;
+  right: calc(var(--u) * 1.4 + var(--sar));
+}
+
+.lefty .btn-fire {
+  right: auto;
+  left: calc(var(--u) * 2.4 + var(--sal));
+}
+
+.lefty .btn-boost {
+  right: auto;
+  left: calc(var(--u) * 15 + var(--sal));
+}
+
+.lefty .btn-brake {
+  right: auto;
+  left: calc(var(--u) * 2.6 + var(--sal));
+}
+
+.lefty .btn-missile {
+  right: auto;
+  left: calc(var(--u) * 12.6 + var(--sal));
+}
+
+.lefty .btn-target {
+  right: auto;
+  left: calc(var(--u) * 12.2 + var(--sal));
+}
+
+/* The target read-out steps in so the speed strip does not cover it. */
+.lefty .hud-side {
+  right: calc(var(--u) * 7 + var(--sar));
+}
+
 .top-buttons {
   position: absolute;
   top: calc(var(--u) * 1 + var(--sat));

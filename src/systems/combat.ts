@@ -289,6 +289,8 @@ export class Combat {
   private tracking = false;
   private readonly rng = new Rng(9001);
   private fireCooldown = 0;
+  /** Half-angle, in radians, within which the player's shots are pulled onto the target. 0 turns aim help off. */
+  aimCone = 0.13;
   private muzzleIndex = 0;
   private readonly prev = new Vector3();
   private readonly cur = new Vector3();
@@ -488,11 +490,13 @@ export class Combat {
     const state = player.state;
     const aim = tmpC;
     let assisted = false;
-    const target = this.target ?? this.nearestInCone(state, 0.2, 4500);
+    // Aim help: a shot fired close enough to the lead point is pulled onto it.
+    const cone = this.aimCone;
+    const target = cone > 0 ? (this.target ?? this.nearestInCone(state, cone * 1.5, 4500)) : null;
     if (target) {
       this.leadPoint(state, target, aim);
       const toAim = tmpB.subVectors(aim, state.position).normalize();
-      assisted = toAim.dot(state.forward) > Math.cos(0.13);
+      assisted = toAim.dot(state.forward) > Math.cos(cone);
     }
     if (!assisted) aim.copy(state.position).addScaledVector(state.forward, 1800);
 

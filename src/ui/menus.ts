@@ -1,5 +1,5 @@
 import type { QualityLevel } from '../engine/quality';
-import type { Settings } from '../systems/save';
+import type { AimHelp, Settings } from '../systems/save';
 import { add, button, clear, el, iconButton, onBackdrop } from './dom';
 import { icon, setIcon, type IconName } from './icons';
 
@@ -343,10 +343,16 @@ export class Menus {
     slider('Steering sensitivity', 0.5, 1.5, () => s.sensitivity, (v) => (s.sensitivity = v));
     seg('Flight assist', [['On', true], ['Off (Newtonian)', false]] as const, () => s.assist, (v) => void (s.assist = v));
     seg('Roll buttons', [['Hide', false], ['Show', true]] as const, () => s.rollButtons, (v) => void (s.rollButtons = v));
+    seg('Layout', [['Right-handed', false], ['Left-handed', true]] as const, () => s.leftHanded, (v) => void (s.leftHanded = v));
+    body.appendChild(el('p', 'muted', 'Left-handed puts steering and speed under your right thumb, and the weapons under your left.'));
+    seg<AimHelp>('Aim help', [['Off', 'off'], ['Normal', 'normal'], ['Strong', 'strong']], () => s.aimHelp, (v) => void (s.aimHelp = v));
+    body.appendChild(el('p', 'muted', 'Pulls your shots onto a target that is nearly in your sights. Off means every shot goes exactly where the nose points.'));
 
     body.appendChild(el('h3', '', 'Graphics'));
     seg<QualityLevel>('Quality', [['Auto', 'auto'], ['Low', 'low'], ['Med', 'medium'], ['High', 'high']], () => s.quality, (v) => void (s.quality = v));
     body.appendChild(el('p', 'muted', 'Auto adjusts resolution to hold a smooth frame rate. Star and asteroid density change on next launch.'));
+    seg('Frame rate', [['Smooth', 'full'], ['Battery saver', 'saver']] as const, () => s.frameRate, (v) => void (s.frameRate = v));
+    body.appendChild(el('p', 'muted', 'Battery saver draws 30 frames a second: the phone runs cooler and lasts longer, at some cost in smoothness.'));
 
     body.appendChild(el('h3', '', 'Pilot data'));
     const erase = el('div', 'setting');

@@ -362,6 +362,8 @@ export class Input {
     this.settings = settings;
     for (const el of this.rollButtons) el.hidden = !settings.rollButtons;
     this.root.classList.toggle('full', settings.hud === 'full');
+    // On the page root, because the flight display has to make room as well as the controls.
+    document.documentElement.classList.toggle('lefty', settings.leftHanded);
   }
 
   /** True once, when the action was requested since the last call. */
