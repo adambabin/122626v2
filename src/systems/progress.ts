@@ -1,6 +1,6 @@
 import { MAX_UPGRADE, partById, upgradePrice, type ShipStats, type Slot, type UpgradeId } from '../ship/parts';
 import type { NavPoint, StationDef } from '../world/data';
-import { buyPrice, cargoUsed, sellPrice } from './economy';
+import { buyPrice, cargoUsed, pressureAt, pressureKey, PRESSURE_LIMIT, sellPrice } from './economy';
 import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from './missions';
 import { MAX_MISSILES, type SaveData } from './save';
 import { GAINS, gainStanding, tradeEdge } from './standing';
@@ -28,10 +28,21 @@ export function addCargo(save: SaveData, commodityId: string, quantity: number, 
 
 /** Buys up to `quantity` units, limited by credits and hold space. Returns units bought. */
 export function buyCommodity(save: SaveData, station: StationDef, commodityId: string, quantity: number, stats: ShipStats, day: number): number {
-  const price = buyPrice(station, commodityId, day, tradeEdge(save.standing, station.id));
-  const units = Math.min(Math.max(0, Math.floor(quantity)), freeCargo(save, stats), Math.floor(save.credits / price));
-  if (!(units > 0)) return 0; // also rejects NaN
-  save.credits -= units * price;
+  const want = Math.min(Math.max(0, Math.floor(quantity)), freeCargo(save, stats));
+  if (!(want > 0)) return 0; // also rejects NaN
+  const edge = tradeEdge(save.standing, station.id);
+  let pressure = pressureAt(save.pressure, station.id, commodityId);
+  let units = 0;
+  // Unit by unit: each one bought makes the next dearer, the pilot's own buying included.
+  while (units < want) {
+    const price = buyPrice(station, commodityId, day, edge, pressure - 1);
+    if (save.credits < price) break;
+    save.credits -= price;
+    pressure = Math.max(-PRESSURE_LIMIT, pressure - 1);
+    units++;
+  }
+  if (units === 0) return 0;
+  save.pressure[pressureKey(station.id, commodityId)] = pressure;
   save.cargo[commodityId] = (save.cargo[commodityId] ?? 0) + units;
   return units;
 }
@@ -41,7 +52,14 @@ export function sellCommodity(save: SaveData, station: StationDef, commodityId: 
   const held = save.cargo[commodityId] ?? 0;
   const units = Math.min(Math.max(0, Math.floor(quantity)), held);
   if (!(units > 0)) return 0; // also rejects NaN
-  save.credits += units * sellPrice(station, commodityId, day, tradeEdge(save.standing, station.id));
+  const edge = tradeEdge(save.standing, station.id);
+  let pressure = pressureAt(save.pressure, station.id, commodityId);
+  // Unit by unit: each one sold makes the next worth less.
+  for (let i = 0; i < units; i++) {
+    save.credits += sellPrice(station, commodityId, day, edge, pressure + 1);
+    pressure = Math.min(PRESSURE_LIMIT, pressure + 1);
+  }
+  save.pressure[pressureKey(station.id, commodityId)] = pressure;
   if (held - units > 0) save.cargo[commodityId] = held - units;
   else delete save.cargo[commodityId];
   return units;

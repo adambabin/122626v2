@@ -20,7 +20,8 @@ import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { EventProps } from './world/eventprops';
 import { PhotoScreen } from './ui/photo';
-import { COMMODITIES, marketDay } from './systems/economy';
+import { COMMODITIES, decayPressure, marketDay } from './systems/economy';
+import { bestSales } from './systems/trade';
 import { EventDirector, EVENTS, POD_SCRAP, rescueReward, SCOOP_RANGE, type EventKind } from './systems/events';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
@@ -827,6 +828,7 @@ export class Game {
       revealed: new Set([...this.save.missions.map((m) => m.target), ...wantedBoard(this.save.wantedTaken).map((w) => w.haunt)]),
       navTarget: this.nav?.id ?? null,
       raceBest: this.save.raceBest,
+      sales: this.saleLines(),
     });
   }
 
@@ -1482,6 +1484,15 @@ export class Game {
     }
   }
 
+  /** For the map: at each station, what in the hold sells best there. */
+  private saleLines(): Record<string, string[]> {
+    const lines: Record<string, string[]> = {};
+    for (const hint of bestSales(this.save, marketDay(this.save.playTime), STATIONS, this.discoveredSet)) {
+      (lines[hint.stationId] ??= []).push(`Best known price for your ${hint.name}: ${hint.price} each at ${hint.stationName}`);
+    }
+    return lines;
+  }
+
   /** One line per station where the pilot has just risen a rank. */
   private promotionLines(before: Readonly<Record<string, number>>): string[] {
     return promotions(before, this.save.standing).map(({ stationId, rank }) => `${this.stations.byId(stationId)?.def.name ?? 'A station'} now counts you as ${rank.name}: ${perks(rank)}.`);
@@ -1603,6 +1614,9 @@ export class Game {
       }
       if (d < range) this.discover(point.id);
     }
+
+    // Prices the pilot has moved drift back while they are away.
+    decayPressure(save.pressure, dt);
 
     // Contracts.
     for (const mission of tickMissions(save, dt)) this.hud.toast(`Contract failed: ${mission.title}`, 'bad');
@@ -1921,6 +1935,7 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      pressure: { ...this.save.pressure },
       wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),
       wantedTaken: this.save.wantedTaken.length,
       standing: { ...this.save.standing },

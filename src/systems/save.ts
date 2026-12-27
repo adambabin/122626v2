@@ -1,7 +1,7 @@
 import type { QualityLevel } from '../engine/quality';
 import { DEFAULT_SHIP, MAX_UPGRADE, noUpgrades, PARTS, SLOTS, UPGRADES, validConfig, type ShipConfig, type Upgrades } from '../ship/parts';
 import { navPoints, STATIONS } from '../world/data';
-import { COMMODITIES } from './economy';
+import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
 import { sanitizeMission, type Mission } from './missions';
 import { FACTION_IDS, type FactionId } from './factions';
 
@@ -71,6 +71,8 @@ export interface SaveData {
   standing: Record<string, number>;
   /** Wanted pirates brought down, by their place on the list. */
   wantedTaken: number[];
+  /** Prices the pilot's own trading has moved: net units sold lately, by station and commodity. */
+  pressure: Record<string, number>;
   /** Seconds of flight time; drives market drift and mission refresh. */
   playTime: number;
   tutorial: boolean;
@@ -119,6 +121,7 @@ export function defaultSave(): SaveData {
     met: [],
     standing: {},
     wantedTaken: [],
+    pressure: {},
     playTime: 0,
     tutorial: false,
     settings: { ...DEFAULT_SETTINGS },
@@ -208,6 +211,14 @@ export function sanitizeSave(raw: unknown): SaveData {
   if (Array.isArray(r.wantedTaken)) {
     const taken = r.wantedTaken.filter((n): n is number => Number.isInteger(n) && n >= 0 && n < 100_000);
     save.wantedTaken = [...new Set(taken)].slice(0, 2000);
+  }
+  const rawPressure = (r.pressure ?? {}) as Record<string, unknown>;
+  for (const station of STATIONS) {
+    for (const commodity of COMMODITIES) {
+      const key = pressureKey(station.id, commodity.id);
+      const value = num(rawPressure[key], 0, -PRESSURE_LIMIT, PRESSURE_LIMIT);
+      if (value !== 0) save.pressure[key] = value;
+    }
   }
   save.playTime = num(r.playTime, 0, 0, 1e9);
   save.tutorial = bool(r.tutorial, false);

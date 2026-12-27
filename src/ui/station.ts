@@ -12,7 +12,8 @@ import {
   type Slot,
 } from '../ship/parts';
 import { STAT_ROWS, statChanges } from '../ship/compare';
-import { buyPrice, cargoUsed, COMMODITIES, marketBias, sellPrice } from '../systems/economy';
+import { buyPrice, cargoUsed, COMMODITIES, marketBias, pressureAt, pressureFactor, sellPrice } from '../systems/economy';
+import { bestSales } from '../systems/trade';
 import { buildLogbook } from '../systems/logbook';
 import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from '../systems/missions';
 import { nextRank, perks, rankFor, standingAt, tradeEdge, withStanding } from '../systems/standing';
@@ -33,7 +34,7 @@ import {
   sellCommodity,
 } from '../systems/progress';
 import { MAX_MISSILES, type SaveData } from '../systems/save';
-import { navPointById, type StationDef } from '../world/data';
+import { navPointById, STATIONS, type StationDef } from '../world/data';
 import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
 
 /**
@@ -389,18 +390,27 @@ export class StationScreen {
     body.appendChild(top);
     if (stats.cargo === 0) body.appendChild(el('p', 'muted', 'This ship has no cargo space. Fit a bigger fuselage or cargo racks.'));
     const edge = tradeEdge(save.standing, station.id);
+    // Where else the pilot knows of that pays more for what is in the hold.
+    const elsewhere = new Map(bestSales(save, day, STATIONS, new Set(save.discovered)).filter((hint) => hint.stationId !== station.id).map((hint) => [hint.commodityId, hint]));
+    if (Object.keys(save.pressure).some((key) => key.startsWith(`${station.id}:`))) body.appendChild(el('p', 'muted', 'Your own buying and selling has moved some prices here. They drift back as you fly.'));
     if (edge > 0) body.appendChild(el('p', 'muted', `${rankFor(standingAt(save.standing, station.id)).name} here: prices are ${Math.round(edge * 100)}% in your favour.`));
 
     for (const commodity of COMMODITIES) {
       const held = save.cargo[commodity.id] ?? 0;
-      const buy = buyPrice(station, commodity.id, day, edge);
-      const sell = sellPrice(station, commodity.id, day, edge);
+      // What the next unit costs or fetches: the pilot's own trading here has moved it.
+      const pressure = pressureAt(save.pressure, station.id, commodity.id);
+      const buy = buyPrice(station, commodity.id, day, edge, pressure - 1);
+      const sell = sellPrice(station, commodity.id, day, edge, pressure + 1);
       const bias = marketBias(station, commodity.id);
       const row = el('div', 'row');
       const text = el('div', 'grow');
       const name = el('div', 'name', commodity.name);
       if (bias !== 'fair') add(name, ' ', el('span', `tag ${bias}`, bias === 'cheap' ? 'Low price' : 'In demand'));
+      const moved = Math.round((pressureFactor(pressure) - 1) * 100);
+      if (moved !== 0) add(name, ' ', el('span', `tag ${moved < 0 ? 'flooded' : 'scarce'}`, `${moved < 0 ? 'Flooded' : 'Scarce'} ${moved > 0 ? '+' : '−'}${Math.abs(moved)}%`));
       add(text, name, el('div', 'desc', `Buy ${buy} · Sell ${sell} · In hold ${held}`));
+      const better = elsewhere.get(commodity.id);
+      if (better && better.price > sell) text.appendChild(el('div', 'desc tip', `Sells for ${better.price} at ${better.stationName}`));
       const sellButton = button('pill small', 'Sell', () => this.act(sellCommodity(save, station, commodity.id, this.lot, day) > 0));
       sellButton.disabled = held === 0;
       const buyButton = button('pill small', 'Buy', () => this.act(buyCommodity(save, station, commodity.id, this.lot, stats, day) > 0));

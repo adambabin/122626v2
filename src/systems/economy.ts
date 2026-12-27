@@ -52,12 +52,51 @@ export function midPrice(station: StationDef, commodityId: string, day: number):
   return commodity.base * mult * (1 + drift);
 }
 
+// --- Prices that react ---------------------------------------------------------
+// The pilot's own trading moves a station's price for a while: selling floods
+// it, buying empties it. "Pressure" is the net units sold there, wearing off
+// with flight time.
+
+/** How far one unit moves the price, as a fraction. */
+export const PRESSURE_PER_UNIT = 0.012;
+/** Beyond this many units the price moves no further (±30%). */
+export const PRESSURE_LIMIT = 25;
+/** Seconds of flight for a moved price to come halfway back. */
+export const PRESSURE_HALF_LIFE = 240;
+
+export type Pressure = Record<string, number>;
+
+export function pressureKey(stationId: string, commodityId: string): string {
+  return `${stationId}:${commodityId}`;
+}
+
+export function pressureAt(pressure: Readonly<Pressure>, stationId: string, commodityId: string): number {
+  const value = pressure[pressureKey(stationId, commodityId)];
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(-PRESSURE_LIMIT, Math.min(PRESSURE_LIMIT, value)) : 0;
+}
+
+/** What pressure does to a price: below 1 where the pilot has been selling, above where buying. */
+export function pressureFactor(pressure: number): number {
+  return 1 - Math.max(-PRESSURE_LIMIT, Math.min(PRESSURE_LIMIT, pressure)) * PRESSURE_PER_UNIT;
+}
+
+/** Lets moved prices drift back. Entries that have all but recovered are dropped. */
+export function decayPressure(pressure: Pressure, dt: number): void {
+  const keep = Math.pow(0.5, Math.max(0, dt) / PRESSURE_HALF_LIFE);
+  for (const key of Object.keys(pressure)) {
+    const value = pressure[key]! * keep;
+    if (Math.abs(value) < 0.2) delete pressure[key];
+    else pressure[key] = value;
+  }
+}
+
 /**
  * What the player pays to buy one unit.
  * @param edge the pilot's standing here, as a fraction off the price
+ * @param pressure net units the pilot has sold here lately (negative: bought)
  */
-export function buyPrice(station: StationDef, commodityId: string, day: number, edge = 0): number {
-  return Math.max(2, Math.round(midPrice(station, commodityId, day) * (1 + SPREAD) * (1 - edge)));
+export function buyPrice(station: StationDef, commodityId: string, day: number, edge = 0, pressure = 0): number {
+  return Math.max(2, Math.round(midPrice(station, commodityId, day) * pressureFactor(pressure) * (1 + SPREAD) * (1 - edge)));
 }
 
 /**
@@ -65,9 +104,9 @@ export function buyPrice(station: StationDef, commodityId: string, day: number, 
  * to buy it here, whatever the standing, so a round trip at one station
  * never pays.
  */
-export function sellPrice(station: StationDef, commodityId: string, day: number, edge = 0): number {
-  const price = Math.round(midPrice(station, commodityId, day) * (1 - SPREAD) * (1 + edge));
-  return Math.max(1, Math.min(price, buyPrice(station, commodityId, day, edge) - 1));
+export function sellPrice(station: StationDef, commodityId: string, day: number, edge = 0, pressure = 0): number {
+  const price = Math.round(midPrice(station, commodityId, day) * pressureFactor(pressure) * (1 - SPREAD) * (1 + edge));
+  return Math.max(1, Math.min(price, buyPrice(station, commodityId, day, edge, pressure) - 1));
 }
 
 export function cargoUsed(cargo: Readonly<Record<string, number>>): number {

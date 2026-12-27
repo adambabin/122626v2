@@ -156,6 +156,20 @@ try {
       await page.locator(`.tab[data-tab="${tab}"]`).click();
       await wait(150);
     }
+    // Buy a hold-full of something: each lot costs more than the last, and the row says why.
+    await page.locator('.tab[data-tab="market"]').click();
+    const waterRow = page.locator('.panel-body .row', { hasText: 'Water' });
+    const priceOf = async () => Number((await waterRow.locator('.desc').first().innerText()).match(/Buy (\d+)/)[1]);
+    const firstPrice = await priceOf();
+    await page.locator('.seg button', { hasText: '×5' }).click();
+    await waterRow.locator('.pill', { hasText: 'Buy' }).click();
+    const secondPrice = await priceOf();
+    expect(secondPrice > firstPrice, `buying should push the price up (${firstPrice} -> ${secondPrice})`);
+    expect(/Scarce \+\d+%/i.test(await waterRow.innerText()), 'the row should say the price has been moved');
+    await waterRow.locator('.pill', { hasText: 'Sell' }).click();
+    expect((await priceOf()) === firstPrice, 'selling it back should bring the price back');
+    await page.locator('.seg button', { hasText: '×1' }).click();
+    await page.locator('.tab[data-tab="contracts"]').click();
     const board = await page.locator('.panel-body').innerText();
     expect(/Standing here: Stranger/i.test(board), 'the station should say how it regards the pilot');
     expect((await page.locator('.panel-body .row.wanted').count()) === 3, 'the wanted board should post three pirates');

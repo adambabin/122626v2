@@ -20,6 +20,8 @@ export interface MapState {
   revealed: ReadonlySet<string>;
   navTarget: string | null;
   raceBest: Readonly<Record<string, number>>;
+  /** By station id: what in the hold sells best there, as lines ready to show. */
+  sales: Readonly<Record<string, readonly string[]>>;
 }
 
 export interface MapHost {
@@ -252,6 +254,8 @@ export class MapScreen {
     const point = this.selected;
     if (!point) {
       add(this.info, el('h4', '', 'No course set'), el('p', 'muted', 'Tap the chart or pick a destination below.'));
+      // With cargo aboard, say where it is worth most.
+      for (const lines of Object.values(state.sales)) for (const line of lines) this.info.appendChild(el('p', 'tip', line));
       return;
     }
     const visited = state.discovered.has(point.id);
@@ -259,6 +263,7 @@ export class MapScreen {
     const range = distance(Math.max(0, state.player.distanceTo(point.pos) - point.radius));
     this.info.appendChild(el('p', 'muted', `${TYPE_LABEL[point.type]} · ${range}${visited ? '' : ' · unvisited'}`));
     this.info.appendChild(el('p', '', visited || point.type === 'station' ? point.blurb : 'No survey data yet. Fly there to chart it.'));
+    for (const line of state.sales[point.id] ?? []) this.info.appendChild(el('p', 'tip', line));
     if (point.type === 'race') {
       const best = state.raceBest[point.id];
       this.info.appendChild(el('p', 'muted', best ? `Your best: ${clock(best)}` : 'No time set. Fly through the green gate to start.'));

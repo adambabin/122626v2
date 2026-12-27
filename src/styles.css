@@ -1800,3 +1800,25 @@ input[type='range']::-webkit-slider-thumb {
 .row.wanted .name {
   color: #ffb0a8;
 }
+
+/* --- Trade ------------------------------------------------------------------ */
+
+.tag.flooded {
+  color: #ffb0a8;
+  border-color: rgba(255, 90, 74, 0.5);
+}
+
+.tag.scarce {
+  color: #ffd28a;
+  border-color: rgba(255, 210, 138, 0.5);
+}
+
+.row .desc.tip,
+.map-info p.tip {
+  color: #7fe0a0;
+}
+
+.map-info p.tip {
+  margin: calc(var(--u) * 0.4) 0;
+  font-size: calc(var(--u) * 1.4);
+}

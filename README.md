@@ -62,6 +62,7 @@ What there is to do:
 
   Damage shows. A hull below 60 % sparks, below 35 % it vents gas, and below 15 % it burns and its engines stutter. The same is true of every enemy, so a kill can be read before it happens.
 - **Answer what turns up** — out in open space a freighter may call for help (fight off its attackers for a reward), or cargo pods may be found adrift (fly through them to scoop them into the hold). One thing at a time, never during a fight or a race, and never on a station's doorstep.
+- **Trade with care** — your own trading moves a station's prices: each unit you sell there makes the next worth a little less (down to −30%), each unit you buy makes the next dearer, and the price drifts back over a few minutes of flying. The market shows what you have moved, and names a station you have found that pays more for what is in your hold; the map says the same when you pick a destination.
 - **Earn a name** — each station keeps its own opinion of you. Finishing its contracts, delivering to it, saving a freighter nearby and bringing down wanted pirates raise your standing there (Stranger, Known, Trusted, Honoured); it never falls. Higher standing pays 5 to 15% more on that station's contracts and gives 1 to 3% better prices on its market.
 - **Hunt the wanted** — every contract board posts three named pirates with rising bounties. No contract is needed: go where they were last seen, bring them down, and the bounty is paid on the spot. A worse one takes their place.
 - **Race** — three gate courses with bronze, silver and gold times.

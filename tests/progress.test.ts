@@ -69,13 +69,15 @@ describe('cargo hold', () => {
 });
 
 describe('market trades', () => {
-  it('buying charges exactly units × price and fills the hold', () => {
+  it('buying charges each unit at the price the pilot has pushed it to, and fills the hold', () => {
     const save = defaultSave();
     const stats = statsOf(save);
-    const price = buyPrice(hub, 'water', DAY);
+    // Each unit bought makes the next a little dearer.
+    const cost = [1, 2, 3].reduce((sum, n) => sum + buyPrice(hub, 'water', DAY, 0, -n), 0);
     const before = save.credits;
     expect(buyCommodity(save, hub, 'water', 3, stats, DAY)).toBe(3);
-    expect(save.credits).toBe(before - 3 * price);
+    expect(save.credits).toBe(before - cost);
+    expect(cost).toBeGreaterThanOrEqual(3 * buyPrice(hub, 'water', DAY));
     expect(save.cargo).toEqual({ water: 3 });
   });
 
@@ -90,8 +92,7 @@ describe('market trades', () => {
 
   it('buying is limited by credits and never overdraws', () => {
     const save = defaultSave();
-    const price = buyPrice(hub, 'luxuries', DAY);
-    save.credits = price * 2 + 5;
+    save.credits = buyPrice(hub, 'luxuries', DAY, 0, -1) + buyPrice(hub, 'luxuries', DAY, 0, -2) + 5;
     expect(buyCommodity(save, hub, 'luxuries', 6, statsOf(save), DAY)).toBe(2);
     expect(save.credits).toBe(5);
     expect(buyCommodity(save, hub, 'luxuries', 1, statsOf(save), DAY)).toBe(0);
@@ -108,17 +109,19 @@ describe('market trades', () => {
     expect(JSON.stringify(save)).toBe(before);
   });
 
-  it('selling pays units × price and empties the slot', () => {
+  it('selling pays each unit at the price the pilot has pushed it to, and empties the slot', () => {
     const save = defaultSave();
     save.cargo = { ore: 5, water: 1 };
-    const price = sellPrice(hub, 'ore', DAY);
+    // Each unit sold makes the next worth a little less.
+    const paid = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => sellPrice(hub, 'ore', DAY, 0, from + i)).reduce((a, b) => a + b, 0);
     const before = save.credits;
     expect(sellCommodity(save, hub, 'ore', 2, DAY)).toBe(2);
-    expect(save.credits).toBe(before + 2 * price);
+    expect(save.credits).toBe(before + paid(1, 2));
     expect(save.cargo).toEqual({ ore: 3, water: 1 });
     expect(sellCommodity(save, hub, 'ore', 99, DAY)).toBe(3);
     expect(save.cargo).toEqual({ water: 1 });
-    expect(save.credits).toBe(before + 5 * price);
+    expect(save.credits).toBe(before + paid(1, 5));
+    expect(paid(1, 5)).toBeLessThanOrEqual(5 * sellPrice(hub, 'ore', DAY));
   });
 
   it('cannot sell what is not in the hold', () => {
