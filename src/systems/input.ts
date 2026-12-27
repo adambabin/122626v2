@@ -5,6 +5,7 @@ import type { Settings } from './save';
 import { PadReader, pickPad, type PadFrame } from './gamepad';
 import { typing } from '../ui/dom';
 import type { FlareState } from './flares';
+import type { ControlId, ControlLayout } from './layout';
 
 /**
  * Player input: on-screen touch controls (the default on iPhone), optional
@@ -114,6 +115,10 @@ export class Input {
   private flareShown: FlareState = 'hidden';
   private readonly targetButton: HTMLButtonElement;
   private readonly rollButtons: HTMLButtonElement[] = [];
+  /** The controls the pilot can move and resize. */
+  private readonly movable = new Map<ControlId, HTMLElement>();
+  private arranging = false;
+  private readonly hiddenBefore = new Map<HTMLElement, boolean>();
   private cruiseState = '';
   private missilesShown = -1;
 
@@ -168,9 +173,12 @@ export class Input {
     this.bindThrottle();
 
     // --- Action buttons ----------------------------------------------------
-    this.hold(button(root, 'btn-fire', 'fire', 'Fire lasers'), 'fire');
-    this.hold(button(root, 'btn-boost', 'boost', 'Boost'), 'boost');
-    this.hold(button(root, 'btn-brake', 'brake', 'Brake'), 'brake');
+    const fire = button(root, 'btn-fire', 'fire', 'Fire lasers');
+    const boost = button(root, 'btn-boost', 'boost', 'Boost');
+    const brake = button(root, 'btn-brake', 'brake', 'Brake');
+    this.hold(fire, 'fire');
+    this.hold(boost, 'boost');
+    this.hold(brake, 'brake');
     // Weapons controls only appear when there is something to shoot at.
     this.missileButton = button(root, 'btn-missile combat-only', 'missile', 'Launch missile');
     this.missileCount = document.createElement('span');
@@ -204,6 +212,14 @@ export class Input {
     this.hold(rollLeft, 'rollLeft');
     this.hold(rollRight, 'rollRight');
     this.rollButtons.push(rollLeft, rollRight);
+
+    const movable: [ControlId, HTMLElement][] = [
+      ['fire', fire], ['boost', boost], ['brake', brake], ['missile', this.missileButton], ['flare', this.flareButton], ['target', this.targetButton],
+      ['cruise', this.cruiseButton], ['dock', this.dockButton], ['rollLeft', rollLeft], ['rollRight', rollRight], ['throttle', this.throttleEl],
+    ];
+    for (const [id, el] of movable) this.movable.set(id, el);
+    // Shifts are kept as a share of the screen: work them out again when it changes shape.
+    window.addEventListener('resize', () => this.applyLayout(this.settings.layout));
 
     this.bindKeyboard();
     this.applySettings(settings);
@@ -399,6 +415,54 @@ export class Input {
     this.root.classList.toggle('full', settings.hud === 'full');
     // On the page root, because the flight display has to make room as well as the controls.
     document.documentElement.classList.toggle('lefty', settings.leftHanded);
+    this.applyLayout(settings.layout);
+  }
+
+  /** Puts each control where the pilot moved it to, at the size they chose. */
+  applyLayout(layout: ControlLayout): void {
+    const width = this.root.clientWidth || window.innerWidth;
+    const height = this.root.clientHeight || window.innerHeight;
+    for (const [id, el] of this.movable) {
+      const placement = layout[id];
+      if (!placement) {
+        el.style.removeProperty('--dx');
+        el.style.removeProperty('--dy');
+        el.style.removeProperty('--s');
+        continue;
+      }
+      el.style.setProperty('--dx', `${(placement.x * width).toFixed(1)}px`);
+      el.style.setProperty('--dy', `${(placement.y * height).toFixed(1)}px`);
+      el.style.setProperty('--s', placement.scale.toFixed(3));
+    }
+  }
+
+  /** A control that can be arranged, or null while it is switched off (the roll buttons). */
+  controlElement(id: ControlId): HTMLElement | null {
+    const el = this.movable.get(id) ?? null;
+    if (el && (id === 'rollLeft' || id === 'rollRight') && !this.settings.rollButtons) return null;
+    return el;
+  }
+
+  /**
+   * While the controls are being arranged every one of them is on show,
+   * whatever the game would have up, and none of them does anything.
+   */
+  setArranging(on: boolean): void {
+    if (on === this.arranging) return;
+    this.arranging = on;
+    this.root.classList.toggle('arranging', on);
+    for (const key of Object.keys(this.held) as (keyof Input['held'])[]) this.held[key] = false;
+    this.pending.clear();
+    for (const [id, el] of this.movable) {
+      if (on) {
+        this.hiddenBefore.set(el, Boolean(el.hidden));
+        if (this.controlElement(id)) el.hidden = false;
+      } else {
+        el.hidden = this.hiddenBefore.get(el) ?? el.hidden;
+        el.classList.remove('down', 'picked');
+      }
+    }
+    if (!on) this.hiddenBefore.clear();
   }
 
   /** True once, when the action was requested since the last call. */
@@ -428,6 +492,7 @@ export class Input {
    * @param cockpit first-person view: keep the bottom-centre buttons clear of the dashboard
    */
   setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number, combat: boolean, cockpit: boolean): void {
+    if (this.arranging) return;
     if (this.dockButton.hidden === canDock) this.dockButton.hidden = !canDock;
     if (cruise !== this.cruiseState && !this.cruiseButton.classList.contains('down')) {
       this.cruiseState = cruise;
@@ -445,6 +510,7 @@ export class Input {
 
   /** The flare button: hidden with no missile about, lit when a flare let go now would work. */
   setFlare(state: FlareState): void {
+    if (this.arranging) return;
     if (state === this.flareShown) return;
     this.flareShown = state;
     this.flareButton.hidden = state === 'hidden';

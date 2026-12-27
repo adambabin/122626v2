@@ -749,6 +749,102 @@ button {
   touch-action: none;
 }
 
+/* Where the pilot has moved a control to, and the size they gave it. These
+   are the stand-alone properties, so they add to any transform a control
+   already animates with. */
+.controls > .btn,
+.controls > .throttle {
+  translate: var(--dx, 0px) var(--dy, 0px);
+  scale: var(--s, 1);
+}
+
+/* Arranging: everything is on show, outlined, and still. */
+.controls.arranging > .btn,
+.controls.arranging > .throttle {
+  outline: 1.5px dashed rgba(255, 255, 255, 0.5);
+  outline-offset: 3px;
+  animation: none !important;
+  opacity: 1 !important;
+}
+
+.controls.arranging > .combat-only {
+  display: flex !important;
+}
+
+.controls.arranging > .picked {
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 18px rgba(111, 214, 255, 0.45);
+}
+
+.controls.arranging > .stick-zone,
+.controls.arranging > .top-buttons {
+  display: none;
+}
+
+.arrange-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* Measures the strips the phone keeps for itself at each edge. */
+.arrange-probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none !important;
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+}
+
+.arrange-bar {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--u) * 1.2 + var(--sat));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 1.4);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.arrange-name {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0 calc(var(--u) * 0.6);
+}
+
+.arrange-size {
+  min-width: 3.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.arrange-note {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--u) * 10.5 + var(--sat));
+  transform: translateX(-50%);
+  padding: calc(var(--u) * 0.5) calc(var(--u) * 1.4);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.55);
+  color: rgba(255, 255, 255, 0.75);
+  font-size: calc(var(--u) * 1.7);
+  pointer-events: none !important;
+  white-space: nowrap;
+}
+
+.arrange-note.warn {
+  color: #ffd27a;
+}
+
 .stick-zone {
   position: absolute;
   left: calc(var(--u) * 7 + var(--sal));

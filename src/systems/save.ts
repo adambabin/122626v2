@@ -7,6 +7,7 @@ import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
 import { sanitizeMission, type Mission } from './missions';
 import { FACTION_IDS, type FactionId } from './factions';
 import { cleanGhost, type GhostRun } from './ghost';
+import { cleanLayout, type ControlLayout } from './layout';
 import { cleanSchool, freshSchool, type SchoolRecord } from './school';
 
 /**
@@ -41,6 +42,8 @@ export interface Settings {
   aimHelp: AimHelp;
   /** Mirrors the touch controls: steering on the right, buttons on the left. */
   leftHanded: boolean;
+  /** Where the pilot has moved the touch controls to, and how big they made them. Empty means as designed. */
+  layout: ControlLayout;
   /** 'saver' halves the frame rate to spare the battery. */
   frameRate: 'full' | 'saver';
 }
@@ -109,6 +112,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   muted: false,
   aimHelp: 'normal',
   leftHanded: false,
+  layout: {},
   frameRate: 'full',
 };
 
@@ -145,7 +149,7 @@ export function defaultSave(): SaveData {
     playTime: 0,
     tutorial: false,
     school: freshSchool(),
-    settings: { ...DEFAULT_SETTINGS },
+    settings: { ...DEFAULT_SETTINGS, layout: {} },
   };
 }
 
@@ -271,6 +275,7 @@ export function sanitizeSave(raw: unknown): SaveData {
     muted: bool(s.muted, false),
     aimHelp: s.aimHelp === 'off' || s.aimHelp === 'strong' ? s.aimHelp : 'normal',
     leftHanded: bool(s.leftHanded, false),
+    layout: cleanLayout(s.layout),
     frameRate: s.frameRate === 'saver' ? 'saver' : 'full',
   };
   return save;

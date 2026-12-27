@@ -31,6 +31,7 @@ import { Departure, DEPARTURE } from './systems/departure';
 import { Lightning, murkAt, RICH_GOODS, sightAt, type Murk } from './systems/nebula';
 import { MurkView } from './world/murk';
 import { PhotoScreen } from './ui/photo';
+import { ArrangeScreen } from './ui/arrange';
 import { COMMODITIES, decayPressure, marketDay } from './systems/economy';
 import { bestSales } from './systems/trade';
 import { ESCORT, escortLane, escortMeet, escortPay, EscortRun } from './systems/escort';
@@ -221,6 +222,10 @@ export class Game {
   /** A test's request for the colour of part of the next picture drawn. */
   private sampleAsked: { cols: number; rows: number; resolve: (cells: number[][]) => void } | null = null;
   private photo!: PhotoScreen;
+  private arrange!: ArrangeScreen;
+  /** Where to go when the pilot has finished arranging the controls, and whether the flight display was up before. */
+  private arrangeBack: (() => void) | null = null;
+  private arrangeHud = false;
   private loaded = false;
   private last = 0;
   private time = 0;
@@ -542,6 +547,7 @@ export class Game {
       },
       enableTilt: () => this.input.enableTilt(),
       calibrateTilt: () => this.input.calibrateTilt(),
+      arrangeControls: (back) => this.openArrange(back),
       eraseSave: () => {
         clearSave(this.store);
         window.location.reload();
@@ -551,6 +557,16 @@ export class Game {
     this.map = new MapScreen(this.ui, {
       setCourse: (id) => this.setCourse(id),
       closeMap: () => this.closeMap(),
+      sound,
+    });
+    this.arrange = new ArrangeScreen(this.ui, {
+      layout: () => this.save.settings.layout,
+      changed: (layout) => {
+        this.save.settings.layout = layout;
+        this.input.applyLayout(layout);
+      },
+      element: (id) => this.input.controlElement(id),
+      done: () => this.closeArrange(),
       sound,
     });
     this.photo = new PhotoScreen(this.ui, {
@@ -952,6 +968,10 @@ export class Game {
    * to close, so the key can go on to mean "pause".
    */
   private closeTop(): boolean {
+    if (this.arrange.open) {
+      this.closeArrange();
+      return true;
+    }
     if (this.map.open) {
       this.closeMap();
       return true;
@@ -1015,6 +1035,31 @@ export class Game {
   }
 
   /** Photo mode, from the pause sheet: everything holds still and the camera is free. */
+  /** The controls, all on show over whatever is behind, for the pilot to move about. Nothing flies meanwhile. */
+  private openArrange(back: () => void): void {
+    this.menus.close();
+    this.arrangeBack = back;
+    this.arrangeHud = !this.hud.root.hidden;
+    this.hud.setVisible(false);
+    this.input.setVisible(true);
+    this.input.setArranging(true);
+    this.arrange.show();
+  }
+
+  private closeArrange(): void {
+    if (!this.arrange.open) return;
+    this.arrange.hide();
+    this.input.setArranging(false);
+    // Back to the settings sheet it was opened from: the controls stay put away until the pilot is flying again.
+    this.input.setVisible(false);
+    this.input.clearActions();
+    this.hud.setVisible(this.arrangeHud);
+    this.writeSave();
+    const back = this.arrangeBack;
+    this.arrangeBack = null;
+    back?.();
+  }
+
   private openPhoto(): void {
     if (this.mode !== 'flight') return;
     const p = this.player;
@@ -2433,6 +2478,8 @@ export class Game {
       flash: this.lightning.flash,
       fog: this.renderer.nearScene.fog instanceof FogExp2 ? this.renderer.nearScene.fog.density : null,
       departing: this.departure !== null,
+      arranging: this.arrange?.open ?? false,
+      layout: this.save.settings.layout,
       weapon: this.save.weapon,
       beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,

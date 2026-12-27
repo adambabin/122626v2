@@ -1,4 +1,5 @@
 import type { QualityLevel } from '../engine/quality';
+import { flipLayout } from '../systems/layout';
 import type { AimHelp, Settings } from '../systems/save';
 import { add, button, clear, el, iconButton, onBackdrop } from './dom';
 import type { SchoolView } from '../systems/school';
@@ -27,6 +28,8 @@ export interface MenuHost {
   /** Must be called from a tap: iOS asks for motion permission here. */
   enableTilt(): Promise<boolean>;
   calibrateTilt(): void;
+  /** Opens the screen for moving and resizing the touch controls; `back` is called when the pilot is done. */
+  arrangeControls(back: () => void): void;
   eraseSave(): void;
   sound(kind: 'click' | 'deny' | 'test'): void;
   /** True when the device is actually producing sound right now. */
@@ -370,8 +373,23 @@ export class Menus {
     slider('Steering sensitivity', 0.5, 1.5, () => s.sensitivity, (v) => (s.sensitivity = v));
     seg('Flight assist', [['On', true], ['Off (Newtonian)', false]] as const, () => s.assist, (v) => void (s.assist = v));
     seg('Roll buttons', [['Hide', false], ['Show', true]] as const, () => s.rollButtons, (v) => void (s.rollButtons = v));
-    seg('Layout', [['Right-handed', false], ['Left-handed', true]] as const, () => s.leftHanded, (v) => void (s.leftHanded = v));
+    seg('Layout', [['Right-handed', false], ['Left-handed', true]] as const, () => s.leftHanded, (v) => {
+      if (v === s.leftHanded) return;
+      s.leftHanded = v;
+      // Anything the pilot has moved goes across with the rest.
+      s.layout = flipLayout(s.layout);
+    });
     body.appendChild(el('p', 'muted', 'Left-handed puts steering and speed under your right thumb, and the weapons under your left.'));
+    const arrange = el('div', 'setting');
+    arrange.appendChild(el('span', '', 'Touch controls'));
+    arrange.appendChild(
+      button('pill small', Object.keys(s.layout).length ? 'Arrange (changed)' : 'Arrange', () => {
+        this.host.sound('click');
+        this.host.arrangeControls(() => this.showSettings(back, dismiss));
+      }),
+    );
+    body.appendChild(arrange);
+    body.appendChild(el('p', 'muted', 'Drag each button to where your thumbs want it, and make it bigger or smaller.'));
     seg<AimHelp>('Aim help', [['Off', 'off'], ['Normal', 'normal'], ['Strong', 'strong']], () => s.aimHelp, (v) => void (s.aimHelp = v));
     body.appendChild(el('p', 'muted', 'Pulls your shots onto a target that is nearly in your sights. Off means every shot goes exactly where the nose points.'));
 

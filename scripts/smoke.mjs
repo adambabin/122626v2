@@ -419,6 +419,112 @@ try {
     await resumed('the close button in How to fly');
   });
 
+  await step('moves and resizes the touch controls, and they stay where they were put', async () => {
+    const box = (selector) => page.locator(selector).first().boundingBox();
+    const layout = async () => (await state()).layout;
+    const cdp = await page.context().newCDPSession(page);
+    const finger = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 0 }] });
+    const dragBy = async (selector, dx, dy) => {
+      const from = await box(selector);
+      const x = from.x + from.width / 2;
+      const y = from.y + from.height / 2;
+      await finger('touchStart', x, y);
+      for (let i = 1; i <= 8; i++) {
+        await finger('touchMove', x + (dx * i) / 8, y + (dy * i) / 8);
+        await wait(20);
+      }
+      await finger('touchEnd', 0, 0);
+      await wait(150);
+      return from;
+    };
+    const view = page.viewportSize();
+    expect(Object.keys(await layout()).length === 0, 'a new pilot should have the controls as designed');
+
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await tap('.setting:has-text("Touch controls") button');
+    await until((s) => s.arranging, 'the arranging screen did not open');
+    // Everything is on show, even what the game would have put away.
+    for (const name of ['fire', 'boost', 'brake', 'missile', 'flare', 'target', 'cruise', 'dock']) expect(await page.locator(`.controls .btn-${name}`).isVisible(), `the ${name} control should be on show while arranging`);
+    expect(await page.locator('.controls .throttle').isVisible(), 'the speed strip should be on show while arranging');
+    await page.screenshot({ path: `${shots}smoke-arrange.png` });
+
+    // Drag the fire button up and toward the middle.
+    const before = await dragBy('.controls .btn-fire', -96, -80);
+    const moved = await box('.controls .btn-fire');
+    expect(Math.abs(moved.x - before.x + 96) < 4 && Math.abs(moved.y - before.y + 80) < 4, `the fire button should follow the finger (${JSON.stringify(before)} -> ${JSON.stringify(moved)})`);
+    let saved = await layout();
+    expect(Math.abs(saved.fire.x + 96 / view.width) < 0.01 && Math.abs(saved.fire.y + 80 / view.height) < 0.01, `the move should be kept as a share of the screen: ${JSON.stringify(saved.fire)}`);
+    // Nothing fires while a control is being moved about.
+    expect(!(await page.evaluate(() => window.vg18.input.held.fire)), 'the fire button should do nothing while arranging');
+    expect((await page.locator('.arrange-name').innerText()) === 'Fire', 'the bar should name the control picked');
+
+    // Bigger, twice.
+    await tap('.arrange-bar button[aria-label="Make it bigger"]');
+    await tap('.arrange-bar button[aria-label="Make it bigger"]');
+    const bigger = await box('.controls .btn-fire');
+    expect(Math.abs(bigger.width / moved.width - 1.2) < 0.03, `two steps bigger should be 120%, not ${Math.round((bigger.width / moved.width) * 100)}%`);
+    expect((await page.locator('.arrange-size').innerText()) === '120%', 'the bar should show the size');
+    // Its middle stays where it was put.
+    expect(Math.abs(bigger.x + bigger.width / 2 - (moved.x + moved.width / 2)) < 2, 'a control should grow about its own middle');
+
+    // Put one on top of another and the screen says so.
+    const fireNow = await box('.controls .btn-fire');
+    const boost = await box('.controls .btn-boost');
+    await dragBy('.controls .btn-boost', fireNow.x + fireNow.width / 2 - (boost.x + boost.width / 2), fireNow.y + fireNow.height / 2 - (boost.y + boost.height / 2));
+    expect(/Fire and Boost/.test(await page.locator('.arrange-note').innerText()), 'overlapping controls should be called out');
+    await tap('.arrange-bar button:has-text("Put back")');
+    expect(!('boost' in (await layout())), 'Put back should send a control home');
+
+    // Nothing can be dragged off the screen.
+    await dragBy('.controls .throttle', -300, -300);
+    const strip = await box('.controls .throttle');
+    expect(strip.x >= 0 && strip.y >= 0 && strip.x + strip.width <= view.width && strip.y + strip.height <= view.height, `the speed strip should stay on the screen: ${JSON.stringify(strip)}`);
+
+    // Done: back in settings, and it is in the save.
+    await tap('.arrange-bar button:has-text("Done")');
+    await until((s) => !s.arranging, 'Done did not close the arranging screen');
+    expect(/changed/i.test(await page.locator('.setting:has-text("Touch controls") button').innerText()), 'settings should say the controls have been changed');
+    saved = await layout();
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save')).settings.layout);
+    expect(stored.fire && Math.abs(stored.fire.scale - 1.2) < 0.001 && Math.abs(stored.fire.x - saved.fire.x) < 1e-6 && stored.throttle, `the arrangement should be in the save: ${JSON.stringify(stored)}`);
+
+    // Left-handed takes the arrangement across with it.
+    await tap('.setting:has-text("Layout") button:has-text("Left-handed")');
+    await until((s) => s.settings.leftHanded, 'the left-handed setting did not take');
+    const mirrored = await layout();
+    expect(Math.abs(mirrored.fire.x + saved.fire.x) < 1e-6 && mirrored.fire.y === saved.fire.y && mirrored.fire.scale === saved.fire.scale, `the moved fire button should mirror: ${JSON.stringify(mirrored.fire)}`);
+    await tap('.setting:has-text("Layout") button:has-text("Right-handed")');
+    expect(Math.abs((await layout()).fire.x - saved.fire.x) < 1e-6, 'right-handed should bring it back');
+
+    // In flight the button is where it was put, at the size chosen, and works.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
+    const flying = await box('.controls .btn-fire');
+    expect(Math.abs(flying.x - bigger.x) < 3 && Math.abs(flying.y - bigger.y) < 3 && Math.abs(flying.width - bigger.width) < 2, `the fire button should be where it was put (${JSON.stringify(bigger)} vs ${JSON.stringify(flying)})`);
+    expect(await page.locator('.controls .btn-flare').isHidden(), 'the flare button should be put away again');
+    await finger('touchStart', flying.x + flying.width / 2, flying.y + flying.height / 2);
+    await until(() => page.evaluate(() => window.vg18.input.held.fire), 'the moved fire button should still fire', 3_000);
+    await finger('touchEnd', 0, 0);
+
+    // Reset all puts everything back.
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await tap('.setting:has-text("Touch controls") button');
+    await until((s) => s.arranging, 'the arranging screen did not open again');
+    await tap('.arrange-bar button:has-text("Reset all")');
+    expect(Object.keys(await layout()).length === 0, 'Reset all should clear the arrangement');
+    // Escape leaves the screen too.
+    await page.keyboard.press('Escape');
+    await until((s) => !s.arranging, 'Escape did not close the arranging screen');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying after the reset');
+    const home = await box('.controls .btn-fire');
+    expect(Math.abs(home.x - before.x) < 2 && Math.abs(home.y - before.y) < 2 && Math.abs(home.width - before.width) < 2, 'the fire button should be back where it started');
+  });
+
   await step('saves progress', async () => {
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     const save = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save') ?? 'null'));
