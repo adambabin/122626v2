@@ -52,14 +52,22 @@ export function midPrice(station: StationDef, commodityId: string, day: number):
   return commodity.base * mult * (1 + drift);
 }
 
-/** What the player pays to buy one unit. */
-export function buyPrice(station: StationDef, commodityId: string, day: number): number {
-  return Math.max(1, Math.round(midPrice(station, commodityId, day) * (1 + SPREAD)));
+/**
+ * What the player pays to buy one unit.
+ * @param edge the pilot's standing here, as a fraction off the price
+ */
+export function buyPrice(station: StationDef, commodityId: string, day: number, edge = 0): number {
+  return Math.max(2, Math.round(midPrice(station, commodityId, day) * (1 + SPREAD) * (1 - edge)));
 }
 
-/** What the player receives for selling one unit. */
-export function sellPrice(station: StationDef, commodityId: string, day: number): number {
-  return Math.max(1, Math.round(midPrice(station, commodityId, day) * (1 - SPREAD)));
+/**
+ * What the player receives for selling one unit. Always less than the price
+ * to buy it here, whatever the standing, so a round trip at one station
+ * never pays.
+ */
+export function sellPrice(station: StationDef, commodityId: string, day: number, edge = 0): number {
+  const price = Math.round(midPrice(station, commodityId, day) * (1 - SPREAD) * (1 + edge));
+  return Math.max(1, Math.min(price, buyPrice(station, commodityId, day, edge) - 1));
 }
 
 export function cargoUsed(cargo: Readonly<Record<string, number>>): number {

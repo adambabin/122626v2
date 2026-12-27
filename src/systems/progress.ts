@@ -3,6 +3,7 @@ import type { NavPoint, StationDef } from '../world/data';
 import { buyPrice, cargoUsed, sellPrice } from './economy';
 import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from './missions';
 import { MAX_MISSILES, type SaveData } from './save';
+import { GAINS, gainStanding, tradeEdge } from './standing';
 
 /**
  * The rules of progression: every way credits, cargo, parts and contracts can
@@ -27,7 +28,7 @@ export function addCargo(save: SaveData, commodityId: string, quantity: number, 
 
 /** Buys up to `quantity` units, limited by credits and hold space. Returns units bought. */
 export function buyCommodity(save: SaveData, station: StationDef, commodityId: string, quantity: number, stats: ShipStats, day: number): number {
-  const price = buyPrice(station, commodityId, day);
+  const price = buyPrice(station, commodityId, day, tradeEdge(save.standing, station.id));
   const units = Math.min(Math.max(0, Math.floor(quantity)), freeCargo(save, stats), Math.floor(save.credits / price));
   if (!(units > 0)) return 0; // also rejects NaN
   save.credits -= units * price;
@@ -40,7 +41,7 @@ export function sellCommodity(save: SaveData, station: StationDef, commodityId: 
   const held = save.cargo[commodityId] ?? 0;
   const units = Math.min(Math.max(0, Math.floor(quantity)), held);
   if (!(units > 0)) return 0; // also rejects NaN
-  save.credits += units * sellPrice(station, commodityId, day);
+  save.credits += units * sellPrice(station, commodityId, day, tradeEdge(save.standing, station.id));
   if (held - units > 0) save.cargo[commodityId] = held - units;
   else delete save.cargo[commodityId];
   return units;
@@ -129,6 +130,9 @@ export function completeMission(save: SaveData, missionId: string): Mission | nu
   const [mission] = save.missions.splice(index, 1);
   save.credits += mission!.reward;
   save.missionsDone++;
+  // The station that posted the work thinks better of the pilot; so does one that received freight.
+  gainStanding(save.standing, mission!.from, GAINS.contract);
+  if ((mission!.kind === 'delivery' || mission!.kind === 'courier') && mission!.target !== mission!.from) gainStanding(save.standing, mission!.target, GAINS.delivered);
   return mission!;
 }
 

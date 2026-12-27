@@ -67,6 +67,10 @@ export interface SaveData {
   killsBy: Record<FactionId, number>;
   /** Factions already met, so each is introduced once. */
   met: FactionId[];
+  /** How well each station knows the pilot, 0–100 by station id. */
+  standing: Record<string, number>;
+  /** Wanted pirates brought down, by their place on the list. */
+  wantedTaken: number[];
   /** Seconds of flight time; drives market drift and mission refresh. */
   playTime: number;
   tutorial: boolean;
@@ -113,6 +117,8 @@ export function defaultSave(): SaveData {
     kills: 0,
     killsBy: { pirate: 0, quillid: 0, dreth: 0, nacre: 0 },
     met: [],
+    standing: {},
+    wantedTaken: [],
     playTime: 0,
     tutorial: false,
     settings: { ...DEFAULT_SETTINGS },
@@ -194,6 +200,15 @@ export function sanitizeSave(raw: unknown): SaveData {
   // Saves from before factions were tracked: every kill then was a pirate.
   if (r.killsBy === undefined) save.killsBy.pirate = save.kills;
   save.met = [...new Set(stringList(r.met, (id) => (FACTION_IDS as readonly string[]).includes(id)) as FactionId[])];
+  const rawStanding = (r.standing ?? {}) as Record<string, unknown>;
+  for (const station of STATIONS) {
+    const value = num(rawStanding[station.id], 0, 0, 100);
+    if (value > 0) save.standing[station.id] = value;
+  }
+  if (Array.isArray(r.wantedTaken)) {
+    const taken = r.wantedTaken.filter((n): n is number => Number.isInteger(n) && n >= 0 && n < 100_000);
+    save.wantedTaken = [...new Set(taken)].slice(0, 2000);
+  }
   save.playTime = num(r.playTime, 0, 0, 1e9);
   save.tutorial = bool(r.tutorial, false);
 

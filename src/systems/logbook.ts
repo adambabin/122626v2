@@ -55,6 +55,8 @@ export interface Logbook {
   races: LogRace[];
   kills: number;
   contracts: number;
+  /** Wanted pirates brought down. */
+  wanted: number;
   /** Whole seconds flown. */
   flown: number;
 }
@@ -122,6 +124,7 @@ export function buildLogbook(save: SaveData): Logbook {
     races,
     kills: save.kills,
     contracts: save.missionsDone,
+    wanted: save.wantedTaken.length,
     flown: Math.floor(save.playTime),
   };
 }

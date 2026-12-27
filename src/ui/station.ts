@@ -15,6 +15,8 @@ import { STAT_ROWS, statChanges } from '../ship/compare';
 import { buyPrice, cargoUsed, COMMODITIES, marketBias, sellPrice } from '../systems/economy';
 import { buildLogbook } from '../systems/logbook';
 import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from '../systems/missions';
+import { nextRank, perks, rankFor, standingAt, tradeEdge, withStanding } from '../systems/standing';
+import { wantedBoard } from '../systems/wanted';
 import {
   abandonMission,
   acceptMission,
@@ -238,6 +240,7 @@ export class StationScreen {
     cell('Places found', `${log.found}/${log.total}`);
     cell('Contracts', `${log.contracts}`);
     cell('Kills', `${log.kills}`);
+    cell('Wanted caught', `${log.wanted}`);
     cell('Flight time', log.flown < 3600 ? duration(log.flown) : `${Math.floor(log.flown / 3600)}h ${Math.floor((log.flown % 3600) / 60)}m`);
     body.appendChild(grid);
 
@@ -311,6 +314,20 @@ export class StationScreen {
     }
     body.appendChild(el('p', 'muted', station.blurb));
 
+    // How this station regards the pilot, and what that is worth here.
+    const standing = standingAt(save.standing, station.id);
+    const rank = rankFor(standing);
+    const next = nextRank(standing);
+    const regard = el('div', 'row standing');
+    const regardText = el('div', 'grow');
+    add(regardText, el('div', 'name', `Standing here: ${rank.name}`), el('div', 'desc', `${perks(rank)}.${next ? ` ${next.rank.name} after about ${Math.ceil(next.need / 6)} more contract${Math.ceil(next.need / 6) === 1 ? '' : 's'}.` : ''}`));
+    const meter = el('div', 'meter');
+    const fill = el('div', 'meter-fill');
+    fill.style.width = `${standing}%`;
+    meter.appendChild(fill);
+    add(regard, regardText, meter);
+    body.appendChild(regard);
+
     body.appendChild(el('h3', '', `Active contracts ${save.missions.length}/${MAX_ACTIVE_MISSIONS}`));
     if (!save.missions.length) body.appendChild(el('p', 'muted', 'None. Pick up work from the board below.'));
     for (const mission of save.missions) {
@@ -323,7 +340,7 @@ export class StationScreen {
     }
 
     body.appendChild(el('h3', '', 'Contract board'));
-    const offers = generateBoard(station, this.host.day(), new Set(save.taken));
+    const offers = generateBoard(station, this.host.day(), new Set(save.taken)).map((offer) => withStanding(offer, standing));
     if (!offers.length) body.appendChild(el('p', 'muted', 'Nothing new right now. The board refreshes as time passes.'));
     for (const offer of offers) {
       const accept = button('pill small', 'Accept', () => {
@@ -333,6 +350,18 @@ export class StationScreen {
         this.act(result === 'ok');
       });
       body.appendChild(this.missionRow(offer, accept));
+    }
+
+    // Open to anyone: no contract to accept, the bounty is paid where they fall.
+    body.appendChild(el('h3', '', 'Wanted'));
+    body.appendChild(el('p', 'muted', 'No contract needed. Find them where they were last seen and the bounty is yours.'));
+    for (const wanted of wantedBoard(save.wantedTaken)) {
+      const row = el('div', 'row wanted');
+      const text = el('div', 'grow');
+      const haunt = navPointById(wanted.haunt);
+      add(text, el('div', 'name', wanted.name), el('div', 'desc', `${wanted.crime} · last seen ${haunt ? `near ${haunt.name}` : 'in the rock fields'}`));
+      add(row, text, el('div', 'price', credits(wanted.bounty)));
+      body.appendChild(row);
     }
   }
 
@@ -359,11 +388,13 @@ export class StationScreen {
     top.appendChild(seg);
     body.appendChild(top);
     if (stats.cargo === 0) body.appendChild(el('p', 'muted', 'This ship has no cargo space. Fit a bigger fuselage or cargo racks.'));
+    const edge = tradeEdge(save.standing, station.id);
+    if (edge > 0) body.appendChild(el('p', 'muted', `${rankFor(standingAt(save.standing, station.id)).name} here: prices are ${Math.round(edge * 100)}% in your favour.`));
 
     for (const commodity of COMMODITIES) {
       const held = save.cargo[commodity.id] ?? 0;
-      const buy = buyPrice(station, commodity.id, day);
-      const sell = sellPrice(station, commodity.id, day);
+      const buy = buyPrice(station, commodity.id, day, edge);
+      const sell = sellPrice(station, commodity.id, day, edge);
       const bias = marketBias(station, commodity.id);
       const row = el('div', 'row');
       const text = el('div', 'grow');

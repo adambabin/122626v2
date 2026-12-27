@@ -156,8 +156,13 @@ try {
       await page.locator(`.tab[data-tab="${tab}"]`).click();
       await wait(150);
     }
+    const board = await page.locator('.panel-body').innerText();
+    expect(/Standing here: Stranger/i.test(board), 'the station should say how it regards the pilot');
+    expect((await page.locator('.panel-body .row.wanted').count()) === 3, 'the wanted board should post three pirates');
     await page.locator('.panel-body .pill', { hasText: 'Accept' }).first().click();
     await page.screenshot({ path: `${shots}smoke-station.png` });
+    await page.locator('.panel-body .row.wanted').first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}smoke-wanted.png` });
     await tap('.float-action:has-text("Launch")');
     await until((s) => s.mode === 'flight', 'did not launch from the station');
   });
@@ -446,6 +451,30 @@ try {
       for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
     });
     await until((s) => s.event === null && s.hostiles === 0 && s.credits >= credits + 500, 'the rescue was not paid', 10_000);
+  });
+
+  await step('hunts a wanted pirate, and the stations think better of the pilot', async () => {
+    const before = await state();
+    expect(before.wanted.length === 3 && before.wantedTaken === 0, `three pirates should be posted to start with, not ${before.wanted}`);
+    const [index, name, haunt] = before.wanted[0].split(':');
+    // Come out of cruise near their haunt and they come to you.
+    await page.evaluate((id) => window.vg18.debugTeleport(id, 2500), haunt);
+    await until((s) => s.enemies.some((enemy) => enemy.startsWith('raider')) && s.hostiles >= 2, `${name} never showed at ${haunt}`, 15_000);
+    const lead = await page.evaluate(() => window.vg18.combat.enemies.find((enemy) => enemy.boss)?.name);
+    expect(lead === name, `the wing should be led by ${name}, not ${lead}`);
+    await page.evaluate(() => {
+      const game = window.vg18;
+      for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+    });
+    await until((s) => s.wantedTaken === 1, 'the wanted pirate was not recorded as caught');
+    const after = await state();
+    expect(after.credits >= before.credits + 1500, `the bounty should be paid on the spot (${before.credits} -> ${after.credits})`);
+    expect(!after.wanted.some((entry) => entry.startsWith(`${index}:`)) && after.wanted.length === 3, 'the board should post the next pirate in their place');
+    // Each station gains 3; the one nearest the earlier rescue already had some.
+    expect(Object.keys(after.standing).length === 6 && Object.entries(after.standing).every(([id, value]) => value === (before.standing[id] ?? 0) + 3), `every station should hear of it: ${JSON.stringify(after.standing)}`);
+    // Leave the rocks so the next one does not come looking.
+    await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
+    await wait(300);
   });
 
   await step('meets each alien faction in its own ships, and they use their abilities', async () => {

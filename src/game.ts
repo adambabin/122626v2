@@ -16,6 +16,8 @@ import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApp
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
 import { dragOrbit, photoName, pinchDistance, stepDistance } from './systems/photo';
 import { moodFor } from './systems/score';
+import { GAINS, gainStanding, perks, promotions } from './systems/standing';
+import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { EventProps } from './world/eventprops';
 import { PhotoScreen } from './ui/photo';
 import { COMMODITIES, marketDay } from './systems/economy';
@@ -734,9 +736,11 @@ export class Game {
     this.endEvent();
     this.racing.abort('Docked');
     const notes = [...extraNotes];
+    const standingBefore = { ...save.standing };
     for (const mission of completeDeliveries(save, station.def.id)) {
       notes.push(`Delivered: ${mission.title}. Paid ${credits(mission.reward)}.`);
     }
+    notes.push(...this.promotionLines(standingBefore));
     save.station = station.def.id;
     this.discover(station.def.id);
     this.parkAt(station);
@@ -819,7 +823,8 @@ export class Game {
       player: p.state.position,
       heading: p.state.forward,
       discovered: this.discoveredSet,
-      revealed: new Set(this.save.missions.map((m) => m.target)),
+      // Contract targets and the haunts on the wanted board can be steered for before they are found.
+      revealed: new Set([...this.save.missions.map((m) => m.target), ...wantedBoard(this.save.wantedTaken).map((w) => w.haunt)]),
       navTarget: this.nav?.id ?? null,
       raceBest: this.save.raceBest,
     });
@@ -1449,10 +1454,24 @@ export class Game {
       save.credits += bounty;
       this.hud.toast(`${enemy.name} destroyed · +${credits(bounty)}`, 'good');
     }
-    if (enemy.bounty) {
+    const wanted = wantedIndex(enemy.bounty);
+    if (wanted >= 0) {
+      // A wanted pirate: paid on the spot, and every station hears of it.
+      const paid = collectWanted(save.wantedTaken, wanted);
+      if (paid > 0) {
+        save.credits += paid;
+        const before = { ...save.standing };
+        for (const station of this.stations.list) gainStanding(save.standing, station.def.id, GAINS.wanted);
+        this.hud.toast(`Wanted: ${enemy.name} brought down · +${credits(paid)}`, 'good', 5000);
+        this.toastPromotions(before);
+        this.audio.chime();
+      }
+    } else if (enemy.bounty) {
+      const before = { ...save.standing };
       const mission = completeMission(save, enemy.bounty);
       if (mission) {
         this.hud.toast(`Bounty collected: ${enemy.name} · +${credits(mission.reward)}`, 'good');
+        this.toastPromotions(before);
         this.audio.chime();
       }
     }
@@ -1461,6 +1480,18 @@ export class Game {
       const item = this.rng.pick(['alloys', 'electronics', 'fuel'] as const);
       if (addCargo(save, item, 1, this.player.stats) > 0) this.hud.toast(`Salvaged 1 ${item}`);
     }
+  }
+
+  /** One line per station where the pilot has just risen a rank. */
+  private promotionLines(before: Readonly<Record<string, number>>): string[] {
+    return promotions(before, this.save.standing).map(({ stationId, rank }) => `${this.stations.byId(stationId)?.def.name ?? 'A station'} now counts you as ${rank.name}: ${perks(rank)}.`);
+  }
+
+  private toastPromotions(before: Readonly<Record<string, number>>): void {
+    const lines = this.promotionLines(before);
+    // When every station moves at once, one line says it.
+    if (lines.length > 2) this.hud.toast('Word has spread: your standing has risen at every station.', 'good', 5000);
+    else for (const line of lines) this.hud.toast(line, 'good', 5000);
   }
 
   /** Tells the pilot who has turned up, and the first time, how to fight them. */
@@ -1579,6 +1610,18 @@ export class Game {
       if (left <= dt) this.bountyCooldown.delete(id);
       else this.bountyCooldown.set(id, left - dt);
     }
+    // Wanted pirates keep to their haunts; come near one and they come out.
+    if (this.combat.hostileCount === 0 && !p.state.cruising && this.racing.active === null) {
+      for (const wanted of wantedBoard(save.wantedTaken)) {
+        const tag = wantedTag(wanted.index);
+        const haunt = navPointById(wanted.haunt);
+        if (!haunt || this.bountyCooldown.has(tag) || pos.distanceTo(haunt.pos) > haunt.radius + 5000) continue;
+        this.combat.spawnWing('pirate', this.arrivalPoint(3500, tmpA), wanted.tier, pos, { count: 2 + Math.min(2, wanted.tier), mark: wanted.name, bountyId: tag });
+        this.bountyCooldown.set(tag, 60);
+        this.announce('pirate', `Wanted: ${wanted.name} is here. ${credits(wanted.bounty)} on their head`);
+        break;
+      }
+    }
     for (const mission of [...save.missions]) {
       const target = navPointById(mission.target);
       if (!target) continue;
@@ -1642,6 +1685,12 @@ export class Game {
         save.credits += reward;
         this.eventProps.depart();
         this.hud.toast(`The freighter is safe and under way · +${credits(reward)}`, 'good', 4500);
+        // The nearest station hears who saved its freighter.
+        let nearest = this.stations.list[0]!;
+        for (const station of this.stations.list) if (station.position.distanceToSquared(pos) < nearest.position.distanceToSquared(pos)) nearest = station;
+        const before = { ...save.standing };
+        gainStanding(save.standing, nearest.def.id, GAINS.rescue);
+        this.toastPromotions(before);
         this.audio.chime();
       } else if (outcome.type === 'lapsed') {
         this.eventProps.hide();
@@ -1872,6 +1921,9 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),
+      wantedTaken: this.save.wantedTaken.length,
+      standing: { ...this.save.standing },
       event: this.events?.active ? `${this.events.active.kind}:${this.events.active.stage}:${this.events.active.pods}` : null,
       cargo: Object.values(this.save.cargo).reduce((sum, n) => sum + n, 0),
       frameGap: this.frameGap,

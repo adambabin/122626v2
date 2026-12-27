@@ -62,6 +62,8 @@ What there is to do:
 
   Damage shows. A hull below 60 % sparks, below 35 % it vents gas, and below 15 % it burns and its engines stutter. The same is true of every enemy, so a kill can be read before it happens.
 - **Answer what turns up** — out in open space a freighter may call for help (fight off its attackers for a reward), or cargo pods may be found adrift (fly through them to scoop them into the hold). One thing at a time, never during a fight or a race, and never on a station's doorstep.
+- **Earn a name** — each station keeps its own opinion of you. Finishing its contracts, delivering to it, saving a freighter nearby and bringing down wanted pirates raise your standing there (Stranger, Known, Trusted, Honoured); it never falls. Higher standing pays 5 to 15% more on that station's contracts and gives 1 to 3% better prices on its market.
+- **Hunt the wanted** — every contract board posts three named pirates with rising bounties. No contract is needed: go where they were last seen, bring them down, and the bounty is paid on the spot. A worse one takes their place.
 - **Race** — three gate courses with bronze, silver and gold times.
 - **Take pictures** — Photo, on the pause sheet, freezes everything and clears the screen. Drag to swing the camera round the ship, pinch (or − and +) to move in and out, hide the ship for a clean view of a planet, then press the shutter. On an iPhone the picture goes to the share sheet (Save Image puts it in Photos); elsewhere it downloads.
 - **Build your ship** — five slots (cockpit, fuselage, wings, engines, tail) with 21 parts between them, hull paint, accent and engine-glow colours, and six upgrade tracks.

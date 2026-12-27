@@ -1780,3 +1780,23 @@ input[type='range']::-webkit-slider-thumb {
 .photo-card .fineprint:empty {
   display: none;
 }
+
+/* --- Standing --------------------------------------------------------------- */
+
+.row.standing .meter {
+  flex: none;
+  width: calc(var(--u) * 12);
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.row.standing .meter-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.row.wanted .name {
+  color: #ffb0a8;
+}
