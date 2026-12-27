@@ -1,6 +1,11 @@
 import { clamp } from '../engine/rng';
 import type { FlightInput } from '../ship/flight';
+import { icon, type IconName } from '../ui/icons';
 import type { Settings } from './save';
+import { PadReader, pickPad, type PadFrame } from './gamepad';
+import { typing } from '../ui/dom';
+import type { FlareState } from './flares';
+import type { ControlId, ControlLayout } from './layout';
 
 /**
  * Player input: on-screen touch controls (the default on iPhone), optional
@@ -8,12 +13,19 @@ import type { Settings } from './save';
  * FlightInput, so the flight model never knows which one is in use.
  */
 
-export type Action = 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist';
+export type Action = 'flare' | 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist' | 'ship';
 
 const STICK_RADIUS = 58;
+/** Controller sticks rest less exactly than a thumb on glass. */
+const PAD_DEAD_ZONE = 0.14;
 const DEAD_ZONE = 0.07;
 const TILT_RANGE = 0.36; // radians of device tilt for full deflection
 const TILT_DEAD = 0.035;
+
+/** The speed strip snaps to stop and to full near its ends. */
+export function snapThrottle(value: number): number {
+  return value < 0.06 ? 0 : value > 0.94 ? 1 : value;
+}
 
 /** Dead zone + gentle curve so small thumb movements give fine control. */
 export function shapeAxis(value: number, deadZone = DEAD_ZONE): number {
@@ -46,11 +58,17 @@ interface MotionPermission {
   requestPermission?: () => Promise<'granted' | 'denied' | 'default'>;
 }
 
-function button(parent: HTMLElement, className: string, label: string, aria: string): HTMLButtonElement {
+/** An on-screen control: an icon, optionally with a short caption beside it. */
+function button(parent: HTMLElement, className: string, glyph: IconName, aria: string, caption = ''): HTMLButtonElement {
   const el = document.createElement('button');
   el.type = 'button';
   el.className = `btn ${className}`;
-  el.textContent = label;
+  el.appendChild(icon(glyph));
+  if (caption) {
+    const text = document.createElement('span');
+    text.textContent = caption;
+    el.appendChild(text);
+  }
   el.setAttribute('aria-label', aria);
   parent.appendChild(el);
   return el;
@@ -83,6 +101,8 @@ export class Input {
   private readonly throttleEl: HTMLDivElement;
   private readonly throttleFill: HTMLDivElement;
   private throttlePointer = -1;
+  /** The speed setting before the ends are snapped. */
+  private throttleRaw = 0.6;
 
   // Buttons
   private readonly held = { fire: false, boost: false, brake: false, rollLeft: false, rollRight: false };
@@ -90,7 +110,17 @@ export class Input {
   private readonly cruiseButton: HTMLButtonElement;
   private readonly assistButton: HTMLButtonElement;
   private readonly missileButton: HTMLButtonElement;
+  private readonly missileCount: HTMLSpanElement;
+  private readonly flareButton: HTMLButtonElement;
+  private flareShown: FlareState = 'hidden';
+  private readonly targetButton: HTMLButtonElement;
   private readonly rollButtons: HTMLButtonElement[] = [];
+  /** The controls the pilot can move and resize. */
+  private readonly movable = new Map<ControlId, HTMLElement>();
+  private arranging = false;
+  private readonly hiddenBefore = new Map<HTMLElement, boolean>();
+  private cruiseState = '';
+  private missilesShown = -1;
 
   // Tilt
   private tiltSteer = 0;
@@ -99,6 +129,11 @@ export class Input {
   private basePitch = 0;
   private needCalibration = true;
   private tiltListening = false;
+
+  // Game controller
+  private readonly padReader = new PadReader();
+  /** True while a controller is being read. */
+  padActive = false;
 
   // Keyboard smoothing
   private keyPitch = 0;
@@ -132,39 +167,59 @@ export class Input {
     this.throttleFill = document.createElement('div');
     this.throttleFill.className = 'throttle-fill';
     this.throttleEl.appendChild(this.throttleFill);
-    const throttleLabel = document.createElement('span');
-    throttleLabel.textContent = 'THR';
-    this.throttleEl.appendChild(throttleLabel);
+    const throttleMark = document.createElement('i');
+    this.throttleEl.appendChild(throttleMark);
     root.appendChild(this.throttleEl);
     this.bindThrottle();
 
     // --- Action buttons ----------------------------------------------------
-    this.hold(button(root, 'btn-fire', 'FIRE', 'Fire lasers'), 'fire');
-    this.hold(button(root, 'btn-boost', 'BOOST', 'Boost'), 'boost');
-    this.hold(button(root, 'btn-brake', 'BRAKE', 'Brake'), 'brake');
-    this.missileButton = button(root, 'btn-missile', 'MSL', 'Launch missile');
+    const fire = button(root, 'btn-fire', 'fire', 'Fire lasers');
+    const boost = button(root, 'btn-boost', 'boost', 'Boost');
+    const brake = button(root, 'btn-brake', 'brake', 'Brake');
+    this.hold(fire, 'fire');
+    this.hold(boost, 'boost');
+    this.hold(brake, 'brake');
+    // Weapons controls only appear when there is something to shoot at.
+    this.missileButton = button(root, 'btn-missile combat-only', 'missile', 'Launch missile');
+    this.missileCount = document.createElement('span');
+    this.missileCount.className = 'count';
+    this.missileButton.appendChild(this.missileCount);
     this.tap(this.missileButton, 'missile');
-    this.cruiseButton = button(root, 'btn-cruise', 'CRUISE', 'Toggle cruise drive');
+    // Only on screen while a missile is in the air; it lights when a flare would work.
+    this.flareButton = button(root, 'btn-flare flare-hidden', 'flare', 'Flare', 'Flare');
+    this.flareButton.hidden = true;
+    this.tap(this.flareButton, 'flare');
+    this.targetButton = button(root, 'btn-target combat-only', 'target', 'Next target');
+    this.tap(this.targetButton, 'target');
+    this.cruiseButton = button(root, 'btn-cruise', 'cruise', 'Cruise drive');
     this.tap(this.cruiseButton, 'cruise');
-    this.dockButton = button(root, 'btn-dock', 'DOCK', 'Request docking');
+    this.dockButton = button(root, 'btn-dock', 'dock', 'Dock', 'Dock');
     this.tap(this.dockButton, 'dock');
     this.dockButton.hidden = true;
 
     const top = document.createElement('div');
     top.className = 'top-buttons';
     root.appendChild(top);
-    this.tap(button(top, 'btn-small', 'TGT', 'Cycle target'), 'target');
-    this.assistButton = button(top, 'btn-small', 'FA', 'Toggle flight assist');
+    this.assistButton = button(top, 'btn-small full-only', 'assist', 'Flight assist');
     this.tap(this.assistButton, 'assist');
-    this.tap(button(top, 'btn-small', 'CAM', 'Change camera'), 'camera');
-    this.tap(button(top, 'btn-small', 'MAP', 'Open system map'), 'map');
-    this.tap(button(top, 'btn-small', 'II', 'Pause'), 'pause');
+    this.tap(button(top, 'btn-small', 'ship', 'Ship and upgrades'), 'ship');
+    this.tap(button(top, 'btn-small', 'view', 'Change view'), 'camera');
+    this.tap(button(top, 'btn-small', 'map', 'System map'), 'map');
+    this.tap(button(top, 'btn-small btn-pause', 'pause', 'Pause'), 'pause');
 
-    const rollLeft = button(root, 'btn-roll btn-roll-left', '⟲', 'Roll left');
-    const rollRight = button(root, 'btn-roll btn-roll-right', '⟳', 'Roll right');
+    const rollLeft = button(root, 'btn-roll btn-roll-left', 'rollLeft', 'Roll left');
+    const rollRight = button(root, 'btn-roll btn-roll-right', 'rollRight', 'Roll right');
     this.hold(rollLeft, 'rollLeft');
     this.hold(rollRight, 'rollRight');
     this.rollButtons.push(rollLeft, rollRight);
+
+    const movable: [ControlId, HTMLElement][] = [
+      ['fire', fire], ['boost', boost], ['brake', brake], ['missile', this.missileButton], ['flare', this.flareButton], ['target', this.targetButton],
+      ['cruise', this.cruiseButton], ['dock', this.dockButton], ['rollLeft', rollLeft], ['rollRight', rollRight], ['throttle', this.throttleEl],
+    ];
+    for (const [id, el] of movable) this.movable.set(id, el);
+    // Shifts are kept as a share of the screen: work them out again when it changes shape.
+    window.addEventListener('resize', () => this.applyLayout(this.settings.layout));
 
     this.bindKeyboard();
     this.applySettings(settings);
@@ -274,14 +329,26 @@ export class Input {
 
   setThrottle(value: number): void {
     const v = clamp(value, 0, 1);
+    this.throttleRaw = v;
     // Snap the ends so "stop" and "full" are easy to hit without looking.
-    this.flight.throttle = v < 0.06 ? 0 : v > 0.94 ? 1 : v;
+    this.flight.throttle = snapThrottle(v);
     this.throttleFill.style.transform = `scaleY(${this.flight.throttle})`;
   }
 
+  /**
+   * Eases the speed setting up or down (keys, controller). It works from the
+   * unsnapped value: stepping from the snapped one would never leave either
+   * end, because a small step from 0 lands back inside the snap.
+   */
+  private nudgeThrottle(delta: number): void {
+    this.setThrottle(this.throttleRaw + delta);
+  }
+
   private bindKeyboard(): void {
-    const taps: Record<string, Action> = { KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist' };
+    const taps: Record<string, Action> = { KeyZ: 'flare', KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist', KeyU: 'ship' };
     window.addEventListener('keydown', (event) => {
+      // Letters typed into the ship's name are not flight commands.
+      if (typing(event)) return;
       if (event.repeat || event.metaKey || event.ctrlKey) return;
       this.keys.add(event.code);
       const action = taps[event.code];
@@ -345,6 +412,57 @@ export class Input {
   applySettings(settings: Settings): void {
     this.settings = settings;
     for (const el of this.rollButtons) el.hidden = !settings.rollButtons;
+    this.root.classList.toggle('full', settings.hud === 'full');
+    // On the page root, because the flight display has to make room as well as the controls.
+    document.documentElement.classList.toggle('lefty', settings.leftHanded);
+    this.applyLayout(settings.layout);
+  }
+
+  /** Puts each control where the pilot moved it to, at the size they chose. */
+  applyLayout(layout: ControlLayout): void {
+    const width = this.root.clientWidth || window.innerWidth;
+    const height = this.root.clientHeight || window.innerHeight;
+    for (const [id, el] of this.movable) {
+      const placement = layout[id];
+      if (!placement) {
+        el.style.removeProperty('--dx');
+        el.style.removeProperty('--dy');
+        el.style.removeProperty('--s');
+        continue;
+      }
+      el.style.setProperty('--dx', `${(placement.x * width).toFixed(1)}px`);
+      el.style.setProperty('--dy', `${(placement.y * height).toFixed(1)}px`);
+      el.style.setProperty('--s', placement.scale.toFixed(3));
+    }
+  }
+
+  /** A control that can be arranged, or null while it is switched off (the roll buttons). */
+  controlElement(id: ControlId): HTMLElement | null {
+    const el = this.movable.get(id) ?? null;
+    if (el && (id === 'rollLeft' || id === 'rollRight') && !this.settings.rollButtons) return null;
+    return el;
+  }
+
+  /**
+   * While the controls are being arranged every one of them is on show,
+   * whatever the game would have up, and none of them does anything.
+   */
+  setArranging(on: boolean): void {
+    if (on === this.arranging) return;
+    this.arranging = on;
+    this.root.classList.toggle('arranging', on);
+    for (const key of Object.keys(this.held) as (keyof Input['held'])[]) this.held[key] = false;
+    this.pending.clear();
+    for (const [id, el] of this.movable) {
+      if (on) {
+        this.hiddenBefore.set(el, Boolean(el.hidden));
+        if (this.controlElement(id)) el.hidden = false;
+      } else {
+        el.hidden = this.hiddenBefore.get(el) ?? el.hidden;
+        el.classList.remove('down', 'picked');
+      }
+    }
+    if (!on) this.hiddenBefore.clear();
   }
 
   /** True once, when the action was requested since the last call. */
@@ -368,14 +486,35 @@ export class Input {
     }
   }
 
-  /** Reflects game state on the contextual buttons. */
-  setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number): void {
+  /**
+   * Reflects game state on the contextual buttons.
+   * @param combat hostiles are close enough to fight: show the weapons controls
+   * @param cockpit first-person view: keep the bottom-centre buttons clear of the dashboard
+   */
+  setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number, combat: boolean, cockpit: boolean): void {
+    if (this.arranging) return;
     if (this.dockButton.hidden === canDock) this.dockButton.hidden = !canDock;
-    const cls = `btn btn-cruise cruise-${cruise}`;
-    if (this.cruiseButton.className !== cls && !this.cruiseButton.classList.contains('down')) this.cruiseButton.className = cls;
+    if (cruise !== this.cruiseState && !this.cruiseButton.classList.contains('down')) {
+      this.cruiseState = cruise;
+      this.cruiseButton.className = `btn btn-cruise cruise-${cruise}`;
+    }
     this.assistButton.classList.toggle('off', !assist);
-    const label = `MSL ${missiles}`;
-    if (this.missileButton.textContent !== label) this.missileButton.textContent = label;
+    this.root.classList.toggle('combat', combat);
+    this.root.classList.toggle('cockpit', cockpit);
+    if (missiles !== this.missilesShown) {
+      this.missilesShown = missiles;
+      this.missileCount.textContent = String(missiles);
+      this.missileButton.classList.toggle('empty', missiles === 0);
+    }
+  }
+
+  /** The flare button: hidden with no missile about, lit when a flare let go now would work. */
+  setFlare(state: FlareState): void {
+    if (this.arranging) return;
+    if (state === this.flareShown) return;
+    this.flareShown = state;
+    this.flareButton.hidden = state === 'hidden';
+    this.flareButton.className = `btn btn-flare flare-${state}`;
   }
 
   update(dt: number): void {
@@ -388,12 +527,24 @@ export class Input {
     this.keyPitch += (key('KeyS') + key('ArrowDown') - key('KeyW') - key('ArrowUp') - this.keyPitch) * ease;
     this.keyYaw += (key('KeyD') + key('ArrowRight') - key('KeyA') - key('ArrowLeft') - this.keyYaw) * ease;
     this.keyRoll += (key('KeyE') - key('KeyQ') - this.keyRoll) * ease;
-    if (keys.has('KeyR')) this.setThrottle(this.flight.throttle + dt * 0.7);
-    if (keys.has('KeyF')) this.setThrottle(this.flight.throttle - dt * 0.7);
+    if (keys.has('KeyR')) this.nudgeThrottle(dt * 0.7);
+    if (keys.has('KeyF')) this.nudgeThrottle(-dt * 0.7);
 
     // Stick: pulling down raises the nose, like a flight stick. Invert flips it.
     let pitch = shapeAxis(this.stickY) + this.keyPitch;
     let yaw = shapeAxis(this.stickX) + this.keyYaw;
+
+    // A controller adds to whatever the screen and keys are doing; nothing is switched off.
+    const pad = this.readPad();
+    if (pad.active) {
+      pitch += shapeAxis(pad.y, PAD_DEAD_ZONE);
+      yaw += shapeAxis(pad.x, PAD_DEAD_ZONE);
+      const speed = shapeAxis(pad.throttle, PAD_DEAD_ZONE);
+      if (speed !== 0) this.nudgeThrottle(speed * dt * 0.8);
+      for (const action of pad.taps) this.pending.add(action);
+      if (pad.start) this.pending.add('pause');
+    }
+    const padRoll = pad.active ? shapeAxis(pad.roll, PAD_DEAD_ZONE) : 0;
 
     if (settings.control === 'tilt' && this.tiltActive) {
       const steer = angleDelta(this.tiltSteer, this.baseSteer);
@@ -407,10 +558,27 @@ export class Input {
     const flight = this.flight;
     flight.pitch = clamp(pitch * settings.sensitivity, -1, 1);
     flight.yaw = clamp(yaw * settings.sensitivity, -1, 1);
-    flight.roll = clamp(this.keyRoll + (this.held.rollRight ? 1 : 0) - (this.held.rollLeft ? 1 : 0), -1, 1);
-    flight.boost = this.held.boost || keys.has('ShiftLeft') || keys.has('ShiftRight');
-    flight.brake = this.held.brake || keys.has('KeyX');
-    this.fire = this.held.fire || keys.has('Space');
+    flight.roll = clamp(this.keyRoll + padRoll + (this.held.rollRight ? 1 : 0) - (this.held.rollLeft ? 1 : 0), -1, 1);
+    flight.boost = this.held.boost || keys.has('ShiftLeft') || keys.has('ShiftRight') || (pad.active && pad.boost);
+    flight.brake = this.held.brake || keys.has('KeyX') || (pad.active && pad.brake);
+    this.fire = this.held.fire || keys.has('Space') || (pad.active && pad.fire);
+  }
+
+  private readPad(): PadFrame {
+    // Some browsers only hand pads out in secure contexts, and old ones not at all.
+    const pads = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : null;
+    const frame = this.padReader.read(pickPad(pads));
+    this.padActive = frame.active;
+    return frame;
+  }
+
+  /**
+   * For when the game is not flying (a menu is up, or the ship is docked):
+   * reads the controller and reports whether Start was just pressed, so a
+   * menu opened from the pad can be closed from the pad.
+   */
+  padStart(): boolean {
+    return this.readPad().start;
   }
 
   /** True while the player is actively steering (used to yield the nav assist). */

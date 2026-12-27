@@ -1,16 +1,16 @@
-import { Color, DirectionalLight, Group, HemisphereLight, Mesh, MeshBasicMaterial, MeshStandardMaterial, Quaternion, Vector3 } from 'three';
+import { Quaternion, Vector3, type Texture } from 'three';
 import type { Renderer } from '../engine/renderer';
 import { damp } from '../engine/rng';
-import type { ShipState } from '../ship/flight';
-import { box, loft, plain, ring } from '../ship/shipgeo';
+import type { FlightInput, ShipState } from '../ship/flight';
 import type { ShipModel } from '../ship/shipmesh';
-import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
+import { toStar } from '../world/data';
+import { Cockpit, type DashData } from './cockpit';
 
 /**
  * Camera rig with three views the player can cycle through:
  *   0 – chase:   close behind the ship, the default
  *   1 – wide:    pulled back and up, good for dogfights and racing
- *   2 – cockpit: first-person, with the canopy frame and dashboard around you
+ *   2 – cockpit: first-person, from the pilot's seat (see Cockpit)
  *
  * The chase views trail the ship's orientation slightly, so the ship visibly
  * leads into a turn — that lag is most of what makes third-person flight feel
@@ -25,55 +25,43 @@ const tmp = new Vector3();
 const tmpQ = new Quaternion();
 const shakeVec = new Vector3();
 
-/** Canopy frame + dashboard, modelled around a camera sitting at the origin. */
-function buildCockpit(): { frame: Mesh; glow: Mesh; group: Group } {
-  const parts = [
-    // Dashboard cowl: a wide wedge filling the bottom of the view.
-    loft([ring(-1.9, 1.5, 0.16, 12, 3, -0.62), ring(-1.2, 1.35, 0.3, 12, 3, -0.74), ring(-0.4, 1.1, 0.36, 12, 3, -0.95)]),
-    // Canopy bows.
-    box(0.05, 1.5, 0.05, 0, 0.12, -1.75).rotateX(0.5),
-    box(0.045, 1.3, 0.045, -0.98, 0.0, -1.35).rotateZ(-0.5),
-    box(0.045, 1.3, 0.045, 0.98, 0.0, -1.35).rotateZ(0.5),
-    box(2.3, 0.04, 0.05, 0, 0.74, -1.1),
-    // Side consoles.
-    box(0.3, 0.2, 1.2, -1.0, -0.72, -0.7),
-    box(0.3, 0.2, 1.2, 1.0, -0.72, -0.7),
-  ].map((g) => toCreasedNormals(g.index ? g.toNonIndexed() : g, 0.6));
-  const frameGeometry = mergeGeometries(parts)!;
-  const frame = new Mesh(frameGeometry, new MeshStandardMaterial({ color: 0x2b3038, roughness: 0.7, metalness: 0.3 }));
-
-  // Instrument glow strips on the dash.
-  const lights = mergeGeometries([
-    plain(box(0.5, 0.012, 0.045, -0.55, -0.436, -1.25)),
-    plain(box(0.5, 0.012, 0.045, 0.55, -0.436, -1.25)),
-    plain(box(0.34, 0.012, 0.05, 0, -0.43, -1.45)),
-  ])!;
-  const glow = new Mesh(lights, new MeshBasicMaterial({ color: 0x58c8ff, toneMapped: false }));
-  const group = new Group();
-  group.add(frame, glow);
-  return { frame, glow, group };
-}
-
 export class CameraRig {
   mode = 0;
   /** Extra shake requested by hits and collisions; decays on its own. */
   private trauma = 0;
   private readonly lagged = new Quaternion();
-  private readonly cockpit = buildCockpit();
-  private readonly cockpitSun = new DirectionalLight(0xfff4e0, 2.2);
+  private readonly cockpit: Cockpit;
   private fov = BASE_FOV;
   private initialised = false;
   private time = 0;
   /** Free-look offset for the docked/title orbit camera. */
   orbitYaw = 0.6;
   orbitPitch = 0.22;
+  /** Where the camera sits relative to a wreck it is watching. */
+  private readonly wreckOffset = new Vector3();
+  private readonly wreckUp = new Vector3();
+  private wrecking = false;
 
-  constructor(private readonly renderer: Renderer) {
-    renderer.cockpitScene.add(this.cockpit.group, this.cockpitSun, new HemisphereLight(0x8fa6c8, 0x14161a, 0.9));
+  constructor(
+    private readonly renderer: Renderer,
+    glow: Texture,
+  ) {
+    this.cockpit = new Cockpit(glow);
+    this.cockpit.addTo(renderer.cockpitScene);
+  }
+
+  /** The colour of the light through the canopy: the star outside, against Helion's. */
+  setSunTint(r: number, g: number, b: number): void {
+    this.cockpit.setSunTint(r, g, b);
   }
 
   setGlow(color: number): void {
-    (this.cockpit.glow.material as MeshBasicMaterial).color.setHex(color).multiplyScalar(0.55);
+    this.cockpit.setGlow(color);
+  }
+
+  /** Repaints the dashboard displays (call a few times a second while in the cockpit). */
+  drawDash(data: DashData): void {
+    this.cockpit.draw(data);
   }
 
   cycle(): number {
@@ -86,15 +74,62 @@ export class CameraRig {
   }
 
   /** Snap the lag so a teleport (undock, respawn) doesn't swing the view. */
-  reset(state: ShipState): void {
+  /** @param cut also snap the lens to the flight view's, for a hard cut from another shot */
+  reset(state: ShipState, cut = false): void {
     this.lagged.copy(state.quaternion);
     this.initialised = true;
+    this.wrecking = false;
+    if (cut) {
+      this.fov = BASE_FOV;
+      this.renderer.setFov(this.fov);
+    }
+  }
+
+  /**
+   * After the ship is lost: an outside view that backs away from where it
+   * happened and drifts slowly round it, whichever view the pilot was in.
+   * @param floor a planet or moon the camera must stay above, if the ship went down on one
+   */
+  wreck(dt: number, state: ShipState, radius: number, floor: { center: Vector3; radius: number } | null): void {
+    const { camera } = this.renderer;
+    this.time += dt;
+    this.renderer.cockpitVisible = false;
+    const center = state.position;
+    if (!this.wrecking) {
+      this.wrecking = true;
+      this.wreckUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      this.wreckOffset.copy(camera.position).sub(center);
+      // From the cockpit there is no outside position to start from: take the chase one.
+      if (this.mode === 2 || this.wreckOffset.length() < radius * 1.5) {
+        this.wreckOffset.set(0, 0.34 * radius + 1.2, 1.75 * radius + 5).applyQuaternion(state.quaternion);
+      }
+    }
+    this.fov += (60 - this.fov) * damp(2, dt);
+    this.renderer.setFov(this.fov);
+    const length = this.wreckOffset.length();
+    const target = radius * 5 + 20;
+    this.wreckOffset.applyAxisAngle(this.wreckUp, dt * 0.16).setLength(length + (target - length) * damp(0.75, dt));
+    camera.position.copy(center).add(this.wreckOffset);
+    if (floor) {
+      const clearance = floor.radius + radius * 1.5 + 4;
+      const fromCore = tmp.subVectors(camera.position, floor.center);
+      if (fromCore.length() < clearance) camera.position.copy(floor.center).addScaledVector(fromCore.normalize(), clearance);
+    }
+    camera.up.copy(this.wreckUp);
+    camera.lookAt(center);
+    camera.up.copy(UP);
+    this.trauma = Math.max(0, this.trauma - dt * 1.1);
+    const shake = this.trauma * this.trauma;
+    const t = this.time * 38;
+    camera.rotateX((Math.sin(t * 1.7 + 1) + Math.sin(t * 3.1)) * 0.012 * shake);
+    camera.rotateY((Math.sin(t * 1.3) + Math.sin(t * 2.7)) * 0.012 * shake);
   }
 
   /** In-flight camera. */
-  update(dt: number, state: ShipState, model: ShipModel, cruise: number, sunlight: number): void {
+  update(dt: number, state: ShipState, model: ShipModel, cruise: number, sunlight: number, input: FlightInput): void {
     const { camera } = this.renderer;
     this.time += dt;
+    this.wrecking = false;
     if (!this.initialised) this.reset(state);
     const cockpit = this.mode === 2;
     this.renderer.cockpitVisible = cockpit;
@@ -122,8 +157,8 @@ export class CameraRig {
       group.rotation.set(state.angular.x * 0.018, state.angular.y * 0.018, state.angular.z * 0.012);
       group.position.set(shakeVec.x * 0.01, shakeVec.y * 0.01, 0);
       // Sun direction in cockpit space.
-      this.cockpitSun.position.copy(tmp.copy(state.position).multiplyScalar(-1).normalize().applyQuaternion(tmpQ.copy(state.quaternion).invert()));
-      this.cockpitSun.intensity = 2.2 * sunlight;
+      toStar(state.position, tmp).normalize().applyQuaternion(tmpQ.copy(state.quaternion).invert());
+      this.cockpit.update(tmp, sunlight, input.pitch, input.yaw, input.brake ? 0 : input.throttle);
     } else {
       const wide = this.mode === 1;
       // Orientation lag: tighter in cruise so the horizon doesn't swim.
@@ -139,23 +174,34 @@ export class CameraRig {
     }
   }
 
-  /** Slow orbit around a parked ship (title screen, hangar, shipyard). */
-  orbit(dt: number, center: Vector3, radius: number, auto: boolean): void {
+  /** A fixed outside view that follows the ship with its eye: the shot of it leaving a station. */
+  watch(dt: number, eye: Vector3, target: Vector3): void {
     const { camera } = this.renderer;
     this.renderer.cockpitVisible = false;
+    this.wrecking = false;
+    // A slightly long lens: the ship is the subject, with the station behind it.
+    this.fov += (30 - this.fov) * damp(9, dt);
+    this.renderer.setFov(this.fov);
+    camera.position.copy(eye);
+    camera.up.copy(UP);
+    camera.lookAt(target);
+    this.initialised = false;
+  }
+
+  /** Slow orbit around a parked ship (title screen, hangar, shipyard). */
+  /** @param scale distance as a multiple of the usual one (photo mode moves in and out) */
+  orbit(dt: number, center: Vector3, radius: number, auto: boolean, scale = 1): void {
+    const { camera } = this.renderer;
+    this.renderer.cockpitVisible = false;
+    this.wrecking = false;
     this.fov += (50 - this.fov) * damp(4, dt);
     this.renderer.setFov(this.fov);
     if (auto) this.orbitYaw += dt * 0.12;
-    const distance = radius * 3.1 + 8;
+    const distance = (radius * 3.1 + 8) * scale;
     const cp = Math.cos(this.orbitPitch);
     camera.position.set(Math.sin(this.orbitYaw) * cp, Math.sin(this.orbitPitch), Math.cos(this.orbitYaw) * cp).multiplyScalar(distance).add(center);
     camera.up.copy(UP);
     camera.lookAt(center);
     this.initialised = false;
-  }
-
-  /** Tints the cockpit instrument light when planetshine changes (cheap nicety). */
-  setAmbient(color: Color): void {
-    ((this.cockpit.frame.material as MeshStandardMaterial).emissive as Color).copy(color).multiplyScalar(0.04);
   }
 }

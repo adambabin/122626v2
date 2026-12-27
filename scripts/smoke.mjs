@@ -1,7 +1,11 @@
 // End-to-end smoke test. Serves the production build, boots the game in
 // headless Chromium at an iPhone-landscape viewport and plays through the core
-// loop: launch, steer, dock, station screens, map, cruise drive, pause, save,
-// and finally an offline reload from the service worker cache.
+// loop: launch, steer, sound, dock, station screens, map, cruise drive, the
+// in-flight ship screen, cockpit view, pause, save, and finally an offline
+// reload from the service worker cache.
+//
+// Screens are opened and closed by touch, every way the game offers, because
+// "I could not get out of that screen" is the bug this most needs to catch.
 //
 //   npm run build && npm run test:e2e
 //
@@ -70,6 +74,9 @@ try {
     }
   };
 
+  /** A finger tap, which is how the game is played. Fails if the control is hidden or covered. */
+  const tap = (selector) => page.locator(selector).first().tap({ timeout: 10_000 });
+
   const step = async (name, run) => {
     const start = Date.now();
     try {
@@ -89,9 +96,40 @@ try {
   });
 
   await step('launches into flight', async () => {
-    await page.locator('.title .pill.primary').click();
+    await page.locator('.title .pill.primary').tap();
+    // First the ship flies itself out of the bay, watched from outside, with the controls put away.
+    await until((s) => s.mode === 'flight' && s.departing, 'the departure never began');
+    const leaving = await page.evaluate(() => {
+      const game = window.vg18;
+      const station = game.stations.byId(game.save.station);
+      return { from: game.player.state.position.distanceTo(station.position) - station.radius, eye: game.renderer.camera.position.distanceTo(game.player.state.position) };
+    });
+    expect(leaving.from < 420, `the ship should start at the port, not ${Math.round(leaving.from)} m off`);
+    expect(leaving.eye > 25 && leaving.eye < 400, `the camera should be watching from beside the bay, not ${Math.round(leaving.eye)} m away`);
+    expect(await page.locator('.hud').isHidden(), 'the flight controls should be put away while the ship leaves');
+    await page.screenshot({ path: `${shots}smoke-departure.png` });
+    await until((s) => !s.departing, 'the departure never ended', 8_000);
+    expect(await page.locator('.hud').isVisible(), 'the flight controls should come up when the ship is clear');
     await until((s) => s.mode === 'flight' && s.speed > 50, 'ship never got under way');
     await page.screenshot({ path: `${shots}smoke-flight.png` });
+  });
+
+  await step('plays sound from the first tap, and mutes', async () => {
+    const audio = () => page.evaluate(() => window.vg18.debugAudio());
+    const start = Date.now();
+    while (!(await audio()).ready && Date.now() - start < 10_000) await wait(250);
+    await wait(1500);
+    let level = await audio();
+    expect(level.ready && level.rms > 0.005, `no sound after the first tap (${JSON.stringify(level)})`);
+    await tap('.btn-pause');
+    await tap('.chip:has-text("Sound on")');
+    await wait(700);
+    level = await audio();
+    expect(level.muted && level.rms < 0.002, `mute did not silence the game (${JSON.stringify(level)})`);
+    await tap('.chip:has-text("Sound off")');
+    await tap('.overlay .pill:has-text("Resume")');
+    await until((s) => !s.paused, 'did not resume after the sound check');
+    expect(!(await audio()).muted, 'sound stayed muted');
   });
 
   await step('steers with the touch stick', async () => {
@@ -106,47 +144,385 @@ try {
     expect(dot < 0.98, `heading did not change (dot ${dot.toFixed(3)})`);
   });
 
-  await step('docks and browses the station', async () => {
-    await page.evaluate(() => window.vg18.debugTeleport('meridia-orbital', -200));
+  await step('is taught to fly by doing it: the first lessons of flight school', async () => {
+    const brief = async () => ((await page.locator('.hint').isVisible()) ? (await page.locator('.hint').innerText()).replace(/\s+/g, ' ') : '');
+    const start = await state();
+    expect(start.school === '0:steer', `a new pilot should start at the first lesson, not ${start.school}`);
+    expect(/Drag the left side of the screen to steer/.test(await brief()), 'the first lesson should be on screen');
+    // Nothing is passed by waiting: only by doing.
+    await page.mouse.move(130, 250);
+    await page.mouse.down();
+    await page.mouse.move(190, 250, { steps: 4 });
+    await until((s) => s.school === '1:boost', 'swinging the nose round did not pass the steering lesson', 20_000);
+    await page.mouse.up();
+    const steered = await state();
+    expect(steered.credits === start.credits + 50, 'the lesson should pay');
+    expect(/Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
+    expect((await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
+    await page.keyboard.down('KeyR');
+    await page.keyboard.down('ShiftLeft');
+    await until((s) => s.school === '2:dock', 'boosting did not pass the speed lesson', 20_000);
+    await page.keyboard.up('ShiftLeft');
+    await page.keyboard.up('KeyR');
+    await page.screenshot({ path: `${shots}smoke-school.png` });
+    // The brief gets out of the way after a while. Pausing brings it back.
+    await page.evaluate(() => (window.vg18.briefShown = 60));
+    await wait(400);
+    expect((await brief()) === '', 'the lesson should not sit on the screen for good');
+  });
+
+  await step('docks from a long way off on one tap, and can call it off', async () => {
+    // Well outside the old docking distance, and moving: the offer is still there.
+    await page.evaluate(() => window.vg18.debugTeleport('meridia-orbital', 2400));
     await until((s) => s.dockable === 'meridia-orbital', 'docking was never offered');
-    await page.keyboard.press('KeyG');
-    await until((s) => s.mode === 'docked', 'did not dock');
+    // The control follows the offer within a moment; wait for it rather than race it.
+    await page.locator('.btn-dock').waitFor({ state: 'visible', timeout: 5_000 }).catch(() => expect(false, 'the Dock control is not on screen'));
+    await tap('.btn-dock');
+    await until((s) => s.docking === 'meridia-orbital', 'the autopilot did not take the ship');
+    // Brake hands the ship back.
+    await page.keyboard.down('KeyX');
+    await until((s) => s.docking === null, 'brake did not cancel docking');
+    await page.keyboard.up('KeyX');
+    expect((await state()).mode === 'flight', 'cancelling docking left flight');
+    // Ask again and let it finish: the ship flies itself in.
+    await tap('.btn-dock');
+    await until((s) => s.docking === 'meridia-orbital', 'the autopilot did not take the ship the second time');
+    await page.screenshot({ path: `${shots}smoke-autodock.png` });
+    await until((s) => s.mode === 'docked', 'did not dock', 60_000);
+    // Docking was the lesson in hand: the station says so, and what comes next.
+    await until((s) => s.school === '3:buy', 'docking did not pass the docking lesson', 10_000);
+    const card = (await page.locator('.overlay:not([hidden]) .school').innerText()).replace(/\s+/g, ' ');
+    expect(/Lesson passed: Come alongside/i.test(card) && /Flight school 4\/11/i.test(card) && /On the Market tab/i.test(card), `the station should show the lesson, not "${card}"`);
+  });
+
+  await step('browses the station', async () => {
     for (const tab of ['market', 'shipyard', 'upgrades', 'contracts']) {
       await page.locator(`.tab[data-tab="${tab}"]`).click();
       await wait(150);
     }
+    // Buy a hold-full of something: each lot costs more than the last, and the row says why.
+    await page.locator('.tab[data-tab="market"]').click();
+    const waterRow = page.locator('.panel-body .row', { hasText: 'Water' });
+    const priceOf = async () => Number((await waterRow.locator('.desc').first().innerText()).match(/Buy (\d+)/)[1]);
+    const firstPrice = await priceOf();
+    await page.locator('.seg button', { hasText: '×5' }).click();
+    await waterRow.locator('.pill', { hasText: 'Buy' }).click();
+    const secondPrice = await priceOf();
+    expect(secondPrice > firstPrice, `buying should push the price up (${firstPrice} -> ${secondPrice})`);
+    expect(/Scarce \+\d+%/i.test(await waterRow.innerText()), 'the row should say the price has been moved');
+    await waterRow.locator('.pill', { hasText: 'Sell' }).click();
+    expect((await priceOf()) === firstPrice, 'selling it back should bring the price back');
+    await page.locator('.seg button', { hasText: '×1' }).click();
+    await page.locator('.tab[data-tab="contracts"]').click();
+    const board = await page.locator('.panel-body').innerText();
+    expect(/Standing here: Stranger/i.test(board), 'the station should say how it regards the pilot');
+    expect((await page.locator('.panel-body .row.wanted').count()) === 3, 'the wanted board should post three pirates');
     await page.locator('.panel-body .pill', { hasText: 'Accept' }).first().click();
+    // Buying water and taking a contract were the next two lessons.
+    expect((await state()).school === '5:cruise', `buying and taking a contract should pass their lessons, not leave ${(await state()).school}`);
+    expect(/Launch, then open the map/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'a flight lesson read at a station should start with launching');
     await page.screenshot({ path: `${shots}smoke-station.png` });
-    await page.locator('.panel-head .pill', { hasText: 'Launch' }).click();
-    await until((s) => s.mode === 'flight', 'did not launch from the station');
+    await page.locator('.panel-body .row.wanted').first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}smoke-wanted.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch from the station');
+    // A touch anywhere ends the shot and hands over the ship there and then.
+    await wait(700);
+    await page.touchscreen.tap(420, 200);
+    await until((s) => !s.departing, 'a touch should end the departure', 1_500);
+    expect((await state()).speed > 100, 'a ship handed over early should already be under way');
   });
 
-  await step('opens the map and sets a course', async () => {
-    await page.keyboard.press('KeyM');
-    await page.locator('.map-item').first().waitFor();
+  await step('opens the map and closes it four different ways', async () => {
+    const openMap = async () => {
+      await tap('.btn-small[aria-label="System map"]');
+      await until((s) => s.map && s.paused, 'map did not open');
+    };
+    const closed = (how) => until((s) => !s.map && !s.paused && s.mode === 'flight', `map did not close with ${how}`, 5_000);
+    await openMap();
     await page.screenshot({ path: `${shots}smoke-map.png` });
-    await page.locator('.map-item', { hasText: 'Tempest' }).first().click();
-    await page.locator('.map-info .pill', { hasText: 'Set course' }).click();
-    await until((s) => s.nav !== null, 'course was not set');
+    await tap('.close[aria-label="Close map"]');
+    await closed('the close button');
+    await openMap();
+    await tap('.map-foot .pill');
+    await closed('"Back to flight"');
+    await openMap();
+    await page.keyboard.press('Escape');
+    await closed('Escape');
+    await page.keyboard.press('KeyM');
+    await until((s) => s.map, 'map did not open with M');
+    await page.keyboard.press('KeyM');
+    await closed('M');
+  });
+
+  await step('sets a course from the map', async () => {
+    await tap('.btn-small[aria-label="System map"]');
+    await page.locator('.map-item').first().waitFor();
+    await page.locator('.map-item', { hasText: 'Tempest' }).first().tap();
+    await tap('.map-info .pill:has-text("Set course")');
+    await until((s) => s.nav !== null && !s.map && !s.paused, 'course was not set, or the map stayed open');
+  });
+
+  await step('races a course, then races its own ghost', async () => {
+    const before = await state();
+    // Hops the ship through the gates in order, a few frames apart: a race flown by the book.
+    const fly = (frames, stopAt = 99) =>
+      page.evaluate(
+        async ({ frames, stopAt }) => {
+          const game = window.vg18;
+          const course = game.racing.courses.find((c) => c.def.id === 'meridia-circuit');
+          const frame = () => new Promise((done) => requestAnimationFrame(done));
+          const hop = async (to) => {
+            game.player.state.position.copy(to);
+            game.player.state.velocity.set(0, 0, 0);
+            for (let i = 0; i < frames; i++) await frame();
+          };
+          let gates = 0;
+          for (const gate of course.gates) {
+            if (gates++ >= stopAt) break;
+            await hop(gate.position.clone().addScaledVector(gate.normal, -30));
+            await hop(gate.position.clone().addScaledVector(gate.normal, 30));
+          }
+        },
+        { frames, stopAt },
+      );
+    await fly(3);
+    await until((s) => s.raceBest['meridia-circuit'] > 0, 'the race never finished');
+    const first = await state();
+    expect(first.ghosts.includes('meridia-circuit'), 'the first finish should leave a ghost to race');
+    expect(first.credits > before.credits, 'the race should pay');
+    expect(!first.ghost && first.racing === null, 'no ghost should fly once the race is over');
+    // Again, slower, and only part of the way round: the ghost is out on the course ahead.
+    await fly(5, 5);
+    const mid = await state();
+    expect(mid.racing === 'meridia-circuit' && mid.ghost, 'the ghost should fly the second run');
+    expect((await page.locator('.race').getAttribute('data-split')) === 'behind', 'a slower run should show as behind at the gate');
+    expect(/\+\d+\.\d\d/.test(await page.locator('.race').innerText()), 'the gap to the best run should be shown in seconds');
+    // Finish it: slower than the best, so the record and its ghost stand.
+    await fly(5);
+    await until((s) => s.racing === null, 'the second run never finished');
+    const second = await state();
+    expect(second.raceBest['meridia-circuit'] === first.raceBest['meridia-circuit'], 'a slower run should not replace the best');
+    expect(second.credits > first.credits && second.credits - first.credits < first.credits - before.credits, 'a repeat run should pay a small fee, not the purse again');
+    expect(!second.ghost, 'the ghost should be gone after the finish');
+  });
+
+  await step('opens the ship screen in flight and changes the ship', async () => {
+    await tap('.btn-small[aria-label="Ship and upgrades"]');
+    await until((s) => s.shipView && s.paused, 'ship screen did not open');
+    for (const tab of ['shipyard', 'upgrades', 'overview']) {
+      await tap(`.tab[data-tab="${tab}"]`);
+      await wait(150);
+      // Every part and upgrade on offer says what it would change, before any money moves.
+      if (tab !== 'overview') {
+        const shown = await page.locator('.panel-body .delta').count();
+        expect(shown >= 4, `the ${tab} tab should show what each choice changes (found ${shown})`);
+      }
+    }
+    await tap('.tab[data-tab="log"]');
+    await wait(150);
+    const logText = await page.locator('.panel-body').innerText();
+    expect(/Places found/i.test(logText) && /Who is out there/i.test(logText) && /Medals 3\/15/i.test(logText), 'the logbook should list places, factions and the medals won');
+    expect((await page.locator('.medal-discs i').count()) === 15 && (await page.locator('.medal-discs i.won').count()) === 3, 'the medals wall should show three discs a course, with the gold run lighting all three of its own');
+    await page.screenshot({ path: `${shots}smoke-log.png` });
+    await tap('.tab[data-tab="overview"]');
+    expect(await page.locator('.tab[data-tab="market"]').isHidden(), 'the market should only be offered when docked');
+    await page.screenshot({ path: `${shots}smoke-ship.png` });
+    await tap('.float-action:has-text("Back to flight")');
+    await until((s) => !s.shipView && !s.paused && s.mode === 'flight', 'ship screen did not close');
+    await page.keyboard.press('KeyU');
+    await until((s) => s.shipView, 'ship screen did not open with U');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'ship screen did not close with Escape');
   });
 
   await step('crosses space on the cruise drive', async () => {
     await page.keyboard.press('KeyJ');
     await until((s) => s.cruising && s.speed > 5000, 'cruise drive never engaged', 45_000);
+    await until((s) => s.music === 'cruise', 'the music did not pick up the cruise drive', 5_000);
     await page.screenshot({ path: `${shots}smoke-cruise.png` });
     await page.keyboard.press('KeyJ');
     await until((s) => !s.cruising, 'cruise drive never disengaged');
+    await until((s) => s.music === 'calm', 'the music did not settle after the cruise', 5_000);
   });
 
-  await step('cycles cameras, pauses and resumes', async () => {
-    for (let i = 0; i < 3; i++) {
-      await page.keyboard.press('KeyC');
-      await wait(200);
-    }
+  await step('flies from the cockpit', async () => {
+    await until((s) => s.camera === 0, 'expected to start in the chase view', 2_000);
+    await tap('.btn-small[aria-label="Change view"]');
+    await tap('.btn-small[aria-label="Change view"]');
+    await until((s) => s.camera === 2, 'cockpit view was not reached');
+    await wait(600);
+    expect(await page.locator('.hud-speed').isHidden(), 'in the cockpit the speed belongs on the dashboard, not on screen');
+    await page.screenshot({ path: `${shots}smoke-cockpit.png` });
+    await tap('.btn-small[aria-label="Change view"]');
+    await until((s) => s.camera === 0, 'did not return to the chase view');
+  });
+
+  await step('pauses and resumes every way on offer', async () => {
+    const paused = () => until((s) => s.paused && s.menu, 'did not pause', 5_000);
+    const resumed = (how) => until((s) => !s.paused && !s.menu, `did not resume with ${how}`, 5_000);
+    await tap('.btn-pause');
+    await paused();
+    await page.screenshot({ path: `${shots}smoke-pause.png` });
+    // The pause sheet says what the lesson in hand is, and lets a pilot who knows it all leave.
+    const lesson = await state();
+    expect(lesson.school !== 'done', 'the school should still be running');
+    expect(/Flight school \d+\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the lesson');
+    await tap('.school.with-skip .pill');
+    await until((s) => s.school === 'done', 'skipping did not end the school');
+    expect((await page.locator('.overlay:not([hidden]) .school').count()) === 0, 'the lesson card should go once the school is skipped');
+    expect((await state()).credits === lesson.credits, 'skipping should pay nothing');
+    await tap('.overlay .pill:has-text("Resume")');
+    await resumed('Resume');
+    await tap('.btn-pause');
+    await paused();
+    await page.touchscreen.tap(30, 30); // anywhere outside the sheet
+    await resumed('a tap outside the sheet');
+    await tap('.btn-pause');
+    await paused();
+    await tap('.panel-head .close');
+    await resumed('the close button');
     await page.keyboard.press('Escape');
-    await until((s) => s.paused, 'did not pause');
-    await page.locator('.overlay .pill', { hasText: 'Resume' }).click();
-    await until((s) => !s.paused, 'did not resume');
+    await paused();
+    await page.keyboard.press('Escape');
+    await resumed('Escape');
+    // Settings and help are one step in: the arrow goes back a step, the cross straight to flight.
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await page.locator('.panel h2', { hasText: 'Settings' }).waitFor();
+    // Left-handed moves the weapons under the left thumb and steering under the right, at once.
+    // The controls are put away while a menu is up, so read which edge each one is pinned to.
+    const side = (selector) => page.evaluate((selector) => (getComputedStyle(document.querySelector(selector)).left === 'auto' ? 'right' : 'left'), selector);
+    expect((await side('.btn-fire')) === 'right' && (await side('.throttle')) === 'left', 'the default layout should be right-handed');
+    await tap('.setting:has-text("Layout") button:has-text("Left-handed")');
+    await until((s) => s.settings.leftHanded, 'the left-handed setting did not take');
+    expect((await side('.btn-fire')) === 'left' && (await side('.throttle')) === 'right' && (await side('.stick-zone')) === 'right', 'left-handed should mirror the controls');
+    await tap('.setting:has-text("Layout") button:has-text("Right-handed")');
+    expect((await side('.btn-fire')) === 'right', 'right-handed should put the controls back');
+    await tap('.setting:has-text("Aim help") button:has-text("Strong")');
+    await tap('.setting:has-text("Frame rate") button:has-text("Battery saver")');
+    await until((s) => s.settings.aimHelp === 'strong' && s.settings.frameRate === 'saver' && s.aimCone > 0.2 && s.frameGap > 25, 'aim help and battery saver did not take');
+    await tap('.setting:has-text("Aim help") button:has-text("Normal")');
+    await tap('.setting:has-text("Frame rate") button:has-text("Smooth")');
+    await until((s) => s.settings.aimHelp === 'normal' && s.frameGap === 0, 'the settings did not go back');
+    // Flight school can be started again from here, and picks up on the pause sheet.
+    await tap('.setting:has-text("Flight school") button');
+    await until((s) => s.school === '0:steer', 'flight school did not start again');
+    await tap('.panel-head .tool[aria-label="Back"]');
+    await page.locator('.overlay .pill', { hasText: 'Resume' }).waitFor();
+    expect(/Flight school 1\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the first lesson again');
+    await tap('.school.with-skip .pill');
+    await until((s) => s.school === 'done', 'skipping did not end the school the second time');
+    await tap('.tile:has-text("Help")');
+    await page.locator('.panel h2', { hasText: 'How to Fly' }).waitFor();
+    await tap('.panel-head .close');
+    await resumed('the close button in How to fly');
+  });
+
+  await step('moves and resizes the touch controls, and they stay where they were put', async () => {
+    const box = (selector) => page.locator(selector).first().boundingBox();
+    const layout = async () => (await state()).layout;
+    const cdp = await page.context().newCDPSession(page);
+    const finger = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 0 }] });
+    const dragBy = async (selector, dx, dy) => {
+      const from = await box(selector);
+      const x = from.x + from.width / 2;
+      const y = from.y + from.height / 2;
+      await finger('touchStart', x, y);
+      for (let i = 1; i <= 8; i++) {
+        await finger('touchMove', x + (dx * i) / 8, y + (dy * i) / 8);
+        await wait(20);
+      }
+      await finger('touchEnd', 0, 0);
+      await wait(150);
+      return from;
+    };
+    const view = page.viewportSize();
+    expect(Object.keys(await layout()).length === 0, 'a new pilot should have the controls as designed');
+
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await tap('.setting:has-text("Touch controls") button');
+    await until((s) => s.arranging, 'the arranging screen did not open');
+    // Everything is on show, even what the game would have put away.
+    for (const name of ['fire', 'boost', 'brake', 'missile', 'flare', 'target', 'cruise', 'dock']) expect(await page.locator(`.controls .btn-${name}`).isVisible(), `the ${name} control should be on show while arranging`);
+    expect(await page.locator('.controls .throttle').isVisible(), 'the speed strip should be on show while arranging');
+    await page.screenshot({ path: `${shots}smoke-arrange.png` });
+
+    // Drag the fire button up and toward the middle.
+    const before = await dragBy('.controls .btn-fire', -96, -80);
+    const moved = await box('.controls .btn-fire');
+    expect(Math.abs(moved.x - before.x + 96) < 4 && Math.abs(moved.y - before.y + 80) < 4, `the fire button should follow the finger (${JSON.stringify(before)} -> ${JSON.stringify(moved)})`);
+    let saved = await layout();
+    expect(Math.abs(saved.fire.x + 96 / view.width) < 0.01 && Math.abs(saved.fire.y + 80 / view.height) < 0.01, `the move should be kept as a share of the screen: ${JSON.stringify(saved.fire)}`);
+    // Nothing fires while a control is being moved about.
+    expect(!(await page.evaluate(() => window.vg18.input.held.fire)), 'the fire button should do nothing while arranging');
+    expect((await page.locator('.arrange-name').innerText()) === 'Fire', 'the bar should name the control picked');
+
+    // Bigger, twice.
+    await tap('.arrange-bar button[aria-label="Make it bigger"]');
+    await tap('.arrange-bar button[aria-label="Make it bigger"]');
+    const bigger = await box('.controls .btn-fire');
+    expect(Math.abs(bigger.width / moved.width - 1.2) < 0.03, `two steps bigger should be 120%, not ${Math.round((bigger.width / moved.width) * 100)}%`);
+    expect((await page.locator('.arrange-size').innerText()) === '120%', 'the bar should show the size');
+    // Its middle stays where it was put.
+    expect(Math.abs(bigger.x + bigger.width / 2 - (moved.x + moved.width / 2)) < 2, 'a control should grow about its own middle');
+
+    // Put one on top of another and the screen says so.
+    const fireNow = await box('.controls .btn-fire');
+    const boost = await box('.controls .btn-boost');
+    await dragBy('.controls .btn-boost', fireNow.x + fireNow.width / 2 - (boost.x + boost.width / 2), fireNow.y + fireNow.height / 2 - (boost.y + boost.height / 2));
+    expect(/Fire and Boost/.test(await page.locator('.arrange-note').innerText()), 'overlapping controls should be called out');
+    await tap('.arrange-bar button:has-text("Put back")');
+    expect(!('boost' in (await layout())), 'Put back should send a control home');
+
+    // Nothing can be dragged off the screen.
+    await dragBy('.controls .throttle', -300, -300);
+    const strip = await box('.controls .throttle');
+    expect(strip.x >= 0 && strip.y >= 0 && strip.x + strip.width <= view.width && strip.y + strip.height <= view.height, `the speed strip should stay on the screen: ${JSON.stringify(strip)}`);
+
+    // Done: back in settings, and it is in the save.
+    await tap('.arrange-bar button:has-text("Done")');
+    await until((s) => !s.arranging, 'Done did not close the arranging screen');
+    expect(/changed/i.test(await page.locator('.setting:has-text("Touch controls") button').innerText()), 'settings should say the controls have been changed');
+    saved = await layout();
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save')).settings.layout);
+    expect(stored.fire && Math.abs(stored.fire.scale - 1.2) < 0.001 && Math.abs(stored.fire.x - saved.fire.x) < 1e-6 && stored.throttle, `the arrangement should be in the save: ${JSON.stringify(stored)}`);
+
+    // Left-handed takes the arrangement across with it.
+    await tap('.setting:has-text("Layout") button:has-text("Left-handed")');
+    await until((s) => s.settings.leftHanded, 'the left-handed setting did not take');
+    const mirrored = await layout();
+    expect(Math.abs(mirrored.fire.x + saved.fire.x) < 1e-6 && mirrored.fire.y === saved.fire.y && mirrored.fire.scale === saved.fire.scale, `the moved fire button should mirror: ${JSON.stringify(mirrored.fire)}`);
+    await tap('.setting:has-text("Layout") button:has-text("Right-handed")');
+    expect(Math.abs((await layout()).fire.x - saved.fire.x) < 1e-6, 'right-handed should bring it back');
+
+    // In flight the button is where it was put, at the size chosen, and works.
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
+    const flying = await box('.controls .btn-fire');
+    expect(Math.abs(flying.x - bigger.x) < 3 && Math.abs(flying.y - bigger.y) < 3 && Math.abs(flying.width - bigger.width) < 2, `the fire button should be where it was put (${JSON.stringify(bigger)} vs ${JSON.stringify(flying)})`);
+    expect(await page.locator('.controls .btn-flare').isHidden(), 'the flare button should be put away again');
+    await finger('touchStart', flying.x + flying.width / 2, flying.y + flying.height / 2);
+    await until(() => page.evaluate(() => window.vg18.input.held.fire), 'the moved fire button should still fire', 3_000);
+    await finger('touchEnd', 0, 0);
+
+    // Reset all puts everything back.
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await tap('.setting:has-text("Touch controls") button');
+    await until((s) => s.arranging, 'the arranging screen did not open again');
+    await tap('.arrange-bar button:has-text("Reset all")');
+    expect(Object.keys(await layout()).length === 0, 'Reset all should clear the arrangement');
+    // Escape leaves the screen too.
+    await page.keyboard.press('Escape');
+    await until((s) => !s.arranging, 'Escape did not close the arranging screen');
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying after the reset');
+    const home = await box('.controls .btn-fire');
+    expect(Math.abs(home.x - before.x) < 2 && Math.abs(home.y - before.y) < 2 && Math.abs(home.width - before.width) < 2, 'the fire button should be back where it started');
   });
 
   await step('saves progress', async () => {
@@ -154,6 +530,1089 @@ try {
     const save = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save') ?? 'null'));
     expect(save && typeof save.credits === 'number' && Array.isArray(save.missions), 'no valid save in localStorage');
     expect(save.missions.length === 1, `expected 1 active contract, found ${save.missions.length}`);
+  });
+
+  await step('flies with a game controller', async () => {
+    // A stand-in for a real pad: the page sees whatever this says the controller is doing.
+    await page.evaluate(() => {
+      const pad = { connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
+      window.__pad = pad;
+      window.__press = (index, down) => { pad.buttons[index] = { pressed: down, value: down ? 1 : 0 }; };
+      Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+    });
+    const press = async (index) => {
+      await page.evaluate((i) => window.__press(i, true), index);
+      await wait(250);
+      await page.evaluate((i) => window.__press(i, false), index);
+      await wait(150);
+    };
+    await wait(300);
+    const before = (await state()).forward;
+    await page.evaluate(() => { window.__pad.axes[0] = 1; });
+    await until((s) => Math.hypot(s.forward[0] - before[0], s.forward[1] - before[1], s.forward[2] - before[2]) > 0.3, 'the left stick did not steer the ship', 10_000);
+    await page.evaluate(() => { window.__pad.axes[0] = 0; });
+    // Right stick up for speed, down to slow.
+    await page.evaluate(() => { window.__pad.axes[3] = 1; });
+    await until((s) => s.throttle < 0.05, 'the right stick did not bring the speed down', 10_000);
+    await page.evaluate(() => { window.__pad.axes[3] = -1; });
+    await until((s) => s.throttle > 0.95, 'the right stick did not bring the speed up', 10_000);
+    await page.evaluate(() => { window.__pad.axes[3] = 0; });
+    // Y changes the view; Start pauses and Start again resumes; Back opens the map and Start closes it.
+    const view = (await state()).camera;
+    await press(3);
+    await until((s) => s.camera !== view, 'Y did not change the view');
+    await press(9);
+    await until((s) => s.paused && s.menu, 'Start did not pause');
+    await press(9);
+    await until((s) => !s.paused && !s.menu, 'Start did not resume');
+    await press(8);
+    await until((s) => s.map, 'Back did not open the map');
+    await press(9);
+    await until((s) => !s.map && !s.paused, 'Start did not close the map');
+    while ((await state()).camera !== 0) await press(3);
+    await page.evaluate(() => { delete navigator.getGamepads; });
+  });
+
+  await step('paints a pattern on the hull and names the ship', async () => {
+    await page.keyboard.press('u');
+    await until((s) => s.shipView, 'the ship screen did not open');
+    await page.locator('.tab[data-tab="shipyard"]').click();
+    const hull = () => page.evaluate(() => window.vg18.player.model.geo.hull.getAttribute('position').count);
+    const plain = await hull();
+    await page.locator('.seg.patterns button', { hasText: 'Bands' }).click();
+    await until((s) => s.pattern === 'bands', 'the pattern was not applied');
+    expect((await hull()) > plain, 'the banded hull should have been rebuilt with its paint lines cut in');
+
+    // Typing a name must not fly the ship: "m" would otherwise open the map and "p" pause.
+    const field = page.locator('.name-field');
+    await field.click();
+    await page.keyboard.type('  camp <Mop>  ');
+    await page.keyboard.press('Enter');
+    await until((s) => s.shipName === 'camp Mop', 'the name was not kept, or not cleaned');
+    const typed = await state();
+    expect(!typed.map && typed.shipView, 'typing a name should not trigger flight keys');
+    expect((await page.locator('.overlay.clear:not([hidden]) .panel-head h2').first().innerText()).toLowerCase() === 'camp mop', 'the ship screen should carry the name');
+    await page.locator('.naming .pill', { hasText: 'Suggest' }).click();
+    await until((s) => s.shipName !== 'camp Mop' && s.shipName.length > 5, 'no name was suggested');
+
+    // It all survives a save.
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((key) => key.includes('vg18')))));
+    expect(saved.ship.pattern === 'bands' && saved.shipName.length > 5, `pattern and name should be saved: ${saved.ship.pattern} / ${saved.shipName}`);
+    await page.locator('.seg.patterns button', { hasText: 'Plain' }).click();
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'the ship screen did not close');
+  });
+
+  await step('takes a photo: free camera, pinch to zoom, a real picture', async () => {
+    await page.locator('.btn-pause').tap();
+    await page.locator('.tile', { hasText: 'Photo' }).tap();
+    await until((s) => s.photo === 'camera' && s.paused, 'photo mode did not open');
+    expect(!(await page.locator('.hud').isVisible()) && !(await page.locator('.btn-fire').isVisible()), 'photo mode should clear the screen of controls');
+    const hint = await page.locator('.photo-hint').boundingBox();
+    expect(hint && hint.height < 60 && hint.width < 500, `the hint should be a small label, not ${hint?.width}x${hint?.height}`);
+
+    // One finger swings the camera round.
+    const yaw = await page.evaluate(() => window.vg18.cameraRig.orbitYaw);
+    const touch = await page.context().newCDPSession(page);
+    const fingers = (type, points) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    await fingers('touchStart', [[300, 150]]);
+    for (let i = 1; i <= 6; i++) await fingers('touchMove', [[300 + i * 30, 150]]);
+    await fingers('touchEnd', []);
+    await wait(200);
+    expect(Math.abs((await page.evaluate(() => window.vg18.cameraRig.orbitYaw)) - yaw) > 0.5, 'dragging should swing the camera');
+
+    // Two fingers moving apart bring it in; together, out.
+    const start = (await state()).photoDistance;
+    await fingers('touchStart', [[380, 180]]);
+    await fingers('touchStart', [[380, 180], [460, 180]]);
+    for (let i = 1; i <= 6; i++) await fingers('touchMove', [[380 - i * 12, 180], [460 + i * 12, 180]]);
+    await fingers('touchEnd', []);
+    await wait(200);
+    const pinched = (await state()).photoDistance;
+    expect(pinched < start * 0.6, `spreading two fingers should move the camera in (${start} -> ${pinched})`);
+    await page.locator('.photo-button[aria-label="Move the camera out"]').tap();
+    expect((await state()).photoDistance > pinched, 'the minus button should move the camera out');
+
+    await page.locator('.photo-button[aria-label="Hide the ship"]').tap();
+    expect((await state()).shipShown === false, 'the ship should be hidden on request');
+    await page.locator('.photo-button[aria-label="Show the ship"]').tap();
+    expect((await state()).shipShown === true, 'the ship should come back');
+
+    await page.locator('.photo-button.shutter').tap();
+    await until((s) => s.photo === 'review', 'no picture came back from the shutter');
+    const picture = await page.evaluate(async () => {
+      const img = document.querySelector('.photo-picture');
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 32;
+      const pen = canvas.getContext('2d');
+      pen.drawImage(img, 0, 0, 64, 32);
+      const pixels = pen.getImageData(0, 0, 64, 32).data;
+      let brightest = 0;
+      for (let i = 0; i < pixels.length; i += 4) brightest = Math.max(brightest, pixels[i] + pixels[i + 1] + pixels[i + 2]);
+      return { width: img.naturalWidth, height: img.naturalHeight, brightest };
+    });
+    expect(picture.width >= 800 && picture.height >= 380, `the picture should be full size, not ${picture.width}x${picture.height}`);
+    expect(picture.brightest > 200, 'the picture should show the scene, not an empty frame');
+    await page.screenshot({ path: `${shots}smoke-photo.png` });
+
+    // Escape steps back once at a time: picture, camera, flight.
+    await page.keyboard.press('Escape');
+    await until((s) => s.photo === 'camera', 'Escape should go from the picture back to the camera');
+    await page.keyboard.press('Escape');
+    await until((s) => s.photo === null && !s.paused && s.shipShown, 'Escape should go from the camera back to flying');
+    expect(await page.locator('.btn-fire').isVisible(), 'the controls should be back after photo mode');
+  });
+
+  await step('scoops cargo adrift and answers a distress call', async () => {
+    // Out in open space: nothing of the kind happens on a station's doorstep.
+    await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
+    await wait(500);
+    const cargo = (await state()).cargo;
+    await page.evaluate(() => window.vg18.debugEvent('salvage', 900));
+    await until((s) => s.event === 'salvage:call:3', 'the cargo pods never appeared');
+    expect((await page.locator('.marker:visible').allInnerTexts()).some((text) => /Cargo adrift/i.test(text)), 'the pods should be marked');
+    // Fly at each pod in turn, as a pilot following the marker would.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      window.__seek = setInterval(() => {
+        const ship = game.player.state;
+        const Vec = ship.position.constructor;
+        const at = game.eventProps.nearestPod(ship.position, new Vec());
+        if (!at) return;
+        const way = at.clone().sub(ship.position).normalize();
+        ship.quaternion.setFromUnitVectors(new Vec(0, 0, -1), way);
+        ship.forward.copy(way);
+        ship.velocity.copy(way).multiplyScalar(220);
+        ship.speed = 220;
+      }, 30);
+    });
+    await until((s) => s.event === null, 'the pods were never all scooped', 40_000);
+    await page.evaluate(() => clearInterval(window.__seek));
+    const after = await state();
+    expect(after.cargo > cargo || after.credits > 0, 'scooping pods should fill the hold or pay scrap');
+
+    const credits = after.credits;
+    await page.evaluate(() => window.vg18.debugEvent('distress', 3400));
+    await until((s) => s.event === 'distress:call:0', 'the distress call never came');
+    expect((await state()).hostiles === 0, 'the raiders should wait for the pilot to arrive');
+    await page.evaluate(() => {
+      const game = window.vg18;
+      const ship = game.player.state;
+      const way = game.eventProps.position.clone().sub(ship.position).normalize();
+      ship.position.copy(game.eventProps.position).addScaledVector(way, -500);
+      ship.velocity.set(0, 0, 0);
+    });
+    await until((s) => s.event === 'distress:fight:0' && s.hostiles === 2, 'arriving did not start the fight', 10_000);
+    await page.screenshot({ path: `${shots}smoke-distress.png` });
+    await page.evaluate(() => {
+      const game = window.vg18;
+      // As a killing shot does it: the damage, then the kill it reports.
+      for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+    });
+    await until((s) => s.event === null && s.hostiles === 0 && s.credits >= credits + 500, 'the rescue was not paid', 10_000);
+  });
+
+  await step('hears from the ship\'s computer, unless it is switched off', async () => {
+    const voice = (await state()).voice;
+    expect(voice.available && voice.enabled, 'the voice should be on by default where the browser can speak');
+    // The earlier steps cruised and docked: the computer should have said so.
+    expect(voice.said.includes('cruise-on') && voice.said.includes('docking'), `the computer should have spoken by now: ${voice.said}`);
+    expect(new Set(voice.said).size >= 3, `more than a couple of different lines should have come up: ${voice.said}`);
+    // Switched off, it says nothing more.
+    const count = voice.said.length;
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.settings.voice = false;
+      game.applySettings(true);
+      game.voice.say('discovery');
+      game.voice.say('hull-critical');
+    });
+    expect((await state()).voice.said.length === count, 'a switched-off voice should stay quiet');
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.settings.voice = true;
+      game.applySettings(true);
+    });
+  });
+
+  await step('mines a rock for what it holds', async () => {
+    // Break the nearest rocks of a field directly, as a few seconds of laser fire would.
+    const mined = await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.cargo = {};
+      const field = game.asteroids.fields.find((f) => !f.def.ice);
+      const got = [];
+      for (let index = 0; index < 40 && got.length < 12; index++) {
+        const radius = field.radii[index];
+        if (!(radius > 0)) continue;
+        const before = JSON.stringify(game.save.cargo);
+        const center = field.rockCenter(index, new game.player.state.position.constructor());
+        if (field.damage(index, 1e9)) game.combat.events.onRockDestroyed({ field, index, center, radius });
+        if (JSON.stringify(game.save.cargo) !== before) got.push(index);
+      }
+      return { cargo: { ...game.save.cargo }, rocks: got.length, capacity: game.player.stats.cargo };
+    });
+    const total = Object.values(mined.cargo).reduce((sum, n) => sum + n, 0);
+    expect(mined.rocks > 0 && total > 0, `breaking rocks should fill the hold: ${JSON.stringify(mined)}`);
+    expect(Object.keys(mined.cargo).every((id) => id === 'ore' || id === 'platinum'), `a rock field should give ore or platinum: ${JSON.stringify(mined.cargo)}`);
+    expect(total <= mined.capacity, 'mining should never overfill the hold');
+  });
+
+  await step('buys a different weapon, fights with it, and fits the old guns back', async () => {
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugCredits(6000);
+      // Open space, well clear of any rock the beam might stop on.
+      game.debugTeleport('meridia', 60000);
+    });
+    const before = await state();
+    expect(before.weapon === 'pulse' && before.beam === false, `a pilot starts on the pulse lasers: ${before.weapon}`);
+    await page.keyboard.press('KeyU');
+    await until((s) => s.shipView, 'ship screen did not open');
+    await tap('.tab[data-tab="shipyard"]');
+    await page.locator('.overlay:not([hidden]) .panel-body .tab', { hasText: /^Weapon$/ }).tap();
+    await wait(200);
+    const rows = page.locator('.overlay:not([hidden]) .row.weapon');
+    expect((await rows.count()) === 3, 'the shipyard should offer three weapons');
+    expect(/Fitted/i.test(await rows.nth(0).innerText()), 'the pulse lasers should be the ones fitted');
+    const beamRow = rows.filter({ hasText: 'Cutting Beam' });
+    expect(/Range .\d+%/.test(await beamRow.innerText()) && /Shot instant/.test(await beamRow.innerText()), 'the beam should say what it changes before any money moves');
+    await page.screenshot({ path: `${shots}smoke-weapons.png` });
+    await beamRow.locator('button').tap();
+    await until((s) => s.weapon === 'beam', 'buying the beam should fit it');
+    const bought = await state();
+    expect(before.credits - bought.credits === 3800, `the beam costs 3,800, not ${before.credits - bought.credits}`);
+    expect(/Fitted/i.test(await rows.filter({ hasText: 'Cutting Beam' }).innerText()), 'the shipyard should show the beam as fitted');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'ship screen did not close');
+
+    // A raider close ahead: hold the trigger and the beam is on it at once.
+    const health = () => page.evaluate(() => window.vg18.combat.enemies.reduce((sum, e) => sum + e.hull + e.shield, 0));
+    await page.evaluate(() => window.vg18.debugSpawn(1, 'pirate', 0, 600));
+    await until((s) => s.hostiles === 1, 'no raider turned up');
+    const fresh = await health();
+    await page.keyboard.press('KeyT');
+    await page.keyboard.down('Space');
+    let lit = false;
+    for (let i = 0; i < 40 && (await health()) >= fresh; i++) {
+      await page.evaluate(() => window.vg18.debugAim());
+      await wait(100);
+      lit ||= (await state()).beam;
+    }
+    await page.screenshot({ path: `${shots}smoke-beam.png` });
+    expect(lit, 'the beam should light while the trigger is held');
+    expect((await health()) < fresh, 'the beam should hurt what it is pointed at');
+    await page.keyboard.up('Space');
+    await until((s) => s.beam === false, 'the beam should go out when the trigger is let go');
+    await page.evaluate(() => window.vg18.combat.clear());
+
+    // The old guns were kept, and going back to them costs nothing.
+    await page.keyboard.press('KeyU');
+    await until((s) => s.shipView, 'ship screen did not open again');
+    await tap('.tab[data-tab="shipyard"]');
+    await page.locator('.overlay:not([hidden]) .panel-body .tab', { hasText: /^Weapon$/ }).tap();
+    await wait(200);
+    await page.locator('.overlay:not([hidden]) .row.weapon', { hasText: 'Pulse Lasers' }).locator('button:has-text("Fit")').tap();
+    await until((s) => s.weapon === 'pulse', 'the pulse lasers should fit back');
+    expect((await state()).credits === bought.credits, 'fitting guns already owned should be free');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'ship screen did not close the second time');
+  });
+
+  await step('looks down on the planets at night: a pole glows, storms flicker and towns show', async () => {
+    // What changes on screen when one thing is switched off: the biggest difference in any cell of a grid.
+    const grid = () => page.evaluate(() => window.vg18.debugSample(12, 6));
+    const change = (a, b) => {
+      let best = { size: 0, colour: [0, 0, 0] };
+      for (let i = 0; i < a.length; i++) {
+        const colour = [a[i][0] - b[i][0], a[i][1] - b[i][1], a[i][2] - b[i][2]];
+        const size = Math.abs(colour[0]) + Math.abs(colour[1]) + Math.abs(colour[2]);
+        if (size > best.size) best = { size, colour };
+      }
+      return best;
+    };
+    const over = (id, phase, latitude, altitude, pitch) =>
+      page.evaluate(([id, phase, latitude, altitude, pitch]) => {
+        const game = window.vg18;
+        game.combat.clear();
+        return game.debugOver(id, phase, latitude, altitude, pitch);
+      }, [id, phase, latitude, altitude, pitch]);
+    const hush = (id, quiet) =>
+      page.evaluate(([id, quiet]) => {
+        const planet = window.vg18.planets.planets.find((item) => item.def.id === id);
+        if (quiet) {
+          window.__storm = planet.storm.update;
+          planet.storm.update = () => 0;
+          for (const flash of planet.storm.flashes) flash.z = 0;
+        } else {
+          planet.storm.update = window.__storm;
+        }
+      }, [id, quiet]);
+
+    // Every world with weather or polar lights was built with them.
+    const built = await page.evaluate(() =>
+      window.vg18.planets.planets.map((planet) => ({
+        id: planet.def.id,
+        aurora: 'USE_AURORA' in planet.material.defines,
+        storm: 'USE_STORM' in planet.material.defines,
+        extras: 'PLANET_EXTRAS' in planet.material.defines,
+        wantsAurora: Boolean(planet.def.aurora),
+        wantsStorm: Boolean(planet.def.storms),
+      })),
+    );
+    for (const planet of built) {
+      expect(planet.aurora === planet.wantsAurora && planet.storm === planet.wantsStorm, `${planet.id} was built without its weather (${JSON.stringify(planet)})`);
+      expect(planet.extras, `${planet.id} should have cloud shadows and the rest at this quality`);
+    }
+
+    // Tempest's night pole: the oval is there, and it is pink.
+    expect(await over('tempest', 150, 65, 14_000, 25), 'could not get over Tempest');
+    await hush('tempest', true);
+    await wait(700);
+    const lit = await grid();
+    await page.screenshot({ path: `${shots}smoke-aurora.png` });
+    await page.evaluate(() => {
+      const aurora = window.vg18.planets.planets.find((item) => item.def.id === 'tempest').material.uniforms.uAurora.value;
+      window.__aurora = aurora.z;
+      aurora.z = 0;
+    });
+    await wait(300);
+    const dark = await grid();
+    await page.evaluate(() => {
+      window.vg18.planets.planets.find((item) => item.def.id === 'tempest').material.uniforms.uAurora.value.z = window.__aurora;
+    });
+    const glow = change(lit, dark);
+    expect(glow.size > 25, `no polar lights over Tempest's night pole (${JSON.stringify(glow)})`);
+    expect(glow.colour[0] > glow.colour[1] && glow.colour[2] > glow.colour[1], `Tempest's polar lights should be pink, not ${JSON.stringify(glow.colour)}`);
+
+    // Lightning: strikes come by themselves, and land where they can be seen.
+    await hush('tempest', false);
+    await over('tempest', 165, 20, 9000, 20);
+    const strike = await page.waitForFunction(
+      () => {
+        const planet = window.vg18.planets.planets.find((item) => item.def.id === 'tempest');
+        const flash = planet.storm.flashes.find((item) => item.z > 0.05);
+        return flash ? { u: flash.x, v: flash.y, below: planet.spot } : null;
+      },
+      null,
+      { timeout: 20_000, polling: 30 },
+    );
+    const where = await strike.jsonValue();
+    const du = Math.abs(where.u - where.below.u);
+    expect(Math.min(du, 1 - du) < 0.2 && Math.abs(where.v - where.below.v) < 0.3, `lightning should land in view, not at ${JSON.stringify(where)}`);
+    // And a stroke shows: hold one alight just ahead of the ship and look for it.
+    await hush('tempest', true);
+    await wait(300);
+    const before = await grid();
+    await page.evaluate(() => {
+      const planet = window.vg18.planets.planets.find((item) => item.def.id === 'tempest');
+      planet.storm.flashes[0].set(planet.spot.u + 0.012, planet.spot.v + 0.03, 1, 0.0055);
+    });
+    await wait(300);
+    const flashed = await grid();
+    await page.screenshot({ path: `${shots}smoke-lightning.png` });
+    const bolt = change(flashed, before);
+    expect(bolt.size > 12 && Math.min(...bolt.colour) > 2, `a lightning stroke on the night side should show as light (${JSON.stringify(bolt)})`);
+    await hush('tempest', false);
+
+    // Meridia's night side: the towns are lit, and warm.
+    await over('meridia', 165, 5, 4000, 20);
+    await hush('meridia', true);
+    await wait(700);
+    const towns = await grid();
+    await page.screenshot({ path: `${shots}smoke-nightside.png` });
+    await page.evaluate(() => {
+      const strength = window.vg18.planets.planets.find((item) => item.def.id === 'meridia').material.uniforms.uEmisStrength;
+      window.__towns = strength.value;
+      strength.value = 0;
+    });
+    await wait(300);
+    const unlit = await grid();
+    await page.evaluate(() => {
+      window.vg18.planets.planets.find((item) => item.def.id === 'meridia').material.uniforms.uEmisStrength.value = window.__towns;
+    });
+    await hush('meridia', false);
+    const lights = change(towns, unlit);
+    expect(lights.size > 6 && lights.colour[0] > lights.colour[2], `Meridia's night side should show warm town lights (${JSON.stringify(lights)})`);
+
+    // Far from any planet the storms hold their fire. (Out by the relay: nobody's haunt, so nothing is stirred up for later steps.)
+    await page.evaluate(() => window.vg18.debugTeleport('relay-7', 3000));
+    await wait(1500);
+    const quiet = await page.evaluate(() => window.vg18.planets.planets.filter((planet) => planet.storm?.lit).map((planet) => planet.def.id));
+    expect(quiet.length === 0, `storms should be dark with nobody near: ${quiet.join(', ')}`);
+  });
+
+  await step('flies into a nebula: the view closes in, pursuers lose the ship, and there is rich cargo adrift', async () => {
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.save.cargo = {};
+      game.debugTeleport('emberveil', 60000);
+    });
+    await until((s) => s.murk === null && s.sight === null && s.fog === 0, 'open space should be clear, with no limit on sight');
+
+    // Into the heart of it.
+    await page.evaluate(() => window.vg18.debugTeleport('emberveil', 0));
+    await until((s) => s.murk?.cloud === 'emberveil' && s.murk.depth === 1, 'the ship should be deep in the Emberveil');
+    const inside = await state();
+    expect(inside.sight === 1000, `sensors should reach one kilometre in the thick of it, not ${inside.sight}`);
+    expect(inside.fog > 0, 'nearby things should fade into the gas');
+    await until(async () => (await page.locator('.toast').allInnerTexts()).some((text) => /Entering The Emberveil/i.test(text)), 'the pilot should be told on the way in');
+    expect(await page.evaluate(() => window.vg18.save.discovered.includes('emberveil')), 'flying into it should chart it');
+    await page.screenshot({ path: `${shots}smoke-nebula.png` });
+
+    // Lightning lights the cloud and whites out the scope.
+    await page.evaluate(() => {
+      window.vg18.lightning.timer = 0;
+    });
+    await until((s) => s.flash > 0.05, 'lightning never struck');
+    await until((s) => s.flash === 0, 'the flash should die away', 10_000);
+
+    // Raiders three kilometres off cannot be seen, marked or locked, and cannot see the ship.
+    await page.evaluate(() => window.vg18.debugSpawn(2, 'pirate', 1, 3000));
+    await until((s) => s.hostiles === 2, 'no raiders turned up');
+    await wait(600);
+    expect((await page.locator('.marker.hostile:visible, .marker.locked:visible').count()) === 0, 'ships out of sight in the gas should not be marked');
+    await page.keyboard.press('KeyT');
+    await wait(200);
+    expect(await page.evaluate(() => window.vg18.combat.target === null), 'ships out of sight should not be lockable');
+    const kills = await page.evaluate(() => window.vg18.save.kills);
+    // Slip away to one side, and they give up looking.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.player.state.position.x += 4500;
+      for (const enemy of game.combat.enemies) enemy.blind = 13;
+    });
+    await until((s) => s.hostiles === 0, 'the raiders should lose the ship and give up', 20_000);
+    expect((await page.evaluate(() => window.vg18.save.kills)) === kills, 'shaking off a pursuit is not a kill');
+    await until(async () => (await page.locator('.toast').allInnerTexts()).some((text) => /lost you in the cloud/i.test(text)), 'the pilot should be told the pursuit is off');
+
+    // What is adrift in here is worth having. Contract cargo is set aside so there is room for it.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      window.__kept = game.save.missions;
+      game.save.missions = [];
+      game.save.cargo = {};
+      game.debugEvent('salvage', 700, true);
+    });
+    await until((s) => s.event === 'salvage:call:3', 'the cargo pods never appeared');
+    await page.evaluate(() => {
+      const game = window.vg18;
+      window.__seek = setInterval(() => {
+        const ship = game.player.state;
+        const Vec = ship.position.constructor;
+        const at = game.eventProps.nearestPod(ship.position, new Vec());
+        if (!at) return;
+        const way = at.clone().sub(ship.position).normalize();
+        ship.quaternion.setFromUnitVectors(new Vec(0, 0, -1), way);
+        ship.forward.copy(way);
+        ship.velocity.copy(way).multiplyScalar(220);
+        ship.speed = 220;
+      }, 30);
+    });
+    await until((s) => s.event === null, 'the pods were never all scooped', 40_000);
+    await page.evaluate(() => clearInterval(window.__seek));
+    const hold = await page.evaluate(() => ({ ...window.vg18.save.cargo }));
+    const rich = ['medicine', 'platinum', 'electronics', 'luxuries'];
+    expect(Object.keys(hold).length > 0 && Object.keys(hold).every((id) => rich.includes(id)), `pods from a nebula should hold dear things: ${JSON.stringify(hold)}`);
+    // Each pod holds two or three units; how much of it fits depends on the hold.
+    expect(Object.values(hold).reduce((sum, n) => sum + n, 0) >= 2, `a rich pod should hold at least two units: ${JSON.stringify(hold)}`);
+
+    // And out again.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.missions = window.__kept;
+      game.save.cargo = {};
+      game.debugTeleport('emberveil', 60000);
+    });
+    await until((s) => s.murk === null && s.sight === null && s.fog === 0, 'leaving the cloud should clear the view');
+    await until(async () => (await page.locator('.toast').allInnerTexts()).some((text) => /Clear of the cloud/i.test(text)), 'the pilot should be told on the way out');
+  });
+
+  await step('takes a missile, then fools the next one with a flare', async () => {
+    await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
+    await wait(300);
+    expect(await page.locator('.btn-flare').isHidden(), 'the flare button should stay off screen until a missile is in the air');
+    const health = () => page.evaluate(() => window.vg18.player.shield + window.vg18.player.hull);
+    const before = await health();
+    await page.evaluate(() => window.vg18.debugSeeker(1800));
+    await until((s) => s.inbound === 1, 'the missile never launched');
+    expect(await page.locator('.btn-flare').isVisible(), 'the flare button should appear with a missile inbound');
+    expect((await page.locator('.marker.missile:visible').count()) === 1, 'the missile should be marked on screen');
+    await until((s) => s.inbound === 0, 'the missile never arrived', 15_000);
+    const hurt = await health();
+    expect(hurt < before - 20, `a missile left alone should hurt (${before} -> ${hurt})`);
+    // The next one: wait for the button to light, then let a flare go.
+    await page.evaluate(() => window.vg18.debugSeeker(3200));
+    await page.waitForSelector('.btn-flare.flare-ready', { timeout: 10_000 });
+    // By position, as a thumb would: the lit button pulses, which a scripted tap waits out for ever.
+    const box = await page.locator('.btn-flare').boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await until((s) => s.fooled === 1, 'the flare did not draw the missile off', 10_000);
+    await until((s) => s.inbound === 0, 'the fooled missile should stop hunting the ship');
+    expect((await health()) >= hurt, 'a fooled missile should do no harm');
+    expect(await page.locator('.btn-flare').isHidden(), 'the flare button should go away with the missile');
+    expect((await state()).voice.said.includes('missile'), 'the computer should have called the missile');
+  });
+
+  await step('hunts a wanted pirate, and the stations think better of the pilot', async () => {
+    const before = await state();
+    expect(before.wanted.length === 3 && before.wantedTaken === 0, `three pirates should be posted to start with, not ${before.wanted}`);
+    const [index, name, haunt] = before.wanted[0].split(':');
+    // Come out of cruise near their haunt and they come to you.
+    await page.evaluate((id) => window.vg18.debugTeleport(id, 2500), haunt);
+    await until((s) => s.enemies.some((enemy) => enemy.startsWith('raider')) && s.hostiles >= 2, `${name} never showed at ${haunt}`, 15_000);
+    const lead = await page.evaluate(() => window.vg18.combat.enemies.find((enemy) => enemy.boss)?.name);
+    expect(lead === name, `the wing should be led by ${name}, not ${lead}`);
+    await page.evaluate(() => {
+      const game = window.vg18;
+      for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+    });
+    await until((s) => s.wantedTaken === 1, 'the wanted pirate was not recorded as caught');
+    const after = await state();
+    expect(after.credits >= before.credits + 1500, `the bounty should be paid on the spot (${before.credits} -> ${after.credits})`);
+    expect(!after.wanted.some((entry) => entry.startsWith(`${index}:`)) && after.wanted.length === 3, 'the board should post the next pirate in their place');
+    // Each station in Helion gains 3; the one nearest the earlier rescue already had some. News does not cross the gate.
+    expect(Object.keys(after.standing).length === 6 && Object.entries(after.standing).every(([id, value]) => value === (before.standing[id] ?? 0) + 3), `every station in the system should hear of it, and none beyond: ${JSON.stringify(after.standing)}`);
+    expect(!['gatewatch', 'highmarket', 'stokehold'].some((id) => id in after.standing), `Carrow should not have heard: ${JSON.stringify(after.standing)}`);
+    // Leave the rocks so the next one does not come looking.
+    await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
+    await wait(300);
+  });
+
+  await step('meets each alien faction in its own ships, and they use their abilities', async () => {
+    const wings = { quillid: ['broodmother', 'needle'], dreth: ['bulwark', 'lancer'], nacre: ['prism', 'shard'] };
+    for (const [faction, kinds] of Object.entries(wings)) {
+      const count = await page.evaluate((f) => {
+        const game = window.vg18;
+        game.combat.clear();
+        // Keep the ship alive through all three fights; the next step is the one that loses it.
+        game.player.hull = game.player.stats.hull;
+        game.player.shield = game.player.stats.shield;
+        return game.debugSpawn(1, f, 2, 1200);
+      }, faction);
+      expect(count >= 2, `${faction}: only ${count} ship(s) arrived`);
+      await until((s) => s.music === 'combat', 'the music did not turn to the fight', 5_000);
+      const seen = new Set((await state()).enemies.map((entry) => entry.split(':')[0]));
+      for (const kind of kinds) expect(seen.has(kind), `${faction}: no ${kind} in the wing (${[...seen].join(', ')})`);
+      // Left alone, they close in and open up: a still pilot loses shields or power.
+      await until((s) => s.shield < 100 || s.energy < 100 || s.hull < 100, `${faction} never attacked`, 60_000);
+      if (faction === 'quillid') await until((s) => s.enemies.length > count, 'the Broodmother launched nothing', 60_000);
+      await page.screenshot({ path: `${shots}smoke-${faction}.png` });
+    }
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.player.hull = game.player.stats.hull;
+    });
+    expect((await state()).hostiles === 0, 'hostiles were left behind');
+  });
+
+  await step('is hunted by the pirates\' carrier: three stages, an escape, and then her end', async () => {
+    const carrierNow = () =>
+      page.evaluate(() => {
+        const game = window.vg18;
+        const c = game.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+        if (!c) return null;
+        return { name: c.name, boss: c.boss, hull: c.hull, hullMax: c.hullMax, shield: c.shield, fleeing: c.fleeing, children: c.children, locked: game.combat.target === c, length: c.def.keel.half * 2, others: game.combat.enemies.length - 1 };
+      });
+    const before = await state();
+    expect(before.carriersDown === 0 && before.carrier === '', `no carrier should be out yet: ${before.carrier}`);
+    // Three wanted pirates down, and she lies off her haunt waiting.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.save.wantedTaken = [0, 1, 2];
+      game.player.hull = game.player.stats.hull;
+      game.player.shield = game.player.stats.shield;
+      game.debugTeleport('blackwake', 2500);
+    });
+    await until((s) => s.carrier.startsWith('guns') && s.enemies.some((entry) => entry.startsWith('carrier')), 'the carrier never showed at her haunt', 15_000);
+    const met = await carrierNow();
+    expect(met.name === 'Long Debt' && met.boss && met.locked, `she should arrive as the locked mark: ${JSON.stringify(met)}`);
+    expect(met.others === 2 && met.children === 2, `two raiders should fly with her, not ${met.others}`);
+    expect(met.length >= 180 && met.hullMax > 2000, `she should be a capital ship: ${JSON.stringify(met)}`);
+    await page.locator('.target-name', { hasText: /long debt/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the target readout should name her'));
+    // Left alone, her turrets open up without her turning to face.
+    let fired = 0;
+    for (let i = 0; i < 60 && fired === 0; i++) {
+      await wait(500);
+      fired = await page.evaluate(() => window.vg18.combat.enemies.find((enemy) => enemy.def.kind === 'carrier')?.muzzle ?? 0);
+    }
+    expect(fired > 0, 'the carrier never opened fire');
+    // From here on the pilot is kept alive: it is her stages that are being looked at.
+    await page.evaluate(() => {
+      window.__heal = setInterval(() => {
+        const game = window.vg18;
+        game.player.hull = game.player.stats.hull;
+        game.player.shield = game.player.stats.shield;
+      }, 150);
+    });
+
+    // Plated everywhere but the stern.
+    const armour = await page.evaluate(() => {
+      const game = window.vg18;
+      const c = game.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      const total = () => c.hull + c.shield;
+      const forward = c.state.forward.clone();
+      let at = total();
+      game.combat.damageEnemy(c, 100, forward.clone().negate(), c.position);
+      const fromAhead = at - total();
+      at = total();
+      game.combat.damageEnemy(c, 100, forward, c.position);
+      return { fromAhead, fromAstern: at - total() };
+    });
+    expect(armour.fromAstern === 100 && armour.fromAhead > 0 && armour.fromAhead < 50, `fire from ahead should be turned, fire from astern should bite: ${JSON.stringify(armour)}`);
+    await page.locator('.toast', { hasText: /hit the engines/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the first shot turned should bring the hint'));
+
+    // Hurt enough, she launches everything.
+    await page.evaluate(() => {
+      const c = window.vg18.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      c.hull = c.hullMax * 0.55;
+    });
+    await until((s) => s.carrier.startsWith('scramble'), 'she did not scramble her fighters');
+    await until((s) => s.enemies.filter((entry) => entry.startsWith('raider')).length >= 4, 'no more raiders came off her deck', 10_000);
+    await page.screenshot({ path: `${shots}smoke-carrier.png` });
+
+    // Hurt badly, she runs, and the count is kept in view.
+    await page.evaluate(() => {
+      const c = window.vg18.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      c.hull = c.hullMax * 0.2;
+    });
+    await until((s) => s.carrier.startsWith('run'), 'she did not run');
+    expect((await carrierNow()).fleeing, 'she should be making off');
+    await page.locator('.target-name', { hasText: /jumps in \d+s/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the count to her jump should be shown'));
+    const count = Number((await state()).carrier.split(':')[1]);
+    expect(count > 60 && count <= 70, `the count should start at seventy seconds, not ${count}`);
+
+    // Out of time: she is gone, and nothing is paid.
+    const creditsBefore = (await state()).credits;
+    await page.evaluate(() => {
+      window.vg18.carrierFight.jumpIn = 0.4;
+    });
+    await until((s) => s.carrier === '' && !s.enemies.some((entry) => entry.startsWith('carrier')), 'she never jumped');
+    await page.locator('.toast', { hasText: /got away/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'her escape should be reported'));
+    const escaped = await state();
+    expect(escaped.carriersDown === 0 && escaped.credits === creditsBefore, 'an escaped carrier pays nothing');
+    expect(escaped.enemies.some((entry) => entry.startsWith('raider')), 'her fighters should be left behind to fight');
+
+    // She comes back whole. This time she is finished.
+    await page.evaluate(() => window.vg18.debugCarrier(2200));
+    await until((s) => s.carrier.startsWith('guns'), 'she did not come back');
+    const back = await carrierNow();
+    expect(back.hull === back.hullMax && !back.fleeing, `she should be back at full strength: ${JSON.stringify(back)}`);
+    const standingBefore = (await state()).standing;
+    await page.evaluate(() => {
+      const game = window.vg18;
+      const c = game.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      c.hull = 1;
+      c.shield = 0;
+      if (game.combat.damageEnemy(c, 50, c.state.forward.clone(), c.position)) game.combat.destroyEnemy(c);
+    });
+    await until((s) => s.carriersDown === 1, 'her destruction was not recorded');
+    await wait(400);
+    await page.screenshot({ path: `${shots}smoke-carrier-end.png` });
+    const after = await state();
+    expect(after.credits === creditsBefore + 12000, `her prize should be paid on the spot (${creditsBefore} -> ${after.credits})`);
+    expect(after.carrier === '', 'the fight should be over');
+    expect(Object.entries(after.standing).every(([id, value]) => value === Math.min(100, (standingBefore[id] ?? 0) + 8)), `every station should hear of it: ${JSON.stringify(after.standing)}`);
+
+    // The board: how many more it takes for the next, and, when one is out, where she lies.
+    await page.evaluate(() => {
+      clearInterval(window.__heal);
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock to read the board', 60_000);
+    const panel = page.locator('.overlay:not([hidden]) .panel-body');
+    await tap('.tab[data-tab="contracts"]');
+    await panel.locator('.row.wanted').first().waitFor();
+    expect(/bring down 3 more/i.test(await panel.innerText()), 'the board should say how many more pirates bring the next carrier out');
+    expect((await panel.locator('.row.wanted.carrier').count()) === 0, 'no carrier should be posted once she is destroyed');
+    await page.evaluate(() => {
+      window.vg18.save.wantedTaken = [0, 1, 2, 3, 4, 5];
+    });
+    await tap('.tab[data-tab="market"]');
+    await tap('.tab[data-tab="contracts"]');
+    const posted = panel.locator('.row.wanted.carrier');
+    await posted.waitFor();
+    const text = await posted.innerText();
+    expect(/widow's share/i.test(text) && /16,000/.test(text) && /engines/i.test(text), `the next carrier should be posted with her prize and her weakness: ${text}`);
+    await posted.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}smoke-carrier-board.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'the departure did not end');
+    // Well clear of pirate ground, so she does not come looking during what follows.
+    await page.evaluate(() => {
+      window.vg18.save.wantedTaken = [0, 1, 2];
+    });
+  });
+
+  await step('buys a second ship, flies it, has one brought over and sells one', async () => {
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.save.cargo = {};
+      game.save.missions = [];
+      game.debugCredits(60000);
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered at the yard');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock at the yard', 60_000);
+    const before = await state();
+    expect(before.frame === 'courier' && before.hangar.length === 0, `a pilot starts with one courier: ${before.frame} ${before.hangar}`);
+    const radius = () => page.evaluate(() => window.vg18.player.model.geo.radius);
+    const ownRadius = await radius();
+
+    await tap('.tab[data-tab="hangar"]');
+    const panel = page.locator('.overlay:not([hidden]) .panel-body');
+    const forSale = (name) => panel.locator('.hangar-ship', { has: page.locator('button', { hasText: /^Buy$/ }) }).filter({ has: page.locator('.name', { hasText: new RegExp(`^${name}`) }) });
+    // A stored ship that has been given a name carries its class as a tag beside it.
+    const stored = (name) => panel.locator('.hangar-ship', { has: page.locator('button', { hasText: /^Sell/ }) }).filter({ has: page.locator('.name', { hasText: new RegExp(name, 'i') }) });
+    expect((await panel.locator('.hangar-ship button', { hasText: /^Buy$/ }).count()) === 4, 'the yard should have four ships for sale');
+    const pitch = await forSale('Freighter').innerText();
+    expect(/Cargo \+26/.test(pitch) && /Agility .28%/.test(pitch) && /14,000/.test(pitch), `the freighter should say what it is before any money moves: ${pitch}`);
+
+    // A look at it first: the ship outside the window changes, the pilot's own does not.
+    await forSale('Freighter').locator('button', { hasText: 'View' }).tap();
+    expect((await radius()) > ownRadius * 1.08, 'the freighter should be on show, and bigger');
+    expect((await state()).frame === 'courier', 'looking is not buying');
+    await page.screenshot({ path: `${shots}smoke-hangar.png` });
+    await forSale('Freighter').locator('button', { hasText: 'Mine' }).tap();
+    expect(Math.abs((await radius()) - ownRadius) < 0.01, 'the pilot\'s own ship should be back outside the window');
+
+    // Bought: it waits in the hangar here. The courier is still the ship being flown.
+    await forSale('Freighter').locator('button', { hasText: /^Buy$/ }).tap();
+    await until((s) => s.hangar.length === 1, 'the freighter was not bought');
+    let now = await state();
+    expect(now.credits === before.credits - 14000 && now.hangar[0] === 'freighter@meridia-orbital' && now.frame === 'courier', `buying should put it in the hangar: ${JSON.stringify(now.hangar)} ${now.credits}`);
+
+    // Out in the freighter: a deeper hold, a slower ship, and missiles came across.
+    await stored('Freighter').locator('button', { hasText: /^Fly$/ }).tap();
+    await until((s) => s.frame === 'freighter', 'the freighter was not taken out');
+    now = await state();
+    expect(now.hold === before.hold + 26 && now.topSpeed < before.topSpeed && now.missiles === before.missiles, `the freighter should carry more and fly slower: hold ${now.hold}, speed ${now.topSpeed}`);
+    expect(now.hangar[0] === 'courier@meridia-orbital' && now.credits === before.credits - 14000, 'the courier should be left in its place, and changing ships should be free');
+    expect((await radius()) > ownRadius * 1.08, 'the ship outside the window should be the freighter now');
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.departing, 'the freighter did not leave the pad');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing && s.frame === 'freighter', 'the freighter did not get away');
+
+    // Back in with a full hold: the courier will not take it.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.cargo = { ore: 20 };
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered the second time');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock the second time', 60_000);
+    await tap('.tab[data-tab="hangar"]');
+    await stored('Courier').locator('button', { hasText: /^Fly$/ }).tap();
+    await panel.locator('.hangar-note', { hasText: /hold takes \d+ and you are carrying 20/ }).waitFor({ timeout: 5_000 });
+    expect((await state()).frame === 'freighter', 'a ship whose hold is too small should be refused');
+
+    // A ship left somewhere else can be flown over, for a fee.
+    const other = await page.evaluate(() => {
+      const game = window.vg18;
+      const id = game.stations.list.find((station) => station.def.id !== 'meridia-orbital').def.id;
+      game.save.hangar[0].station = id;
+      return id;
+    });
+    await tap('.tab[data-tab="log"]');
+    await tap('.tab[data-tab="hangar"]');
+    const away = await stored('Courier').innerText();
+    expect(/\bAt /i.test(away) && !/^Fly$/im.test(away), `a ship kept elsewhere should say where, and not offer Fly: ${away}`);
+    const fee = Number(/Bring here · ([\d,]+)/i.exec(away)?.[1].replace(/,/g, ''));
+    expect(fee >= 150 && fee % 50 === 0, `the fee should be shown: ${away}`);
+    const paying = await state();
+    await stored('Courier').locator('button', { hasText: /^Bring here/ }).tap();
+    await until((s) => s.hangar[0] === 'courier@meridia-orbital', `the courier was not brought over from ${other}`);
+    expect((await state()).credits === paying.credits - fee, 'bringing a ship over should cost what it said');
+
+    // With the hold emptied the courier goes out again, and the save has both.
+    await page.evaluate(() => (window.vg18.save.cargo = {}));
+    await stored('Courier').locator('button', { hasText: /^Fly$/ }).tap();
+    await until((s) => s.frame === 'courier', 'the courier was not taken back out');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save')));
+    expect(saved.ship.frame === 'courier' && saved.hangar.length === 1 && saved.hangar[0].ship.frame === 'freighter', `both ships should be in the save: ${JSON.stringify(saved.hangar.map((h) => h.ship.frame))}`);
+
+    // Selling takes two taps, and pays what the second one says.
+    const selling = await state();
+    await stored('Freighter').locator('button', { hasText: /^Sell$/ }).tap();
+    expect((await state()).hangar.length === 1, 'one tap should not sell a ship');
+    const asking = await stored('Freighter').locator('button', { hasText: /^Sell for/ }).innerText();
+    const value = Number(/([\d,]+)/.exec(asking)?.[1].replace(/,/g, ''));
+    expect(value === 8400, `a freighter with no upgrades should fetch 60% of its price: ${asking}`);
+    await stored('Freighter').locator('button', { hasText: /^Sell for/ }).tap();
+    await until((s) => s.hangar.length === 0, 'the freighter was not sold');
+    expect((await state()).credits === selling.credits + value, 'selling should pay what it said');
+
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.departing, 'did not launch after the hangar');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'did not get away after the hangar');
+    const after = await state();
+    expect(after.frame === 'courier' && after.hold === before.hold && after.topSpeed === before.topSpeed, 'back in the courier, everything should be as it was');
+  });
+
+  await step('sees a shuttle out past the raiders, and carries a passenger who minds the bumps', async () => {
+    // An empty hold and a clear contract list, so there is room for both.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.cargo = {};
+      game.save.missions = [];
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock to take the contracts', 60_000);
+    const board = page.locator('.overlay:not([hidden]) .panel-body');
+    await board.locator('.row', { hasText: 'Escort the' }).waitFor();
+    expect(/Meet her at the lane's edge/.test(await board.locator('.row', { hasText: 'Escort the' }).innerText()), 'the escort should say where to meet the shuttle');
+    await board.locator('.row', { hasText: 'Escort the' }).locator('.pill', { hasText: 'Accept' }).click();
+    await board.locator('.row', { hasText: 'Passage to' }).locator('.pill', { hasText: 'Accept' }).click();
+    const taken = await page.evaluate(() => window.vg18.save.missions.map((m) => ({ kind: m.kind, reward: m.reward, target: m.target, name: m.mark })));
+    const escort = taken.find((m) => m.kind === 'escort');
+    const passage = taken.find((m) => m.kind === 'passenger');
+    expect(escort && passage, `both contracts should be held, not ${JSON.stringify(taken)}`);
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && !s.departing, 'did not launch');
+
+    // The shuttle waits at the edge of the lanes until the pilot comes alongside.
+    await until((s) => s.escort && s.escort.stage === 'waiting' && s.escort.name === escort.name, 'the shuttle is not waiting');
+    await page.locator('.marker', { hasText: `${escort.name} · waiting` }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the waiting shuttle should be marked'));
+    expect((await state()).hostiles === 0, 'nothing should come for a shuttle that has not set off');
+    const doneBefore = await page.evaluate(() => window.vg18.save.missionsDone);
+    await page.evaluate(() => window.vg18.debugEscort(900));
+    await until((s) => s.escort && s.escort.stage === 'under-way', 'the shuttle did not get under way');
+    // Raiders come for the shuttle, not for the pilot.
+    await until((s) => s.escort && s.escort.hunters >= 2, 'no raiders came for the shuttle', 30_000);
+    await until((s) => s.escort && s.escort.hull < 1, 'the raiders never touched the shuttle', 40_000);
+    await page.screenshot({ path: `${shots}smoke-escort.png` });
+    expect(/hull \d+%/.test(await page.locator('.missions').innerText()), 'the contract tracker should show the shuttle\'s hull');
+
+    // The passenger feels a hit.
+    expect((await state()).comfort[0] === 1, 'the passenger should start out content');
+    await page.evaluate(() => window.vg18.debugDamage(60));
+    await until((s) => s.comfort[0] < 0.9, 'the passenger did not mind being shot at');
+
+    // See the raiders off, both waves, and the shuttle jumps.
+    const creditsBefore = (await state()).credits;
+    for (let i = 0; i < 90 && (await state()).escort; i++) {
+      await page.evaluate(() => {
+        const game = window.vg18;
+        for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99_999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+      });
+      await wait(1000);
+    }
+    const after = await state();
+    expect(after.escort === null, 'the escort never ended');
+    expect((await page.evaluate(() => window.vg18.save.missionsDone)) === doneBefore + 1, 'the shuttle should have got away and the contract been paid');
+    expect(after.credits >= creditsBefore + escort.reward, `the escort should pay at least ${escort.reward}, not ${after.credits - creditsBefore}`);
+    expect(!(await page.evaluate(() => window.vg18.save.missions.some((m) => m.kind === 'escort'))), 'the escort contract should be closed');
+
+    // The passenger gets off where they were bound, and pays for the ride they had.
+    await page.evaluate((id) => window.vg18.debugTeleport(id, 1500), passage.target);
+    await until((s) => s.dockable === passage.target, 'docking was not offered where the passenger is bound');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked' && s.comfort.length === 0, 'the passenger did not get off', 60_000);
+    // Read the fare from the station's own word: docking somewhere new pays for the discovery as well.
+    const notes = await page.locator('.overlay:not([hidden]) .panel-body').innerText();
+    const fare = notes.match(/Passage to .+, comfort (\d+)%\. Paid ([\d,]+) cr/);
+    expect(fare, 'the station should say how the ride went and what it paid');
+    const paid = Number(fare[2].replace(/,/g, ''));
+    expect(Number(fare[1]) < 90 && paid < passage.reward && paid > passage.reward * 0.35, `a shaken passenger should pay less than the full ${passage.reward}, not ${paid} at comfort ${fare[1]}%`);
+    await page.screenshot({ path: `${shots}smoke-passenger.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && !s.departing, 'did not launch again');
+  });
+
+  await step('turns on High quality: bright things glow, and nothing else changes', async () => {
+    const mean = async () => {
+      const [cell] = await page.evaluate(() => window.vg18.debugSample(1, 1));
+      return (cell[0] + cell[1] + cell[2]) / 3;
+    };
+    const glError = () => page.evaluate(() => window.vg18.renderer.gl.getContext().getError());
+    const setQuality = async (label) => {
+      await tap('.btn-pause');
+      await tap('.tile:has-text("Settings")');
+      await tap(`.setting:has-text("Quality") button:has-text("${label}")`);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
+      await wait(600);
+    };
+    // Out in the open, standing still, looking at the sun.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia', 60000);
+      const p = game.player.state;
+      const to = p.position.clone().negate().normalize();
+      p.quaternion.setFromUnitVectors(to.clone().set(0, 0, -1), to);
+      p.forward.copy(to);
+      p.velocity.set(0, 0, 0);
+      game.cameraRig.reset(p);
+    });
+    await wait(800);
+    expect((await state()).glow === false, 'glow should be off until High is chosen');
+    await glError();
+    const off = await mean();
+    const offAgain = await mean();
+    expect(Math.abs(off - offAgain) < 0.3, `the view should be steady enough to compare (${off} then ${offAgain})`);
+
+    await setQuality('High');
+    expect((await state()).glow === true, 'High should switch the glow on');
+    const on = await mean();
+    expect(on > off + 0.4, `the sun and the engine should glow: the frame should be a little brighter (${off.toFixed(2)} -> ${on.toFixed(2)})`);
+    expect(on < off + 12, `the glow should be gentle, not a wash over everything (${off.toFixed(2)} -> ${on.toFixed(2)})`);
+    expect((await glError()) === 0, 'drawing the glow raised a graphics error');
+    await page.screenshot({ path: `${shots}smoke-glow.png` });
+    // Still right after the picture changes size, and in the cockpit.
+    await page.setViewportSize({ width: 740, height: 360 });
+    await wait(500);
+    expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed size');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await wait(500);
+    const resized = await mean();
+    expect(Math.abs(resized - on) < 1.5, `the glow should look the same after the screen changed size and back (${on.toFixed(2)} -> ${resized.toFixed(2)})`);
+    expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed back');
+
+    await setQuality('Auto');
+    expect((await state()).glow === false, 'leaving High should switch the glow off');
+    const back = await mean();
+    // (The view drifts a little over the seconds this takes: the planets turn and the dust moves.)
+    expect(Math.abs(back - off) < 1.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
+    expect(on > back + 0.4, `switching the glow off should take the glow away (${on.toFixed(2)} -> ${back.toFixed(2)})`);
+    expect((await glError()) === 0, 'switching the glow off raised a graphics error');
+  });
+
+  await step('flies through the jump gate to Carrow, does business there, and comes home', async () => {
+    const glError = () => page.evaluate(() => window.vg18.renderer.gl.getContext().getError());
+    const chart = async () => {
+      await page.keyboard.press('KeyM');
+      await page.locator('.overlay:not([hidden]) .map-canvas').waitFor({ timeout: 10_000 });
+      return {
+        title: await page.locator('.overlay:not([hidden]) h2').innerText(),
+        other: await page.locator('.overlay:not([hidden]) [aria-label^="Chart of"]').isVisible(),
+        list: await page.locator('.overlay:not([hidden]) .map-list').innerText(),
+      };
+    };
+    const closeChart = async () => {
+      await tap('.overlay:not([hidden]) .map-foot .pill');
+      await until((s) => s.mode === 'flight' && !s.paused, 'the map did not close');
+    };
+    const through = async (to, message) => {
+      await page.evaluate(() => {
+        const game = window.vg18;
+        game.combat.clear();
+        game.debugGate(500);
+        game.input.setThrottle(1);
+      });
+      await until((s) => s.jump !== '', 'flying through the ring did not start a jump', 30_000);
+      await until((s) => s.system === to && s.jump === '', message, 120_000);
+      await page.evaluate(() => window.vg18.input.setThrottle(0));
+    };
+    await glError();
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia', 60000);
+    });
+    const home = await state();
+    expect(home.system === 'helion' && home.jump === '', `the game should start in Helion (${home.system})`);
+
+    // Until something across the gate is known, there is one chart, and the gate is on it.
+    let map = await chart();
+    expect(/helion system/i.test(map.title), `the chart should be Helion's (${map.title})`);
+    expect(!map.other, 'the other chart should not be offered before anything there is known');
+    expect(/helion gate/i.test(map.list) && !/highmarket|carrow gate|sorrel/i.test(map.list), `Helion's chart should list its gate and nothing of Carrow: ${map.list}`);
+    await closeChart();
+
+    // Through the ring: white, then another sun.
+    await through('carrow', 'the jump did not end in Carrow');
+    const there = await state();
+    expect(there.worlds > home.worlds, `Carrow's worlds should have been made on arrival (${home.worlds} -> ${there.worlds})`);
+    expect(there.speed > 20 && there.speed <= 700, `the ship should come out still moving, and not too fast (${there.speed})`);
+    expect(there.voice.said.includes('jump'), `the computer should call the jump: ${there.voice.said}`);
+    const toasts = await page.locator('.toast').allInnerTexts();
+    expect(toasts.some((text) => /carrow system/i.test(text)), `arriving should say where: ${toasts}`);
+    expect((await page.locator('#ui > .jumpwhite').evaluate((node) => getComputedStyle(node).opacity)) === '0', 'the white of the jump should be gone');
+    expect((await glError()) === 0, 'the jump raised a graphics error');
+    await page.screenshot({ path: `${shots}smoke-carrow.png` });
+
+    // Its own chart, and now a way back to Helion's.
+    map = await chart();
+    expect(/carrow system/i.test(map.title), `in Carrow the chart should be Carrow's (${map.title})`);
+    expect(map.other, 'Helion\'s chart should be a tap away');
+    expect(/gatewatch/i.test(map.list) && /highmarket/i.test(map.list) && !/meridia|dustport/i.test(map.list), `Carrow's chart should list Carrow's places only: ${map.list}`);
+    await tap('.overlay:not([hidden]) [aria-label^="Chart of"]');
+    await page.waitForFunction(() => /helion system/i.test(document.querySelector('.overlay:not([hidden]) h2')?.textContent ?? ''), null, { timeout: 5_000 });
+    await closeChart();
+
+    // A course home is flown by way of the gate.
+    await page.evaluate(() => window.vg18.debugSetCourse('meridia-orbital'));
+    await wait(400);
+    const leg = await page.locator('#ui').innerText();
+    expect(/carrow gate/i.test(leg), `a course to Helion should lead to the gate first: ${leg.replace(/\s+/g, ' ').slice(0, 200)}`);
+    await page.evaluate(() => window.vg18.debugSetCourse(null));
+
+    // Dock at Carrow's city: its own work, its own prices.
+    await page.evaluate(() => window.vg18.debugTeleport('highmarket', 200));
+    await page.locator('.btn-dock:not([hidden])').waitFor({ timeout: 20_000 });
+    await tap('.btn-dock');
+    await until((s) => s.mode === 'docked' && s.station === 'highmarket', 'did not dock at Highmarket', 60_000);
+    await tap('.tab[data-tab="contracts"]');
+    const board = await page.locator('.overlay:not([hidden]) .panel-body').innerText();
+    expect(/stokehold|gatewatch/i.test(board), `Highmarket's board should offer work in Carrow: ${board.slice(0, 300)}`);
+    expect(!/meridia orbital|dustport|skydock|ringside|coldharbor|anvil/i.test(board), `Highmarket's board should not send a pilot through the gate: ${board.slice(0, 600)}`);
+    await tap('.tab[data-tab="market"]');
+    const market = await page.locator('.overlay:not([hidden]) .panel-body').innerText();
+    expect(/emberglass/i.test(market), `Carrow's market should sell emberglass: ${market.slice(0, 300)}`);
+    await page.screenshot({ path: `${shots}smoke-carrow-market.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch from Highmarket');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'the departure from Highmarket did not end');
+    expect((await state()).system === 'carrow', 'launching from Highmarket should leave the ship in Carrow');
+
+    // And home again: nothing is made twice.
+    await through('helion', 'the jump home did not end in Helion');
+    const back = await state();
+    expect(back.worlds === there.worlds, `coming home should not make the worlds again (${there.worlds} -> ${back.worlds})`);
+    expect((await glError()) === 0, 'the jump home raised a graphics error');
+    map = await chart();
+    expect(/helion system/i.test(map.title) && map.other, 'back home the chart should be Helion\'s, with Carrow\'s a tap away');
+    await closeChart();
+  });
+
+  await step('loses the ship in a proper explosion and is issued a replacement', async () => {
+    await page.evaluate(() => window.vg18.debugDamage(99_999));
+    await until((s) => s.mode === 'dead', 'the ship survived');
+    // First it tumbles and burns; then it goes up and throws wreckage.
+    const start = Date.now();
+    let fx = await page.evaluate(() => window.vg18.debugFx());
+    while (fx.shards < 20 && Date.now() - start < 15_000) {
+      await wait(100);
+      fx = await page.evaluate(() => window.vg18.debugFx());
+    }
+    expect(fx.shards >= 20 && fx.particles > 40, `no wreckage after the ship went up (${JSON.stringify(fx)})`);
+    await page.screenshot({ path: `${shots}smoke-explosion.png` });
+    await page.locator('.overlay .pill.primary').first().waitFor({ timeout: 30_000 });
+    await tap('.overlay .pill.primary');
+    await until((s) => s.mode === 'docked' && s.hull === 100, 'no replacement ship was issued');
   });
 
   const onlineErrors = errors.length;

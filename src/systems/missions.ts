@@ -1,5 +1,6 @@
 import { hashString, Rng } from '../engine/rng';
-import { FIELDS, navPointById, navPoints, POIS, stationPosition, STATIONS, type StationDef } from '../world/data';
+import { navPointById, navPoints, POIS, starAt, stationPosition, stationStar, STATIONS, SUN, systemOf, type StationDef } from '../world/data';
+import { markBrief, markName, TERRITORIES } from './factions';
 
 /**
  * Mission board. Offers are generated deterministically from the station and
@@ -7,7 +8,7 @@ import { FIELDS, navPointById, navPoints, POIS, stationPosition, STATIONS, type 
  * time passes, and needs no storage beyond the missions you actually accept.
  */
 
-export type MissionKind = 'delivery' | 'courier' | 'bounty' | 'survey';
+export type MissionKind = 'delivery' | 'courier' | 'bounty' | 'survey' | 'passenger' | 'escort';
 
 export interface Mission {
   id: string;
@@ -23,16 +24,18 @@ export interface Mission {
   cargo: number;
   /** Seconds remaining for timed contracts; 0 = no deadline. */
   timeLeft: number;
-  /** Bounty only: the pilot to hunt down. */
+  /** Bounty: the pilot to hunt down. Escort: the shuttle's name. */
   mark: string;
+  /** Passenger only: how the ride is going, 1 down to 0. The fare follows it. */
+  comfort: number;
 }
 
 export const MAX_ACTIVE_MISSIONS = 3;
 
 const FREIGHT = ['machine parts', 'seed stock', 'reactor shielding', 'medical scanners', 'survey drones', 'coolant', 'hull plating', 'water filters'];
+const TRAVELLERS = ['A survey geologist', 'A pair of reactor engineers', 'A station doctor', 'A Guild auditor', 'A retired pilot', 'A composer and her instruments', 'A newly qualified navigator'];
+const SHUTTLES = ['Marigold', 'Tern', 'Brightwater', 'Sparrowhawk', 'Longreach', 'Juniper', 'Calliope', 'Early Frost'];
 const PARCELS = ['an encrypted data core', 'a diplomatic pouch', 'a transplant organ', 'prototype firmware', 'a sealed evidence case', 'a rare vintage'];
-const FIRST = ['Red', 'Mad', 'Silent', 'Lucky', 'One-Eye', 'Iron', 'Pale', 'Old', 'Captain', 'Doc'];
-const LAST = ['Vasko', 'Marrow', 'Okonkwo', 'Sable', 'Draven', 'Quill', 'Hask', 'Brandt', 'Voss', 'Kessler'];
 
 function distanceBetween(station: StationDef, targetId: string): number {
   const target = navPointById(targetId);
@@ -42,13 +45,22 @@ function distanceBetween(station: StationDef, targetId: string): number {
 
 const round50 = (n: number): number => Math.round(n / 50) * 50;
 
+/** How much more a contract pays in Carrow than the same work would in Helion. */
+export const FRONTIER_PAY = 1.5;
+
 export function generateBoard(station: StationDef, day: number, taken: ReadonlySet<string>): Mission[] {
   const rng = new Rng(hashString(`${station.id}:board:${day}`));
-  const others = STATIONS.filter((s) => s.id !== station.id);
+  // A board offers work in its own system: nobody posts a rush job to the far side of the gate.
+  const here = stationStar(station);
+  const others = STATIONS.filter((s) => s.id !== station.id && stationStar(s) === here);
+  const grounds = TERRITORIES.filter((t) => systemOf(t.anchor) === here);
+  // Carrow is further from help, and pays for it.
+  const premium = here === SUN ? 1 : FRONTIER_PAY;
+  const pay = (credits: number): number => round50(credits * premium);
   const offers: Mission[] = [];
-  const add = (mission: Omit<Mission, 'id' | 'from'>) => {
+  const add = (mission: Omit<Mission, 'id' | 'from' | 'comfort'>) => {
     const id = `${station.id}:${day}:${offers.length}`;
-    offers.push({ ...mission, id, from: station.id });
+    offers.push({ ...mission, id, from: station.id, comfort: 1 });
   };
 
   for (let i = 0; i < 2; i++) {
@@ -61,7 +73,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Freight to ${dest.name}`,
       text: `Haul ${cargo} units of ${goods} to ${dest.name}. Needs ${cargo} free cargo space.`,
       target: dest.id,
-      reward: round50(250 + distance * 0.0032 + cargo * 45),
+      reward: pay(250 + distance * 0.0019 + cargo * 45),
       cargo,
       timeLeft: 0,
       mark: '',
@@ -76,25 +88,26 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Rush courier to ${dest.name}`,
       text: `Carry ${rng.pick(PARCELS)} to ${dest.name} before the clock runs out. No cargo space needed.`,
       target: dest.id,
-      reward: round50(450 + distance * 0.0046),
+      reward: pay(450 + distance * 0.0028),
       cargo: 0,
-      timeLeft: Math.round(75 + distance / 7000),
+      timeLeft: Math.round(75 + distance / 11_000),
       mark: '',
     });
   }
 
   {
-    const zones = [...FIELDS.filter((f) => !f.ice).map((f) => f.id), 'blackwake'];
-    const zone = rng.pick(zones);
+    // Wherever a faction holds ground, someone wants its leader gone.
+    const territory = rng.pick(grounds);
+    const zone = territory.anchor;
     const where = navPointById(zone)!;
-    const mark = `${rng.pick(FIRST)} ${rng.pick(LAST)}`;
+    const mark = markName(territory.faction, rng);
     const tier = rng.int(1, 3);
     add({
       kind: 'bounty',
       title: `Bounty: ${mark}`,
-      text: `${mark} and crew are raiding shipping near ${where.name}. Destroy the flagship. Expect escorts.`,
+      text: markBrief(territory.faction, mark, where.name),
       target: zone,
-      reward: round50(900 + tier * 700 + distanceBetween(station, zone) * 0.001),
+      reward: pay(900 + tier * 700 + distanceBetween(station, zone) * 0.0006 + (territory.faction === 'pirate' ? 0 : 600)),
       cargo: 0,
       timeLeft: 0,
       mark,
@@ -102,7 +115,10 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
   }
 
   {
-    const sites = [...navPoints().filter((p) => p.type === 'planet' || p.type === 'moon').map((p) => p.id), ...POIS.filter((p) => p.kind !== 'hideout').map((p) => p.id)];
+    const sites = [
+      ...navPoints().filter((p) => (p.type === 'planet' || p.type === 'moon') && starAt(p.pos) === here).map((p) => p.id),
+      ...POIS.filter((p) => p.kind !== 'hideout' && systemOf(p.id) === here).map((p) => p.id),
+    ];
     const site = rng.pick(sites);
     const where = navPointById(site)!;
     add({
@@ -110,10 +126,42 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Survey ${where.name}`,
       text: `The Guild wants fresh close-range sensor readings of ${where.name}. Fly in until the scan completes.`,
       target: site,
-      reward: round50(300 + distanceBetween(station, site) * 0.003),
+      reward: pay(300 + distanceBetween(station, site) * 0.0018),
       cargo: 0,
       timeLeft: 0,
       mark: '',
+    });
+  }
+
+  // New kinds are added after the old ones, so the rest of a day's board is as it always was.
+  {
+    const dest = rng.pick(others);
+    const seats = rng.int(1, 3);
+    const distance = distanceBetween(station, dest.id);
+    add({
+      kind: 'passenger',
+      title: `Passage to ${dest.name}`,
+      text: `${rng.pick(TRAVELLERS)} wants a quiet ride to ${dest.name}. Hits and hard burns spoil the fare; a smooth trip is tipped. Needs ${seats} free cargo space.`,
+      target: dest.id,
+      reward: pay(400 + distance * 0.0024 + seats * 70),
+      cargo: seats,
+      timeLeft: 0,
+      mark: '',
+    });
+  }
+
+  {
+    const dest = rng.pick(others);
+    const shuttle = rng.pick(SHUTTLES);
+    add({
+      kind: 'escort',
+      title: `Escort the ${shuttle} out`,
+      text: `The shuttle ${shuttle} is leaving for ${dest.name}, and raiders have been seen off the lanes. Meet her at the lane's edge and keep them off her until she jumps. Pays a quarter more if she is barely scratched.`,
+      target: dest.id,
+      reward: pay(rng.range(850, 1250)),
+      cargo: 0,
+      timeLeft: 0,
+      mark: shuttle,
     });
   }
 
@@ -126,7 +174,7 @@ export function missionCargo(missions: readonly Mission[]): number {
   return total;
 }
 
-const KINDS: readonly MissionKind[] = ['delivery', 'courier', 'bounty', 'survey'];
+const KINDS: readonly MissionKind[] = ['delivery', 'courier', 'bounty', 'survey', 'passenger', 'escort'];
 
 /** Validates a mission loaded from storage; returns null if it is unusable. */
 export function sanitizeMission(raw: unknown): Mission | null {
@@ -147,5 +195,6 @@ export function sanitizeMission(raw: unknown): Mission | null {
     cargo: Math.max(0, Math.round(finite(r.cargo, 0))),
     timeLeft: Math.max(0, finite(r.timeLeft, 0)),
     mark: typeof r.mark === 'string' ? r.mark.slice(0, 40) : '',
+    comfort: Math.max(0, Math.min(1, finite(r.comfort, 1))),
   };
 }

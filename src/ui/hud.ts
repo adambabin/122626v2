@@ -1,13 +1,25 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import { add, credits, distance, el, setText, speed } from './dom';
+import { icon, type IconName, iconText } from './icons';
 
 /**
  * In-flight heads-up display. Plain DOM over the canvas: text stays crisp at
  * any render resolution and costs nothing on the GPU. Every setter is a no-op
  * when the value hasn't changed, and moving elements only touch `transform`.
+ *
+ * In the default "minimal" mode a readout is on screen only while it has
+ * something to say: gauges while they are changing or not full, the scope
+ * while there are hostiles, the course line while a course is set. From the
+ * pilot's seat the gauges live on the dashboard instead. "Full" mode keeps
+ * everything up, for players who prefer it.
  */
 
-export type MarkerKind = 'nav' | 'mission' | 'hostile' | 'locked' | 'gate' | 'station' | 'unknown';
+export type HudMode = 'minimal' | 'full';
+
+/** How long a gauge stays up after it last moved, in milliseconds. */
+const LINGER_MS = 3500;
+
+export type MarkerKind = 'nav' | 'mission' | 'hostile' | 'locked' | 'missile' | 'ghost' | 'gate' | 'station' | 'unknown';
 
 interface MarkerEl {
   root: HTMLDivElement;
@@ -32,6 +44,8 @@ const projected = new Vector3();
 export class Hud {
   readonly root = el('div', 'hud');
   private readonly bars: { fill: HTMLElement; row: HTMLElement; value: number }[] = [];
+  private readonly status = el('div', 'hud-status');
+  private readonly speedBox = el('div', 'hud-speed');
   private readonly creditsEl = el('div', 'credits');
   private readonly radar = el('canvas', 'radar');
   private readonly radarCtx: CanvasRenderingContext2D | null;
@@ -53,22 +67,36 @@ export class Hud {
   private readonly markers: MarkerEl[] = [];
   private markerCount = 0;
   private missionsKey = '';
+  private hintText = '';
   private flashTimer = 0;
+  private mode: HudMode = 'minimal';
+  private cockpit = false;
+  private threat = false;
+  private gaugesMoved = -1e9;
+  private creditsShown = -1;
+  private creditsMoved = -1e9;
+  private shownKey = '';
   width = 1;
   height = 1;
 
   constructor(parent: HTMLElement) {
-    const status = el('div', 'hud-status');
-    for (const [name, cls] of [['SHD', 'shield'], ['HULL', 'hull'], ['PWR', 'energy']] as const) {
+    const status = this.status;
+    const gauges: readonly [IconName, string, string][] = [
+      ['shield', 'shield', 'Shield'],
+      ['hull', 'hull', 'Hull'],
+      ['power', 'energy', 'Power'],
+    ];
+    for (const [glyph, cls, name] of gauges) {
       const row = el('div', `bar ${cls}`);
       const track = el('b');
       const fill = el('i');
       track.appendChild(fill);
-      add(row, el('span', '', name), track);
+      row.setAttribute('aria-label', name);
+      row.appendChild(icon(glyph));
+      row.appendChild(track);
       status.appendChild(row);
       this.bars.push({ fill, row, value: -1 });
     }
-    add(status, this.creditsEl, this.radar);
     this.radar.width = 132;
     this.radar.height = 132;
     this.radarCtx = this.radar.getContext('2d');
@@ -76,7 +104,7 @@ export class Hud {
     const nav = el('div', 'hud-nav');
     add(nav, this.navName, this.navSub, this.raceEl, this.warningEl, this.toasts);
 
-    const speedBox = el('div', 'hud-speed');
+    const speedBox = this.speedBox;
     add(speedBox, this.speedEl, this.speedSub);
 
     const side = el('div', 'hud-side');
@@ -92,7 +120,9 @@ export class Hud {
     }
     add(side, this.targetBox, this.missionsEl);
 
-    add(this.root, this.flash, this.reticle, this.lead, status, nav, speedBox, side, this.hintEl);
+    const left = el('div', 'hud-left');
+    add(left, status, this.radar, this.creditsEl);
+    add(this.root, this.flash, this.reticle, this.lead, left, nav, speedBox, side, this.hintEl);
     for (let i = 0; i < MAX_MARKERS; i++) {
       const root = el('div', 'marker');
       const text = el('span');
@@ -109,11 +139,59 @@ export class Hud {
     this.raceEl.hidden = true;
     this.warningEl.hidden = true;
     this.lead.hidden = true;
+    this.navName.parentElement!.classList.add('no-course');
     parent.appendChild(this.root);
+    this.tick();
   }
 
   setVisible(visible: boolean): void {
     this.root.hidden = !visible;
+  }
+
+  // -------------------------------------------------------------------------
+  // What is on screen
+  // -------------------------------------------------------------------------
+
+  setMode(mode: HudMode): void {
+    this.mode = mode;
+    this.missionsKey = '';
+    this.tick();
+  }
+
+  /** In the pilot's seat the dashboard carries the gauges, scope and speed. */
+  setCockpit(cockpit: boolean): void {
+    this.cockpit = cockpit;
+  }
+
+  /** Hostiles on the scope. */
+  setThreat(threat: boolean): void {
+    this.threat = threat;
+  }
+
+  /** True while the on-screen scope is showing (it is only drawn then). */
+  get radarShown(): boolean {
+    return !this.radar.classList.contains('off');
+  }
+
+  /** Applies the show / hide rules. Cheap; called a few times a second. */
+  tick(): void {
+    const full = this.mode === 'full';
+    const onDash = this.cockpit && !full;
+    const now = performance.now();
+    let settled = true;
+    for (const bar of this.bars) if (bar.value < 0.985) settled = false;
+    const gauges = !onDash && (full || !settled || now - this.gaugesMoved < LINGER_MS);
+    const scope = !onDash && (full || this.threat);
+    const money = full || now - this.creditsMoved < LINGER_MS;
+    const key = `${gauges ? 1 : 0}${scope ? 1 : 0}${money ? 1 : 0}${onDash ? 1 : 0}`;
+    if (key === this.shownKey) return;
+    this.shownKey = key;
+    this.status.classList.toggle('off', !gauges);
+    this.radar.classList.toggle('off', !scope);
+    this.creditsEl.classList.toggle('off', !money);
+    this.speedBox.classList.toggle('off', onDash);
+    // The dashboard also carries the course and the locked target.
+    this.root.classList.toggle('dash', onDash);
   }
 
   resize(width: number, height: number): void {
@@ -127,6 +205,7 @@ export class Hud {
       const bar = this.bars[i]!;
       const v = Math.max(0, Math.min(1, values[i]!));
       if (Math.abs(v - bar.value) < 0.004) continue;
+      if (bar.value >= 0) this.gaugesMoved = performance.now();
       bar.value = v;
       bar.fill.style.transform = `scaleX(${v.toFixed(3)})`;
       if (i === 1) bar.row.classList.toggle('low', v < 0.3);
@@ -134,22 +213,35 @@ export class Hud {
   }
 
   setCredits(amount: number): void {
+    if (amount === this.creditsShown) return;
+    if (this.creditsShown >= 0) this.creditsMoved = performance.now();
+    this.creditsShown = amount;
     setText(this.creditsEl, credits(amount));
   }
 
+  /** @param sub flight state worth calling out (cruise, boost, assist off); empty when there is nothing to say */
   setSpeed(value: number, sub: string): void {
     setText(this.speedEl, speed(value));
     setText(this.speedSub, sub);
   }
 
-  setNav(name: string, sub: string): void {
-    setText(this.navName, name);
-    setText(this.navSub, sub);
+  /** @param name the course or race in progress, or null when there is none */
+  setNav(name: string | null, sub = ''): void {
+    this.navName.parentElement!.classList.toggle('no-course', name === null);
+    setText(this.navName, name ?? '');
+    setText(this.navSub, name === null ? '' : sub);
   }
 
-  setRace(text: string | null): void {
+  /**
+   * @param split the gap to the pilot's best run at the last gate ("−0.42"), or '' for none
+   * @param ahead whether that gap is in the pilot's favour
+   */
+  setRace(text: string | null, split = '', ahead = true): void {
     this.raceEl.hidden = text === null;
-    if (text !== null) setText(this.raceEl, text);
+    if (text === null) return;
+    setText(this.raceEl, split ? `${text}  ${split}` : text);
+    const state = split ? (ahead ? 'ahead' : 'behind') : '';
+    if (this.raceEl.dataset.split !== state) this.raceEl.dataset.split = state;
   }
 
   setWarning(text: string | null): void {
@@ -157,9 +249,12 @@ export class Hud {
     if (text !== null) setText(this.warningEl, text);
   }
 
+  /** @param text may name icons in braces, e.g. "Hold {boost} for a burst." */
   setHint(text: string | null): void {
     this.hintEl.hidden = text === null;
-    if (text !== null) setText(this.hintEl, text);
+    if (text === null || text === this.hintText) return;
+    this.hintText = text;
+    this.hintEl.replaceChildren(...iconText(text));
   }
 
   setTarget(name: string | null, shield = 0, hull = 0): void {
@@ -170,12 +265,14 @@ export class Hud {
     this.targetBars[1]!.style.transform = `scaleX(${Math.max(0, hull).toFixed(2)})`;
   }
 
-  setMissions(lines: readonly { title: string; detail: string }[]): void {
-    const key = lines.map((l) => `${l.title}|${l.detail}`).join('\n');
+  /** @param lines active contracts; in minimal mode only the `urgent` ones are listed */
+  setMissions(lines: readonly { title: string; detail: string; urgent: boolean }[]): void {
+    const shown = this.mode === 'full' ? lines : lines.filter((l) => l.urgent);
+    const key = shown.map((l) => `${l.title}|${l.detail}`).join('\n');
     if (key === this.missionsKey) return;
     this.missionsKey = key;
     this.missionsEl.replaceChildren(
-      ...lines.map((line) => {
+      ...shown.map((line) => {
         const row = el('div');
         add(row, el('b', '', line.title), ` ${line.detail}`);
         return row;
@@ -183,12 +280,13 @@ export class Hud {
     );
   }
 
-  toast(text: string, kind: 'info' | 'good' | 'bad' = 'info'): void {
+  /** @param hold milliseconds on screen; longer for text that has to be read, not glanced at */
+  toast(text: string, kind: 'info' | 'good' | 'bad' = 'info', hold = 3200): void {
     const node = el('div', `toast ${kind === 'info' ? '' : kind}`, text);
     this.toasts.appendChild(node);
-    while (this.toasts.childElementCount > 3) this.toasts.firstElementChild?.remove();
-    window.setTimeout(() => node.classList.add('out'), 3200);
-    window.setTimeout(() => node.remove(), 3700);
+    while (this.toasts.childElementCount > (this.mode === 'full' ? 3 : 2)) this.toasts.firstElementChild?.remove();
+    window.setTimeout(() => node.classList.add('out'), hold);
+    window.setTimeout(() => node.remove(), hold + 500);
   }
 
   flashDamage(): void {
@@ -277,50 +375,69 @@ export class Hud {
   }
 
   /** Top-down scope: ahead is up. Called a few times a second, not every frame. */
-  drawRadar(blips: readonly RadarBlip[], count: number): void {
+  /** @param noise static on the scope, 0 to 1: a nebula's interference */
+  drawRadar(blips: readonly RadarBlip[], count: number, noise = 0): void {
     const ctx = this.radarCtx;
-    if (!ctx) return;
+    if (!ctx || !this.radarShown) return;
     const size = this.radar.width;
-    const half = size / 2;
     ctx.clearRect(0, 0, size, size);
-    ctx.lineWidth = 1.5;
-    ctx.strokeStyle = 'rgba(111,214,255,0.4)';
-    ctx.fillStyle = 'rgba(6,14,24,0.55)';
-    ctx.beginPath();
-    ctx.arc(half, half, half - 2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(111,214,255,0.16)';
-    ctx.beginPath();
-    ctx.arc(half, half, (half - 2) / 2, 0, Math.PI * 2);
-    ctx.moveTo(half, 4);
-    ctx.lineTo(half, size - 4);
-    ctx.moveTo(4, half);
-    ctx.lineTo(size - 4, half);
-    ctx.stroke();
-    const colors = ['#ff5a4a', '#aab4c0', '#9ad0ff', '#5affa0'];
-    for (let i = 0; i < count; i++) {
-      const blip = blips[i]!;
-      // Compress distance so far contacts still show at the rim.
-      const flat = Math.hypot(blip.x, blip.z);
-      const r = Math.min(1, Math.sqrt(flat / RADAR_RANGE)) * (half - 6);
-      const px = half + (flat > 0 ? (blip.x / flat) * r : 0);
-      const py = half + (flat > 0 ? (blip.z / flat) * r : 0);
-      ctx.fillStyle = colors[blip.kind]!;
-      const s = blip.kind === 0 ? 3.5 : 2.6;
-      // Above the ship: filled. Below: hollow.
-      if (blip.y >= 0) {
-        ctx.fillRect(px - s, py - s, s * 2, s * 2);
-      } else {
-        ctx.strokeStyle = colors[blip.kind]!;
-        ctx.strokeRect(px - s, py - s, s * 2, s * 2);
-      }
-    }
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.moveTo(half, half - 6);
-    ctx.lineTo(half + 4, half + 4);
-    ctx.lineTo(half - 4, half + 4);
-    ctx.fill();
+    paintScope(ctx, size / 2, size / 2, size / 2 - 2, blips, count, 1, noise);
   }
+}
+
+/**
+ * Paints the scope: a top-down view with ahead at the top. Shared by the
+ * on-screen HUD and the dashboard display in the cockpit.
+ */
+export function paintScope(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number, blips: readonly RadarBlip[], count: number, scale: number, noise = 0): void {
+  ctx.lineWidth = 1.5 * scale;
+  ctx.strokeStyle = 'rgba(111,214,255,0.4)';
+  ctx.fillStyle = 'rgba(6,14,24,0.55)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(111,214,255,0.16)';
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius / 2, 0, Math.PI * 2);
+  ctx.moveTo(cx, cy - radius + 2);
+  ctx.lineTo(cx, cy + radius - 2);
+  ctx.moveTo(cx - radius + 2, cy);
+  ctx.lineTo(cx + radius - 2, cy);
+  ctx.stroke();
+  const colors = ['#ff5a4a', '#aab4c0', '#9ad0ff', '#5affa0'];
+  for (let i = 0; i < count; i++) {
+    const blip = blips[i]!;
+    // Compress distance so far contacts still show at the rim.
+    const flat = Math.hypot(blip.x, blip.z);
+    const r = Math.min(1, Math.sqrt(flat / RADAR_RANGE)) * (radius - 4 * scale);
+    const px = cx + (flat > 0 ? (blip.x / flat) * r : 0);
+    const py = cy + (flat > 0 ? (blip.z / flat) * r : 0);
+    ctx.fillStyle = colors[blip.kind]!;
+    const s = (blip.kind === 0 ? 3.5 : 2.6) * scale;
+    // Above the ship: filled. Below: hollow.
+    if (blip.y >= 0) {
+      ctx.fillRect(px - s, py - s, s * 2, s * 2);
+    } else {
+      ctx.strokeStyle = colors[blip.kind]!;
+      ctx.strokeRect(px - s, py - s, s * 2, s * 2);
+    }
+  }
+  // Static: specks scattered over the scope, more of them the worse the interference.
+  if (noise > 0) {
+    const specks = Math.round(70 * Math.min(1, noise));
+    ctx.fillStyle = `rgba(190,225,255,${0.25 + 0.4 * Math.min(1, noise)})`;
+    for (let i = 0; i < specks; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * (radius - 2 * scale);
+      const s = (Math.random() < 0.15 ? 2.4 : 1.2) * scale;
+      ctx.fillRect(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r, s, s);
+    }
+  }
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 6 * scale);
+  ctx.lineTo(cx + 4 * scale, cy + 4 * scale);
+  ctx.lineTo(cx - 4 * scale, cy + 4 * scale);
+  ctx.fill();
 }

@@ -4,6 +4,7 @@ import { navPointById, navPoints, RACES, STATIONS, stationById } from '../src/wo
 import { COMMODITIES } from '../src/systems/economy';
 import { generateBoard } from '../src/systems/missions';
 import {
+  AIM_CONE,
   clearSave,
   DEFAULT_SETTINGS,
   defaultSave,
@@ -17,6 +18,7 @@ import {
   type KeyValueStore,
   type SaveData,
 } from '../src/systems/save';
+import { FACTION_IDS } from '../src/systems/factions';
 
 class MemoryStore implements KeyValueStore {
   readonly data = new Map<string, string>();
@@ -99,6 +101,13 @@ function expectValid(save: SaveData): void {
   expect(save.taken.every((id) => typeof id === 'string')).toBe(true);
   expect(save.missionsDone).toBeGreaterThanOrEqual(0);
   expect(save.kills).toBeGreaterThanOrEqual(0);
+  expect(Object.keys(save.killsBy).sort()).toEqual([...FACTION_IDS].sort());
+  for (const faction of FACTION_IDS) {
+    expect(Number.isInteger(save.killsBy[faction]), faction).toBe(true);
+    expect(save.killsBy[faction], faction).toBeGreaterThanOrEqual(0);
+  }
+  expect(save.met.every((id) => FACTION_IDS.includes(id))).toBe(true);
+  expect(new Set(save.met).size).toBe(save.met.length);
   expect(save.playTime).toBeGreaterThanOrEqual(0);
   expect(Number.isFinite(save.playTime)).toBe(true);
   for (const time of Object.values(save.raceBest)) {
@@ -120,6 +129,8 @@ function expectValid(save: SaveData): void {
     expect(volume).toBeLessThanOrEqual(1);
   }
   expect([0, 1, 2]).toContain(s.camera);
+  expect(['minimal', 'full']).toContain(s.hud);
+  expect(typeof s.muted).toBe('boolean');
   // Must survive storage unchanged.
   expect(JSON.parse(JSON.stringify(save))).toEqual(save);
 }
@@ -131,7 +142,7 @@ function richSave(): SaveData {
   save.credits = 48_250;
   save.ownedParts.push('ion', 'hauler', 'bubble');
   save.ship = { ...DEFAULT_SHIP, engines: 'ion', body: 'hauler', nose: 'bubble', primary: 0x2c58b0, glow: 0xb070ff };
-  save.upgrades = { engine: 3, shield: 2, hull: 1, weapon: 5, cargo: 4, cruise: 0 };
+  save.upgrades = { engine: 3, shield: 2, hull: 1, weapon: 5, cargo: 4, cruise: 0, mining: 1 };
   save.cargo = { ore: 7, luxuries: 2 };
   save.missiles = 6;
   save.hull = 0.62;
@@ -142,9 +153,11 @@ function richSave(): SaveData {
   save.missionsDone = 12;
   save.raceBest = { 'meridia-circuit': 41.25 };
   save.kills = 9;
+  save.killsBy = { pirate: 4, quillid: 3, dreth: 1, nacre: 1 };
+  save.met = ['pirate', 'quillid', 'nacre'];
   save.playTime = 5432.1;
   save.tutorial = true;
-  save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, quality: 'high', sfx: 0.4, music: 0, camera: 2 };
+  save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, voice: false, quality: 'high', sfx: 0.4, music: 0, camera: 2, hud: 'full', muted: true, aimHelp: 'strong', leftHanded: true, frameRate: 'saver', layout: { fire: { x: -0.1, y: -0.05, scale: 1.3 }, throttle: { x: 0.03, y: 0, scale: 0.9 } } };
   return save;
 }
 
@@ -223,10 +236,21 @@ describe('sanitizeSave', () => {
       { version: 999, extra: { deeply: { nested: [1, 2, 3] } }, credits: -1e30, hull: -5, missiles: 1e9, playTime: -1, kills: -4, missionsDone: 2.7 },
       { credits: Infinity, hull: Infinity, missiles: -Infinity, playTime: NaN, kills: NaN, settings: { sensitivity: NaN, sfx: Infinity, music: -3, camera: 99, quality: 'ultra', control: 'mind' } },
       { cargo: { ore: -4, water: 2.9, food: 1e9, unobtainium: 5, fuel: 'x', alloys: NaN } },
+      { killsBy: 'many', met: 'everyone' },
+      { killsBy: { pirate: -3, quillid: 2.6, dreth: NaN, nacre: '9', vogons: 4 }, met: ['nacre', 'nacre', 'vogons', 7, null, 'pirate'] },
       { upgrades: { engine: 99, shield: -3, hull: 2.6, weapon: 'max', cargo: NaN, cruise: Infinity, warp: 5 } },
       { raceBest: { 'meridia-circuit': 0.001, 'shard-slalom': 'fast', 'ringfall-run': NaN, 'made-up': 30, constructor: 12 } },
     ];
     for (const raw of garbage) expectValid(sanitizeSave(raw));
+  });
+
+  it('counts every kill in an older save as a pirate, since that is all there was', () => {
+    const old = sanitizeSave({ kills: 14 });
+    expect(old.killsBy).toEqual({ pirate: 14, quillid: 0, dreth: 0, nacre: 0 });
+    expect(old.met).toEqual([]);
+    const current = sanitizeSave({ kills: 14, killsBy: { pirate: 2, nacre: 5 }, met: ['nacre', 'nacre', 'dreth', 'nobody'] });
+    expect(current.killsBy).toEqual({ pirate: 2, quillid: 0, dreth: 0, nacre: 5 });
+    expect(current.met).toEqual(['nacre', 'dreth']);
   });
 
   it('clamps and rounds credits', () => {
@@ -272,7 +296,7 @@ describe('sanitizeSave', () => {
 
   it('clamps upgrade levels', () => {
     const save = sanitizeSave({ upgrades: { engine: 99, shield: -3, hull: 2.6, weapon: 'max', cargo: 4 } });
-    expect(save.upgrades).toEqual({ engine: MAX_UPGRADE, shield: 0, hull: 3, weapon: 0, cargo: 4, cruise: 0 });
+    expect(save.upgrades).toEqual({ engine: MAX_UPGRADE, shield: 0, hull: 3, weapon: 0, cargo: 4, cruise: 0, mining: 0 });
   });
 
   it('keeps only real, positive, whole cargo', () => {
@@ -325,8 +349,25 @@ describe('sanitizeSave', () => {
   });
 
   it('sanitises every setting independently', () => {
-    const s = sanitizeSave({ settings: { control: 'tilt', invertY: 'yes', sensitivity: 9, assist: false, rollButtons: 1, quality: 'low', sfx: -1, music: 0.25, camera: 1.6 } }).settings;
-    expect(s).toEqual({ control: 'tilt', invertY: false, sensitivity: 1.5, assist: false, rollButtons: false, quality: 'low', sfx: 0, music: 0.25, camera: 2 });
+    const s = sanitizeSave({ settings: { control: 'tilt', invertY: 'yes', sensitivity: 9, assist: false, rollButtons: 1, quality: 'low', sfx: -1, music: 0.25, camera: 1.6, hud: 'full', muted: 'no' } }).settings;
+    expect(s).toEqual({ control: 'tilt', invertY: false, sensitivity: 1.5, assist: false, rollButtons: false, voice: true, quality: 'low', sfx: 0, music: 0.25, camera: 2, hud: 'full', muted: false, aimHelp: 'normal', leftHanded: false, frameRate: 'full', layout: {} });
+    // A save from before these settings existed gets the defaults: minimal display, sound on.
+    const old = sanitizeSave({ settings: { control: 'tilt', sfx: 0.3 } }).settings;
+    expect(old.hud).toBe('minimal');
+    expect(old.muted).toBe(false);
+    expect(sanitizeSave({ settings: { hud: 'everything', muted: true } }).settings).toMatchObject({ hud: 'minimal', muted: true });
+    // Aim help, handedness and frame rate: kept when valid, defaulted when missing or junk.
+    expect(old).toMatchObject({ aimHelp: 'normal', leftHanded: false, frameRate: 'full' });
+    expect(sanitizeSave({ settings: { aimHelp: 'off', leftHanded: true, frameRate: 'saver' } }).settings).toMatchObject({ aimHelp: 'off', leftHanded: true, frameRate: 'saver' });
+    expect(sanitizeSave({ settings: { aimHelp: 'strong' } }).settings.aimHelp).toBe('strong');
+    expect(sanitizeSave({ settings: { aimHelp: 'aimbot', leftHanded: 'yes', frameRate: 240 } }).settings).toMatchObject({ aimHelp: 'normal', leftHanded: false, frameRate: 'full' });
+    // The ship's voice: on unless switched off.
+    expect(old.voice).toBe(true);
+    expect(sanitizeSave({ settings: { voice: false } }).settings.voice).toBe(false);
+    expect(sanitizeSave({ settings: { voice: 'loud' } }).settings.voice).toBe(true);
+    expect(AIM_CONE.off).toBe(0);
+    expect(AIM_CONE.strong).toBeGreaterThan(AIM_CONE.normal);
+    expect(AIM_CONE.strong).toBeLessThan(0.35);
     expect(sanitizeSave({ settings: { control: 'joystick', quality: 'ultra', camera: -4, sensitivity: 0.1 } }).settings).toEqual({ ...DEFAULT_SETTINGS, sensitivity: 0.5 });
   });
 

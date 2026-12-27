@@ -20,13 +20,15 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Baker } from '../engine/bake';
 import { NOISE_GLSL } from '../engine/glsl';
 import { Rng } from '../engine/rng';
-import { FIELDS, type FieldDef } from './data';
+import { FIELDS, starAt, starPosition, type FieldDef } from './data';
 
 const DEG = Math.PI / 180;
 const CELL = 420;
 /** Rocks at or below this radius can be broken up with lasers (mining). */
 export const MINEABLE_RADIUS = 42;
 const VISIBLE_RANGE = 75_000;
+/** The main belt, between Rustfall and Tempest. Three of the asteroid fields are its densest clumps. */
+const BELT_RADIUS = 500_000;
 
 const ROCK_BAKE = /* glsl */ `
 ${NOISE_GLSL}
@@ -346,14 +348,14 @@ export class Asteroids {
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const a = rng.range(0, Math.PI * 2);
-      const r = 300_000 + rng.gauss() * 14_000;
+      const r = BELT_RADIUS + rng.gauss() * 22_000;
       positions[i * 3] = Math.cos(a) * r;
       positions[i * 3 + 1] = rng.gauss() * 8000;
       positions[i * 3 + 2] = Math.sin(a) * r;
     }
     const beltGeometry = new BufferGeometry();
     beltGeometry.setAttribute('position', new BufferAttribute(positions, 3));
-    beltGeometry.boundingSphere = new BoundingSphere(new Vector3(), 400_000);
+    beltGeometry.boundingSphere = new BoundingSphere(new Vector3(), BELT_RADIUS * 1.4);
     this.belt = new Points(
       beltGeometry,
       new ShaderMaterial({
@@ -385,14 +387,16 @@ export class Asteroids {
 
   update(time: number, camera: PerspectiveCamera, sunlight: number): void {
     const cam = camera.position;
-    this.sunDir.copy(cam).multiplyScalar(-1).normalize();
+    const star = starAt(cam);
+    const [tr, tg, tb] = star.tint;
+    this.sunDir.subVectors(starPosition(star), cam).normalize();
     camera.getWorldDirection(this.viewDir).negate();
     for (const material of [this.rockMaterial, this.iceMaterial]) {
       const u = material.uniforms;
       u.uTime!.value = time;
       (u.uSunDir!.value as Vector3).copy(this.sunDir);
       (u.uViewDir!.value as Vector3).copy(this.viewDir);
-      (u.uSunColor!.value as Color).setRGB(2.6 * sunlight, 2.45 * sunlight, 2.25 * sunlight);
+      (u.uSunColor!.value as Color).setRGB(2.6 * sunlight * tr, 2.45 * sunlight * tg, 2.25 * sunlight * tb);
     }
     for (const field of this.fields) {
       field.setVisible(cam.distanceTo(field.center) < field.def.radius + VISIBLE_RANGE);

@@ -24,12 +24,52 @@ export class ShipAssets {
   readonly hull: MeshStandardMaterial;
   readonly glass: MeshStandardMaterial;
   readonly lights: MeshBasicMaterial;
+  /** Quillid shell: no plating lines, a dull organic sheen. */
+  readonly chitin: MeshStandardMaterial;
+  /** Nacre crystal: hard facets, glossy, faintly lit from within. */
+  readonly crystal: MeshStandardMaterial;
 
-  constructor(readonly glow: Texture) {
-    this.panel = panelTexture();
-    this.hull = new MeshStandardMaterial({ vertexColors: true, map: this.panel, metalness: 0.3, roughness: 0.5 });
-    this.glass = new MeshStandardMaterial({ color: 0x0b1622, metalness: 0.3, roughness: 0.06, emissive: 0x050d16 });
+  /**
+   * @param environment what the metal reflects (see buildEnvironment); omit for plain lit surfaces
+   * @param panel hull plating texture; drawn here unless one is supplied (tests have no canvas)
+   */
+  constructor(
+    readonly glow: Texture,
+    environment: Texture | null = null,
+    panel: Texture | null = null,
+  ) {
+    this.panel = panel ?? panelTexture();
+    this.hull = new MeshStandardMaterial({ vertexColors: true, map: this.panel, metalness: 0.5, roughness: 0.46, envMap: environment });
+    this.glass = new MeshStandardMaterial({ color: 0x0b1622, metalness: 0.4, roughness: 0.05, emissive: 0x050d16, envMap: environment });
     this.lights = new MeshBasicMaterial({ vertexColors: true, toneMapped: false, side: DoubleSide });
+    this.chitin = new MeshStandardMaterial({ vertexColors: true, metalness: 0.25, roughness: 0.58, envMap: environment });
+    this.crystal = new MeshStandardMaterial({
+      vertexColors: true,
+      metalness: 0.15,
+      roughness: 0.1,
+      flatShading: true,
+      emissive: 0x2a2f4a,
+      emissiveIntensity: 0.55,
+      envMap: environment,
+    });
+  }
+
+  /**
+   * Turns the reflected sky so its sun lines up with the real one.
+   * @param toSun unit vector from the viewer's neighbourhood to the sun
+   * @param sunlight 0 in a planet's shadow, 1 in full sun
+   */
+  setSun(toSun: Vector3, sunlight: number): void {
+    const turn = Math.atan2(-toSun.z, toSun.x);
+    this.hull.envMapRotation.y = turn;
+    this.glass.envMapRotation.y = turn;
+    const strength = 0.2 + 0.8 * sunlight;
+    this.hull.envMapIntensity = strength;
+    this.glass.envMapIntensity = strength * 1.3;
+    this.chitin.envMapRotation.y = turn;
+    this.crystal.envMapRotation.y = turn;
+    this.chitin.envMapIntensity = strength * 0.7;
+    this.crystal.envMapIntensity = strength * 1.6;
   }
 
   dispose(): void {
@@ -37,6 +77,8 @@ export class ShipAssets {
     this.hull.dispose();
     this.glass.dispose();
     this.lights.dispose();
+    this.chitin.dispose();
+    this.crystal.dispose();
   }
 }
 
@@ -124,6 +166,18 @@ function buildPlume(geo: ShipGeometry): BufferGeometry {
 export interface ShipModelOptions {
   /** One shared engine glow instead of one per nozzle (for NPCs). */
   singleGlow?: boolean;
+  /** Hull material, if not the standard plated metal. */
+  hull?: MeshStandardMaterial;
+  /** False for ships that drive without an exhaust (they keep the glow). */
+  plume?: boolean;
+  /** The geometry belongs to a shared cache: leave it alone on dispose. */
+  shared?: boolean;
+}
+
+/** A hull that was modelled elsewhere, with the colour its drive glows. */
+export interface PrebuiltShip {
+  geo: ShipGeometry;
+  glow: number;
 }
 
 /** A renderable ship assembled from a ShipConfig. */
@@ -144,7 +198,7 @@ export class ShipModel {
 
   constructor(
     private readonly assets: ShipAssets,
-    config: ShipConfig,
+    source: ShipConfig | PrebuiltShip,
     private readonly options: ShipModelOptions = {},
   ) {
     this.group.add(this.visual);
@@ -164,15 +218,19 @@ export class ShipModel {
       depthWrite: false,
       toneMapped: false,
     });
-    this.setConfig(config);
+    if ('geo' in source) this.assemble(source.geo, source.glow);
+    else this.setConfig(source);
   }
 
   /** Rebuilds all geometry for a new configuration (shipyard edits). */
   setConfig(config: ShipConfig): void {
+    this.assemble(buildShipGeometry(config), config.glow);
+  }
+
+  private assemble(geo: ShipGeometry, glow: number): void {
     this.clear();
-    const geo = buildShipGeometry(config);
     this.geo = geo;
-    this.hull = new Mesh(geo.hull, this.assets.hull);
+    this.hull = new Mesh(geo.hull, this.options.hull ?? this.assets.hull);
     this.visual.add(this.hull);
     if (geo.glass) {
       this.glass = new Mesh(geo.glass, this.assets.glass);
@@ -181,11 +239,12 @@ export class ShipModel {
     this.lights = new Mesh(geo.lights, this.assets.lights);
     this.visual.add(this.lights);
 
-    this.glowColor.setHex(config.glow);
+    this.glowColor.setHex(glow);
     (this.plumeMaterial.uniforms.uColor!.value as Color).copy(this.glowColor);
     this.glowMaterial.color.copy(this.glowColor);
     this.plume = new Mesh(buildPlume(geo), this.plumeMaterial);
     this.plume.frustumCulled = false;
+    this.plume.visible = this.options.plume !== false;
     this.visual.add(this.plume);
 
     if (this.options.singleGlow) {
@@ -231,9 +290,11 @@ export class ShipModel {
   private clear(): void {
     if (!this.geo) return;
     this.visual.clear();
-    this.geo.hull.dispose();
-    this.geo.glass?.dispose();
-    this.geo.lights.dispose();
+    if (!this.options.shared) {
+      this.geo.hull.dispose();
+      this.geo.glass?.dispose();
+      this.geo.lights.dispose();
+    }
     this.plume.geometry.dispose();
     this.glows = [];
     this.glass = null;

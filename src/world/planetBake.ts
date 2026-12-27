@@ -243,10 +243,27 @@ uniform float uAtmo;
 uniform float uBump;
 uniform vec2 uTexel;
 uniform vec3 uAxis;
+uniform sampler2D uNoise;
+uniform vec2 uNoiseScale;
+uniform float uDetail;
+uniform float uDetailWarp;
+uniform float uDetailGrain;
 #ifdef USE_CLOUDS
 uniform sampler2D uClouds;
 uniform float uCloudShift;
 uniform vec3 uCloudColor;
+#endif
+#ifdef USE_AURORA
+uniform vec3 uAuroraColor;
+uniform vec3 uAuroraFringe;
+// x = where the oval sits (sine of its latitude), y = its half-width in the same units, z = strength
+uniform vec3 uAurora;
+uniform float uTime;
+#endif
+#ifdef USE_STORM
+// One per flash: xy = place on the map, z = brightness, w = size.
+uniform vec4 uFlash[3];
+uniform vec3 uFlashColor;
 #endif
 #ifdef USE_EMIS
 uniform sampler2D uEmis;
@@ -267,29 +284,78 @@ varying vec2 vUv;
 varying vec3 vNormal;
 varying vec3 vViewPos;
 
+// Four-tap cubic B-spline lookup. Plain bilinear magnification shows the
+// texel grid as stair-steps along every coastline and cloud edge; this gives
+// rounded contours for three extra reads, and only runs up close.
+vec4 smoothTex(sampler2D map, vec2 uv, vec2 texel) {
+  vec2 st = uv / texel - 0.5;
+  vec2 i = floor(st);
+  vec2 f = st - i;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
+  vec2 g0 = w0 + w1;
+  vec2 g1 = 1.0 - g0;
+  vec2 p0 = (i - 0.5 + w1 / g0) * texel;
+  vec2 p1 = (i + 1.5 + w3 / g1) * texel;
+  return g0.y * (g0.x * texture2D(map, p0) + g1.x * texture2D(map, vec2(p1.x, p0.y)))
+       + g1.y * (g0.x * texture2D(map, vec2(p0.x, p1.y)) + g1.x * texture2D(map, p1));
+}
+
 void main() {
-  vec4 tex = texture2D(uMap, vUv);
+  // Up close one texel covers many pixels. A tiling noise nudges the lookups
+  // so edges wander like coastlines and cloud wisps, and adds grain and fine
+  // relief below what the baked map can hold.
+  vec2 uvMap = vUv;
+  vec2 uvCloud = vUv;
+  float grain = 0.5;
+  float speck = 0.5;
+  vec2 micro = vec2(0.0);
+  vec4 tex;
+  if (uDetail > 0.0) {
+    vec4 n1 = texture2D(uNoise, vUv * uNoiseScale);
+    vec4 n2 = texture2D(uNoise, vUv * uNoiseScale * 6.3 + n1.rg * 0.3);
+    speck = n2.a;
+    vec2 push = (n1.rg - 0.5) * 2.0 + (n2.rg - 0.5);
+    uvMap += push * uTexel * uDetail * uDetailWarp;
+    uvCloud += push * uTexel * uDetail * (uDetailWarp + 0.8);
+    grain = n1.b * 0.4 + n2.b * 0.35 + n2.a * 0.25;
+    micro = (n2.rg - 0.5) * uDetail;
+    tex = mix(texture2D(uMap, uvMap), smoothTex(uMap, uvMap, uTexel), min(1.0, uDetail * 3.0));
+  } else {
+    tex = texture2D(uMap, uvMap);
+  }
   vec3 albedo = tex.rgb * tex.rgb;
   float h = tex.a;
+  // Open water stays glassy; everything else takes the grain.
+  #ifdef USE_SPEC
+    float rough = 0.2 + 0.8 * smoothstep(0.505, 0.53, h);
+  #else
+    float rough = 1.0;
+  #endif
+  albedo *= 1.0 + (grain - 0.5) * uDetailGrain * uDetail * rough * 2.0;
   vec3 Ng = normalize(vNormal);
   vec3 V = normalize(-vViewPos);
   vec3 N = Ng;
+  // The sphere gives the surface's own frame for free: east = axis × N,
+  // north = N × east. Relief, cloud shadows, storms and polar lights all use it.
+  vec3 east = cross(uAxis, Ng);
+  float cosLat = max(length(east), 0.08);
+  east /= cosLat;
+  vec3 north = cross(Ng, east);
   #ifdef USE_BUMP
     // Relief from the height channel. Central differences across two texels
     // stay smooth under magnification (screen-space derivatives of a
-    // bilinear texture are blocky), and the sphere gives us the tangent
-    // frame for free: east = axis × N, north = N × east.
-    float hE = texture2D(uMap, vUv + vec2(uTexel.x, 0.0)).a;
-    float hW = texture2D(uMap, vUv - vec2(uTexel.x, 0.0)).a;
-    float hN = texture2D(uMap, vUv + vec2(0.0, uTexel.y)).a;
-    float hS = texture2D(uMap, vUv - vec2(0.0, uTexel.y)).a;
-    vec3 east = cross(uAxis, Ng);
-    float cosLat = max(length(east), 0.08);
-    east /= cosLat;
-    vec3 north = cross(Ng, east);
+    // bilinear texture are blocky).
+    float hE = texture2D(uMap, uvMap + vec2(uTexel.x, 0.0)).a;
+    float hW = texture2D(uMap, uvMap - vec2(uTexel.x, 0.0)).a;
+    float hN = texture2D(uMap, uvMap + vec2(0.0, uTexel.y)).a;
+    float hS = texture2D(uMap, uvMap - vec2(0.0, uTexel.y)).a;
     float dU = (hE - hW) / (2.0 * uTexel.x * 6.2832 * cosLat);
     float dV = (hN - hS) / (2.0 * uTexel.y * 3.1416);
-    N = normalize(Ng - uBump * (dU * east + dV * north));
+    N = normalize(Ng - uBump * (dU * east + dV * north) - (micro.x * east + micro.y * north) * uDetailGrain * rough * 1.6);
   #endif
   float ndlG = dot(Ng, uSunDir);
   float wrap = uAtmo * 0.14;
@@ -313,21 +379,83 @@ void main() {
     col += vec3(1.0, 0.95, 0.85) * pow(max(dot(Ng, H), 0.0), 80.0) * water * uSpec * step(0.0, ndlG);
   #endif
   #ifdef USE_CLOUDS
-    float c = texture2D(uClouds, vec2(vUv.x + uCloudShift, vUv.y)).r;
+    vec2 cuv = vec2(uvCloud.x + uCloudShift, uvCloud.y);
+    float c = texture2D(uClouds, cuv).r;
+    if (uDetail > 0.0) {
+      c = mix(c, smoothTex(uClouds, cuv, uTexel).r, min(1.0, uDetail * 3.0));
+      // Re-cut the soft edge against the grain so banks end in wisps.
+      c = mix(c, smoothstep(0.28, 0.72, c + (grain - 0.5) * 0.9), uDetail * 0.85);
+    }
+    #ifdef PLANET_EXTRAS
+      // A second, higher deck: the same weather turned over and drifting the
+      // other way, thin, so the two shear past each other and the sky is
+      // never the same twice.
+      float high = texture2D(uClouds, vec2(1.0 - uvCloud.x + uCloudShift * 0.7, 1.0 - uvCloud.y)).r;
+      c = max(c, high * 0.34);
+      // Clouds throw their shadows down-sun onto whatever is below, longer
+      // toward evening.
+      vec2 sunT = vec2(dot(uSunDir, east), dot(uSunDir, north));
+      vec2 fall = vec2(sunT.x / (6.2832 * cosLat), sunT.y / 3.1416) * (0.016 / max(ndlG, 0.2));
+      float shade = texture2D(uClouds, cuv + fall).r;
+      col *= 1.0 - 0.66 * shade;
+    #endif
     float cloudLit = clamp((ndlG + wrap) / (1.0 + wrap), 0.0, 1.0);
     col = mix(col, uCloudColor * (0.78 * cloudLit), c * 0.94);
   #endif
-  col *= uSunColor * shadow;
+  // Low sun comes through a lot of air: the last light before the terminator
+  // is amber, on land, sea and cloud alike.
+  float dusk = smoothstep(0.34, -0.04, ndlG) * min(uAtmo, 1.0);
+  col *= uSunColor * mix(vec3(1.0), vec3(1.0, 0.5, 0.24), dusk * 0.9) * shadow;
   // Atmospheric in-scatter brightens the sunlit limb.
   float fres = pow(1.0 - max(dot(Ng, V), 0.0), 3.0);
   col += uAtmoColor * (fres * 0.85 + 0.04) * uAtmo * smoothstep(-0.25, 0.35, ndlG) * shadow;
   #ifdef USE_EMIS
-    float e = texture2D(uEmis, vUv).r;
+    float e = texture2D(uEmis, uvMap).r;
     float night = mix(1.0, smoothstep(0.08, -0.14, ndlG), uEmisNight);
     #ifdef USE_CLOUDS
       e *= 1.0 - c * 0.85;
     #endif
+    #ifdef PLANET_EXTRAS
+      // Up close a lit region breaks up into towns and the dark between them.
+      e *= mix(1.0, 0.2 + 2.6 * smoothstep(0.4, 0.68, speck), uDetail * uEmisNight);
+    #endif
     col += (uEmisColor * e + vec3(e * e * e) * 0.5) * uEmisStrength * night;
+  #endif
+  #ifdef USE_STORM
+    // Lightning under the cloud tops: a soft bloom where each stroke lands.
+    float bolt = 0.0;
+    for (int i = 0; i < 3; i++) {
+      vec4 f = uFlash[i];
+      float du = vUv.x - f.x;
+      du -= floor(du + 0.5);
+      vec2 dl = vec2(du * 2.0 * cosLat, vUv.y - f.y);
+      float d2 = dot(dl, dl) / (f.w * f.w);
+      // A hot point where the stroke is, and the cloud round it lit more faintly.
+      bolt += f.z * (exp(-d2 * 10.0) + 0.3 * exp(-d2));
+    }
+    // The light is caught by cloud: bright tops show it, clear air does not.
+    #ifdef USE_CLOUDS
+      bolt *= 0.06 + 0.94 * c;
+    #else
+      bolt *= 0.3 + 1.6 * dot(albedo, vec3(0.333));
+    #endif
+    col += uFlashColor * bolt * (0.5 + grain) * mix(0.08, 1.0, smoothstep(0.2, -0.1, ndlG));
+  #endif
+  #ifdef USE_AURORA
+    float alat = abs(dot(Ng, uAxis));
+    if (alat > uAurora.x - uAurora.y * 5.0) {
+      // The oval wanders in latitude as it goes round, and slowly with time;
+      // along it the light comes and goes in arcs.
+      vec4 slow = texture2D(uNoise, vec2(vUv.x * 3.0 + uTime * 0.004, uTime * 0.003));
+      float across = (alat - uAurora.x - (slow.r - 0.5) * uAurora.y * 5.0) / uAurora.y;
+      float band = exp(-across * across);
+      float arcs = smoothstep(0.3, 0.62, texture2D(uNoise, vec2(vUv.x * 4.0 - uTime * 0.006, 0.37 + uTime * 0.002)).b);
+      // Curtains: fine rays side by side, drifting along the oval.
+      float rays = texture2D(uNoise, vec2(vUv.x * 36.0 + uTime * 0.011, alat * 5.0 - uTime * 0.007)).a;
+      float glow = band * (0.12 + 0.88 * arcs) * (0.25 + 1.3 * rays * rays);
+      vec3 tint = mix(uAuroraColor, uAuroraFringe, smoothstep(-0.4, 1.4, across));
+      col += tint * glow * uAurora.z * smoothstep(0.22, -0.12, ndlG);
+    }
   #endif
   col += albedo * 0.003;
   gl_FragColor = vec4(col, 1.0);
@@ -341,6 +469,15 @@ uniform vec3 uSunDir;
 uniform vec3 uColor;
 uniform float uStrength;
 uniform float uCosLimb;
+#ifdef USE_AURORA
+uniform vec3 uAuroraColor;
+uniform vec3 uAuroraFringe;
+uniform vec3 uAurora;
+uniform vec3 uAxis;
+uniform sampler2D uNoise;
+uniform float uTime;
+#endif
+varying vec2 vUv;
 varying vec3 vNormal;
 varying vec3 vViewPos;
 void main() {
@@ -349,8 +486,25 @@ void main() {
   // 0 at the shell's outer silhouette, 1 where the shell meets the planet's limb.
   float t = clamp(-dot(N, V) / uCosLimb, 0.0, 1.0);
   float glow = t * t * sqrt(t);
-  float day = smoothstep(-0.35, 0.5, dot(N, uSunDir));
-  gl_FragColor = vec4(uColor * glow * day * uStrength, 1.0);
+  float ndl = dot(N, uSunDir);
+  // A trace of airglow keeps the night limb from vanishing against the stars.
+  float day = max(smoothstep(-0.35, 0.5, ndl), 0.03);
+  // The air at the terminator is lit by a low sun, and shows it.
+  vec3 tint = mix(uColor, uColor * vec3(1.25, 0.7, 0.45) + vec3(0.12, 0.03, 0.0), smoothstep(0.3, -0.1, ndl) * smoothstep(-0.4, -0.1, ndl));
+  vec3 col = tint * glow * day * uStrength;
+  #ifdef USE_AURORA
+    // Seen edge-on over the limb, the curtains stand up off the planet.
+    float alat = abs(dot(N, uAxis));
+    if (alat > uAurora.x - uAurora.y * 5.0) {
+      vec4 slow = texture2D(uNoise, vec2(vUv.x * 3.0 + uTime * 0.004, uTime * 0.003));
+      float across = (alat - uAurora.x - (slow.r - 0.5) * uAurora.y * 5.0) / uAurora.y;
+      float arcs = smoothstep(0.3, 0.62, texture2D(uNoise, vec2(vUv.x * 4.0 - uTime * 0.006, 0.37 + uTime * 0.002)).b);
+      float rays = texture2D(uNoise, vec2(vUv.x * 36.0 + uTime * 0.011, alat * 5.0 - uTime * 0.007)).a;
+      float veil = exp(-across * across) * (0.12 + 0.88 * arcs) * (0.25 + 1.3 * rays * rays) * t * (1.0 - t * t) * 2.6;
+      col += mix(uAuroraColor, uAuroraFringe, 1.0 - t) * veil * uAurora.z * smoothstep(0.22, -0.12, ndl);
+    }
+  #endif
+  gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }

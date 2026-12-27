@@ -9,7 +9,7 @@
  *
  * All URLs are relative so this works from any sub-path (GitHub Pages).
  */
-const CACHE = 'vg18-v1';
+const CACHE = 'vg18-v2';
 const SHELL = './index.html';
 const STATIC = ['./manifest.webmanifest', './icons/icon-180.png', './icons/icon-192.png'];
 // The files are identical for every client, so a `Vary` header (some hosts

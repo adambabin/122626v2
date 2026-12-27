@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { angleDelta, shapeAxis, tiltAngles } from '../src/systems/input';
+import { angleDelta, shapeAxis, snapThrottle, tiltAngles } from '../src/systems/input';
 
 describe('shapeAxis', () => {
   it('returns zero inside the dead zone', () => {
@@ -112,5 +112,37 @@ describe('angleDelta', () => {
       }
     }
     expect(angleDelta(10 * Math.PI + 0.1, 0)).toBeCloseTo(0.1, 9);
+  });
+});
+
+describe('snapThrottle', () => {
+  it('snaps to stop and to full near the ends, and leaves the middle alone', () => {
+    expect(snapThrottle(0)).toBe(0);
+    expect(snapThrottle(0.05)).toBe(0);
+    expect(snapThrottle(0.06)).toBe(0.06);
+    expect(snapThrottle(0.5)).toBe(0.5);
+    expect(snapThrottle(0.94)).toBe(0.94);
+    expect(snapThrottle(0.95)).toBe(1);
+    expect(snapThrottle(1)).toBe(1);
+  });
+
+  it('lets small steps climb out of either end when they add to the unsnapped value', () => {
+    // What the keys and a controller do: a step far smaller than the snap, sixty times a second.
+    let raw = 0;
+    let shown = 0;
+    for (let i = 0; i < 120; i++) {
+      raw = Math.min(1, raw + 0.012);
+      shown = snapThrottle(raw);
+    }
+    expect(shown).toBe(1);
+    for (let i = 0; i < 120; i++) {
+      raw = Math.max(0, raw - 0.012);
+      shown = snapThrottle(raw);
+    }
+    expect(shown).toBe(0);
+    // Stepping from the snapped value instead never gets anywhere: the bug this guards against.
+    let stuck = 0;
+    for (let i = 0; i < 120; i++) stuck = snapThrottle(stuck + 0.012);
+    expect(stuck).toBe(0);
   });
 });

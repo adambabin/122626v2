@@ -236,6 +236,36 @@ button {
   }
 }
 
+/* --- Icons ----------------------------------------------------------------- */
+
+.icon {
+  width: 1.5em;
+  height: 1.5em;
+  flex: none;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.icon .solid {
+  fill: currentColor;
+  stroke: none;
+}
+
+/* --- Lens ------------------------------------------------------------------ */
+
+/* Darkens the corners a touch, as any real lens does. */
+#ui > .vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse 75% 85% at 50% 50%, rgba(0, 0, 0, 0) 55%, rgba(0, 0, 0, 0.42) 100%);
+}
+
 /* --- HUD ------------------------------------------------------------------ */
 
 .hud {
@@ -245,27 +275,110 @@ button {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
 }
 
-.hud-status {
+.hud-left {
   position: absolute;
-  top: calc(var(--u) * 1.2 + var(--sat));
+  top: calc(var(--u) * 1.4 + var(--sat));
   left: calc(var(--u) * 1.6 + var(--sal));
-  width: calc(var(--u) * 20);
   display: grid;
-  gap: calc(var(--u) * 0.6);
+  gap: calc(var(--u) * 0.9);
+  justify-items: start;
+}
+
+/* The flash of the ship going up: the whole screen whites out, then clears. */
+#ui > .whiteout {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #fff4e0 40%, #ffc890 100%);
+  opacity: 0;
+}
+
+/* The white of a jump between systems: driven frame by frame, so it can hold while the far side is made ready. */
+#ui > .jumpwhite {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #f3f8ff 55%, #cfe2ff 100%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 40;
+}
+
+/* Said only when the far system takes long enough to make that the white would look stuck. */
+#ui > .jumpwhite span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24%;
+  text-align: center;
+  color: rgba(34, 58, 86, 0.72);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+
+#ui > .jumpwhite.long span {
+  opacity: 1;
+}
+
+#ui > .whiteout.on {
+  animation: whiteout 0.9s ease-out;
+}
+
+@keyframes whiteout {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* A readout that has nothing to say is not on screen at all. */
+.hud .off,
+.hud.dash .nav-name,
+.hud.dash .nav-sub,
+.hud.dash .target {
+  display: none;
+}
+
+.hud-status,
+.radar,
+.credits,
+.hud-speed {
+  animation: hud-in 0.25s ease-out;
+}
+
+@keyframes hud-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.hud-status {
+  width: calc(var(--u) * 15);
+  display: grid;
+  gap: calc(var(--u) * 0.55);
 }
 
 .bar {
   display: grid;
-  grid-template-columns: calc(var(--u) * 3.2) 1fr;
+  grid-template-columns: calc(var(--u) * 1.7) 1fr;
   align-items: center;
   gap: calc(var(--u) * 0.7);
-  font-size: calc(var(--u) * 1.15);
-  letter-spacing: 0.08em;
-  color: var(--dim);
+  color: var(--accent);
+}
+
+.bar .icon {
+  width: calc(var(--u) * 1.7);
+  height: calc(var(--u) * 1.7);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
 }
 
 .bar > b {
-  height: calc(var(--u) * 0.75);
+  height: calc(var(--u) * 0.6);
   background: rgba(255, 255, 255, 0.13);
   border-radius: 2px;
   overflow: hidden;
@@ -276,20 +389,20 @@ button {
   height: 100%;
   width: 100%;
   transform-origin: 0 50%;
-  background: var(--accent);
+  background: currentColor;
   will-change: transform;
 }
 
-.bar.hull > b > i {
-  background: #f0f4f8;
+.bar.hull {
+  color: #f0f4f8;
 }
 
-.bar.energy > b > i {
-  background: #c08aff;
+.bar.energy {
+  color: #c08aff;
 }
 
-.bar.low > b > i {
-  background: var(--danger);
+.bar.low {
+  color: var(--danger);
 }
 
 .credits {
@@ -313,6 +426,11 @@ button {
   max-width: 44vw;
 }
 
+.no-course > .nav-name,
+.no-course > .nav-sub {
+  display: none;
+}
+
 .nav-name {
   font-size: calc(var(--u) * 1.7);
   letter-spacing: 0.14em;
@@ -331,6 +449,15 @@ button {
   font-weight: 700;
   color: var(--accent-2);
   letter-spacing: 0.06em;
+}
+
+/* The gap to the pilot's own best run, shown for a moment after each gate. */
+.race[data-split='ahead'] {
+  color: var(--good, #7dffb0);
+}
+
+.race[data-split='behind'] {
+  color: var(--danger);
 }
 
 .warning {
@@ -390,16 +517,20 @@ button {
 
 .hud-speed {
   position: absolute;
-  bottom: calc(var(--u) * 8 + var(--sab));
+  bottom: calc(var(--u) * 2.2 + var(--sab));
   left: 50%;
   transform: translateX(-50%);
   text-align: center;
 }
 
 .speed {
-  font-size: calc(var(--u) * 2.6);
+  font-size: calc(var(--u) * 2.1);
   font-weight: 700;
   letter-spacing: 0.04em;
+}
+
+.speed-sub:empty {
+  display: none;
 }
 
 .speed-sub {
@@ -410,7 +541,7 @@ button {
 
 .hud-side {
   position: absolute;
-  top: calc(var(--u) * 8 + var(--sat));
+  top: calc(var(--u) * 9 + var(--sat));
   right: calc(var(--u) * 1.6 + var(--sar));
   width: calc(var(--u) * 24);
   display: grid;
@@ -467,6 +598,12 @@ button {
   text-align: center;
   font-size: calc(var(--u) * 1.55);
   text-shadow: none;
+}
+
+.hint .icon {
+  display: inline-block;
+  vertical-align: -0.35em;
+  color: var(--accent);
 }
 
 .reticle,
@@ -556,6 +693,24 @@ button {
   margin: -8px 0 -8px -8px;
 }
 
+/* The pilot's best run: small and pale, a thing to chase rather than a thing to read. */
+.marker.ghost > i {
+  border-color: rgba(127, 224, 255, 0.85);
+  background: rgba(127, 224, 255, 0.18);
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 -4.5px -4.5px;
+}
+
+.marker.missile > i {
+  border-color: #ff3a2a;
+  background: #ff3a2a;
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 -5.5px -5.5px;
+  box-shadow: 0 0 10px #ff3a2a;
+}
+
 .marker.locked > i {
   border-width: 2.5px;
   box-shadow: 0 0 8px var(--danger);
@@ -624,6 +779,102 @@ button {
   touch-action: none;
 }
 
+/* Where the pilot has moved a control to, and the size they gave it. These
+   are the stand-alone properties, so they add to any transform a control
+   already animates with. */
+.controls > .btn,
+.controls > .throttle {
+  translate: var(--dx, 0px) var(--dy, 0px);
+  scale: var(--s, 1);
+}
+
+/* Arranging: everything is on show, outlined, and still. */
+.controls.arranging > .btn,
+.controls.arranging > .throttle {
+  outline: 1.5px dashed rgba(255, 255, 255, 0.5);
+  outline-offset: 3px;
+  animation: none !important;
+  opacity: 1 !important;
+}
+
+.controls.arranging > .combat-only {
+  display: flex !important;
+}
+
+.controls.arranging > .picked {
+  outline: 2px solid var(--accent);
+  box-shadow: 0 0 18px rgba(111, 214, 255, 0.45);
+}
+
+.controls.arranging > .stick-zone,
+.controls.arranging > .top-buttons {
+  display: none;
+}
+
+.arrange-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  touch-action: none;
+}
+
+/* Measures the strips the phone keeps for itself at each edge. */
+.arrange-probe {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none !important;
+  padding: var(--sat) var(--sar) var(--sab) var(--sal);
+}
+
+.arrange-bar {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--u) * 1.2 + var(--sat));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 1.4);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.arrange-name {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0 calc(var(--u) * 0.6);
+}
+
+.arrange-size {
+  min-width: 3.2em;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.arrange-note {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--u) * 10.5 + var(--sat));
+  transform: translateX(-50%);
+  padding: calc(var(--u) * 0.5) calc(var(--u) * 1.4);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.55);
+  color: rgba(255, 255, 255, 0.75);
+  font-size: calc(var(--u) * 1.7);
+  pointer-events: none !important;
+  white-space: nowrap;
+}
+
+.arrange-note.warn {
+  color: #ffd27a;
+}
+
 .stick-zone {
   position: absolute;
   left: calc(var(--u) * 7 + var(--sal));
@@ -642,7 +893,7 @@ button {
   border-radius: 50%;
   border: 1.5px solid rgba(255, 255, 255, 0.22);
   background: radial-gradient(circle, rgba(111, 214, 255, 0.07), rgba(111, 214, 255, 0.02));
-  opacity: 0.55;
+  opacity: 0.32;
   transform: translate3d(calc(var(--u) * 12), calc(74vh - 26vh - 70px), 0);
   transition: opacity 0.2s;
   pointer-events: none;
@@ -669,41 +920,50 @@ button {
   left: calc(var(--u) * 1.4 + var(--sal));
   top: 30%;
   bottom: calc(var(--u) * 2.5 + var(--sab));
-  width: calc(var(--u) * 4.6);
+  width: calc(var(--u) * 4.2);
   border-radius: calc(var(--u) * 1.2);
-  border: 1px solid rgba(255, 255, 255, 0.22);
-  background: rgba(8, 14, 24, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(8, 14, 24, 0.35);
   overflow: hidden;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
 }
 
 .throttle-fill {
   position: absolute;
   inset: 0;
-  background: linear-gradient(0deg, rgba(111, 214, 255, 0.2), rgba(111, 214, 255, 0.55));
+  background: linear-gradient(0deg, rgba(111, 214, 255, 0.14), rgba(111, 214, 255, 0.5));
   transform-origin: 50% 100%;
   will-change: transform;
 }
 
-.throttle > span {
-  position: relative;
-  font-size: calc(var(--u) * 1.1);
-  letter-spacing: 0.1em;
-  color: var(--dim);
-  margin-bottom: calc(var(--u) * 0.6);
+/* Notches at a quarter, half and three quarters. */
+.throttle > i {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(0deg, transparent 24.5%, rgba(255, 255, 255, 0.28) 24.5%, rgba(255, 255, 255, 0.28) 25.5%, transparent 25.5%, transparent 49.5%, rgba(255, 255, 255, 0.28) 49.5%, rgba(255, 255, 255, 0.28) 50.5%, transparent 50.5%, transparent 74.5%, rgba(255, 255, 255, 0.28) 74.5%, rgba(255, 255, 255, 0.28) 75.5%, transparent 75.5%);
+  pointer-events: none;
 }
 
 .btn {
   position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 0.7);
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 255, 255, 0.3);
-  background: rgba(8, 14, 24, 0.5);
-  font-size: calc(var(--u) * 1.3);
+  border: 1.5px solid rgba(255, 255, 255, 0.26);
+  background: rgba(8, 14, 24, 0.42);
+  font-size: calc(var(--u) * 1.5);
   font-weight: 700;
-  letter-spacing: 0.08em;
-  color: rgba(255, 255, 255, 0.85);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.btn .icon {
+  width: 46%;
+  height: 46%;
+  max-width: 34px;
+  max-height: 34px;
 }
 
 .btn.down {
@@ -717,8 +977,8 @@ button {
   width: calc(var(--u) * 11.5);
   height: calc(var(--u) * 11.5);
   border-color: rgba(255, 90, 74, 0.75);
-  background: rgba(120, 20, 12, 0.4);
-  font-size: calc(var(--u) * 1.6);
+  background: rgba(120, 20, 12, 0.36);
+  color: #ffd2cc;
 }
 
 .btn-fire.down {
@@ -731,13 +991,7 @@ button {
   width: calc(var(--u) * 8.6);
   height: calc(var(--u) * 8.6);
   border-color: rgba(255, 179, 71, 0.7);
-}
-
-.btn-missile {
-  right: calc(var(--u) * 12.6 + var(--sar));
-  bottom: calc(var(--u) * 12 + var(--sab));
-  width: calc(var(--u) * 7.4);
-  height: calc(var(--u) * 7.4);
+  color: #ffe2b8;
 }
 
 .btn-brake {
@@ -747,23 +1001,129 @@ button {
   height: calc(var(--u) * 7.4);
 }
 
+.btn-missile {
+  right: calc(var(--u) * 12.6 + var(--sar));
+  bottom: calc(var(--u) * 12 + var(--sab));
+  width: calc(var(--u) * 7.4);
+  height: calc(var(--u) * 7.4);
+  border-color: rgba(255, 90, 74, 0.6);
+}
+
+.btn-missile .count {
+  position: absolute;
+  right: -2px;
+  top: -2px;
+  min-width: 1.7em;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: var(--danger);
+  color: #fff;
+  font-size: calc(var(--u) * 1.25);
+  letter-spacing: 0;
+  line-height: 1.3;
+}
+
+.btn-missile.empty {
+  opacity: 0.45;
+}
+
+.btn-flare {
+  right: calc(var(--u) * 21.6 + var(--sar));
+  bottom: calc(var(--u) * 12 + var(--sab));
+  width: calc(var(--u) * 8.2);
+  height: calc(var(--u) * 8.2);
+  border-color: rgba(255, 226, 168, 0.55);
+  color: #ffe2a8;
+  /* The word sits under the icon so it fits inside the circle. */
+  flex-direction: column;
+  gap: 0;
+  font-size: calc(var(--u) * 1.2);
+  letter-spacing: 0.06em;
+}
+
+.btn-flare .icon {
+  width: 40%;
+  height: 40%;
+}
+
+/* A missile is in the air but still too far for a flare to work. */
+.btn-flare.flare-wait {
+  opacity: 0.6;
+}
+
+/* Now: a flare let go at this moment draws the missile off. */
+.btn-flare.flare-ready {
+  border-color: #ffe2a8;
+  background: rgba(255, 196, 96, 0.34);
+  box-shadow: 0 0 calc(var(--u) * 2.4) rgba(255, 196, 96, 0.8);
+  animation: flare-ready 0.36s ease-in-out infinite alternate;
+}
+
+.btn-flare.flare-cooling {
+  opacity: 0.35;
+}
+
+@keyframes flare-ready {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-flare.flare-ready {
+    animation: none;
+  }
+}
+
+.btn-target {
+  right: calc(var(--u) * 12.2 + var(--sar));
+  bottom: calc(var(--u) * 21 + var(--sab));
+  width: calc(var(--u) * 6.4);
+  height: calc(var(--u) * 6.4);
+  min-width: 44px;
+  min-height: 44px;
+  border-color: rgba(255, 90, 74, 0.6);
+}
+
+/* Weapons controls come up with the first hostile and go when the sky is clear. */
+.controls:not(.combat):not(.full) .combat-only,
+.controls:not(.full) .full-only {
+  display: none;
+}
+
 .btn-cruise,
 .btn-dock {
-  border-radius: 999px;
-  height: calc(var(--u) * 5.4);
-  min-height: 40px;
-  padding: 0 calc(var(--u) * 2);
-  bottom: calc(var(--u) * 1.6 + var(--sab));
-  width: calc(var(--u) * 16);
+  bottom: calc(var(--u) * 7.4 + var(--sab));
+  height: calc(var(--u) * 5.8);
+  min-height: 44px;
+}
+
+/* From the pilot's seat these sit just above the instrument panel. */
+.controls.cockpit .btn-cruise,
+.controls.cockpit .btn-dock {
+  bottom: 29vh;
 }
 
 .btn-cruise {
-  left: calc(50% + var(--u) * 1);
+  left: calc(50% + var(--u) * 0.8);
+  width: calc(var(--u) * 5.8);
+  min-width: 44px;
+  border-radius: calc(var(--u) * 1.4);
+}
+
+.btn-cruise .icon,
+.btn-dock .icon {
+  width: calc(var(--u) * 2.8);
+  height: calc(var(--u) * 2.8);
 }
 
 .btn-cruise.cruise-charging {
   border-color: var(--warn);
   color: var(--warn);
+  animation: blink 0.8s steps(2, jump-none) infinite;
 }
 
 .btn-cruise.cruise-on {
@@ -773,11 +1133,13 @@ button {
 }
 
 .btn-cruise.cruise-locked {
-  opacity: 0.4;
+  opacity: 0.35;
 }
 
 .btn-dock {
-  left: calc(50% - var(--u) * 17);
+  right: calc(50% + var(--u) * 0.8);
+  padding: 0 calc(var(--u) * 2);
+  border-radius: 999px;
   border-color: var(--accent-2);
   background: rgba(20, 90, 50, 0.6);
   color: #d8ffe8;
@@ -791,20 +1153,69 @@ button {
 }
 
 .btn-roll {
-  bottom: calc(var(--u) * 8.5 + var(--sab));
-  width: calc(var(--u) * 5.6);
-  height: calc(var(--u) * 5.6);
-  min-width: 40px;
-  min-height: 40px;
-  font-size: calc(var(--u) * 2.4);
+  bottom: calc(var(--u) * 14.4 + var(--sab));
+  width: calc(var(--u) * 5.8);
+  height: calc(var(--u) * 5.8);
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .btn-roll-left {
-  left: calc(50% - var(--u) * 17);
+  right: calc(50% + var(--u) * 0.8);
 }
 
 .btn-roll-right {
-  left: calc(50% + var(--u) * 11.4);
+  left: calc(50% + var(--u) * 0.8);
+}
+
+/* Left-handed: steering and speed under the right thumb, weapons under the left. */
+.lefty .stick-zone {
+  left: auto;
+  right: calc(var(--u) * 7 + var(--sar));
+}
+
+.lefty .stick-base {
+  transform: translate3d(calc(40vw - var(--u) * 12), calc(74vh - 26vh - 70px), 0);
+}
+
+.lefty .throttle {
+  left: auto;
+  right: calc(var(--u) * 1.4 + var(--sar));
+}
+
+.lefty .btn-fire {
+  right: auto;
+  left: calc(var(--u) * 2.4 + var(--sal));
+}
+
+.lefty .btn-boost {
+  right: auto;
+  left: calc(var(--u) * 15 + var(--sal));
+}
+
+.lefty .btn-brake {
+  right: auto;
+  left: calc(var(--u) * 2.6 + var(--sal));
+}
+
+.lefty .btn-missile {
+  right: auto;
+  left: calc(var(--u) * 12.6 + var(--sal));
+}
+
+.lefty .btn-flare {
+  right: auto;
+  left: calc(var(--u) * 21.6 + var(--sal));
+}
+
+.lefty .btn-target {
+  right: auto;
+  left: calc(var(--u) * 12.2 + var(--sal));
+}
+
+/* The target read-out steps in so the speed strip does not cover it. */
+.lefty .hud-side {
+  right: calc(var(--u) * 7 + var(--sar));
 }
 
 .top-buttons {
@@ -812,17 +1223,24 @@ button {
   top: calc(var(--u) * 1 + var(--sat));
   right: calc(var(--u) * 1.4 + var(--sar));
   display: flex;
-  gap: calc(var(--u) * 0.9);
+  gap: calc(var(--u) * 0.8);
 }
 
 .btn-small {
   position: static;
   width: calc(var(--u) * 5.6);
   height: calc(var(--u) * 5.6);
-  min-width: 38px;
-  min-height: 38px;
-  border-radius: calc(var(--u) * 1.2);
-  font-size: calc(var(--u) * 1.2);
+  min-width: 44px;
+  min-height: 44px;
+  border-radius: calc(var(--u) * 1.3);
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(8, 14, 24, 0.3);
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.btn-small .icon {
+  width: 24px;
+  height: 24px;
 }
 
 .btn-small.off {
@@ -866,7 +1284,7 @@ button {
 }
 
 .panel.narrow {
-  width: min(100%, 520px);
+  width: min(100%, 480px);
   align-self: center;
   max-height: 100%;
 }
@@ -900,6 +1318,145 @@ button {
 
 .panel-head .credits {
   flex: none;
+}
+
+/* Close and tool buttons in a header: a full-size touch target every time. */
+.close,
+.tool,
+.corner-button {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: calc(var(--u) * 1.3);
+  border: 1px solid var(--line);
+  background: rgba(10, 20, 34, 0.6);
+}
+
+.close .icon,
+.tool .icon,
+.corner-button .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.close {
+  margin: calc(var(--u) * -0.4) calc(var(--u) * -0.8) calc(var(--u) * -0.4) 0;
+  background: rgba(111, 214, 255, 0.16);
+  border-color: rgba(111, 214, 255, 0.5);
+}
+
+.close:active,
+.tool:active,
+.tool.down,
+.corner-button:active {
+  background: rgba(111, 214, 255, 0.35);
+}
+
+.corner-button {
+  position: absolute;
+  top: calc(var(--u) * 1.4 + var(--sat));
+  right: calc(var(--u) * 1.6 + var(--sar));
+}
+
+.corner-button.off {
+  color: var(--warn);
+  border-color: var(--warn);
+}
+
+.pill:has(.icon),
+.tile,
+.chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--u) * 1);
+}
+
+.pill.wide {
+  width: 100%;
+  min-height: 52px;
+  font-size: calc(var(--u) * 1.9);
+}
+
+.pill.quiet {
+  border-color: transparent;
+  background: none;
+  color: var(--dim);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: calc(var(--u) * 1);
+  margin-top: calc(var(--u) * 1.2);
+}
+
+.tile {
+  flex-direction: column;
+  gap: calc(var(--u) * 0.5);
+  min-height: 60px;
+  padding: calc(var(--u) * 0.8) 2px;
+  border-radius: calc(var(--u) * 1.3);
+  border: 1px solid var(--line);
+  background: rgba(10, 20, 34, 0.6);
+  font-size: calc(var(--u) * 1.3);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tile .icon {
+  width: 24px;
+  height: 24px;
+  color: var(--accent);
+}
+
+.tile:active,
+.tile.down {
+  background: rgba(111, 214, 255, 0.28);
+}
+
+.chips {
+  display: flex;
+  gap: calc(var(--u) * 1);
+  margin-top: calc(var(--u) * 1.2);
+}
+
+.chip {
+  flex: 1;
+  min-height: 44px;
+  padding: 0 calc(var(--u) * 1.2);
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--dim);
+  font-size: calc(var(--u) * 1.3);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.chip .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.chip.on {
+  color: var(--ink);
+  border-color: var(--line);
+  background: rgba(111, 214, 255, 0.12);
+}
+
+/* The way back to flying, under the right thumb on every full screen. */
+.overlay.clear > .float-action {
+  position: absolute;
+  right: calc(var(--u) * 2.4 + var(--sar));
+  bottom: calc(var(--u) * 2.6 + var(--sab));
+  min-height: 52px;
+  padding: 0 calc(var(--u) * 3.4);
+  font-size: calc(var(--u) * 1.8);
+  pointer-events: auto;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.5);
 }
 
 .panel-body {
@@ -1069,6 +1626,161 @@ p {
   font-size: calc(var(--u) * 1.6);
 }
 
+.row.unknown .name {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.row .desc.tip {
+  color: var(--ink);
+}
+
+.school {
+  margin: 0 0 calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 1) calc(var(--u) * 1.4);
+  border: 1px solid rgba(111, 214, 255, 0.35);
+  border-radius: calc(var(--u) * 1);
+  background: rgba(111, 214, 255, 0.07);
+  text-align: left;
+}
+
+.school-title {
+  font-size: calc(var(--u) * 1.3);
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.school-brief {
+  margin-top: calc(var(--u) * 0.4);
+  font-size: calc(var(--u) * 1.7);
+  line-height: 1.35;
+}
+
+.school-brief .icon {
+  display: inline-block;
+  width: 1.2em;
+  height: 1.2em;
+  vertical-align: -0.25em;
+  margin: 0 0.15em;
+  color: var(--accent);
+}
+
+.school-passed {
+  margin-bottom: calc(var(--u) * 0.5);
+  font-size: calc(var(--u) * 1.5);
+  color: var(--good, #7dffb0);
+}
+
+/* On the pause sheet: the lesson on the left, the way out of the school on the right. */
+.school.with-skip {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: calc(var(--u) * 1.5);
+}
+
+.school.with-skip .pill {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.medal-wall {
+  margin: 0 0 calc(var(--u) * 0.8);
+  color: var(--muted, rgba(255, 255, 255, 0.6));
+  font-size: calc(var(--u) * 1.5);
+}
+
+.medal-discs {
+  display: inline-flex;
+  gap: 5px;
+  margin-right: calc(var(--u) * 1.2);
+  flex: none;
+}
+
+.medal-discs i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.medal-discs i.won.bronze {
+  border-color: #d08a52;
+  background: radial-gradient(circle at 35% 30%, #f0b584, #a8622f);
+}
+
+.medal-discs i.won.silver {
+  border-color: #d5dde6;
+  background: radial-gradient(circle at 35% 30%, #ffffff, #98a4b0);
+}
+
+.medal-discs i.won.gold {
+  border-color: #ffd866;
+  background: radial-gradient(circle at 35% 30%, #fff1b0, #d99a1c);
+  box-shadow: 0 0 8px rgba(255, 216, 102, 0.6);
+}
+
+.tag.medal.gold {
+  color: #ffd76a;
+  border-color: rgba(255, 215, 106, 0.6);
+}
+
+.tag.medal.silver {
+  color: #d5dde6;
+  border-color: rgba(213, 221, 230, 0.55);
+}
+
+.tag.medal.bronze {
+  color: #e0975c;
+  border-color: rgba(224, 151, 92, 0.6);
+}
+
+/* The hangar: a ship's row carries two buttons, stacked so the text keeps its room. */
+.hangar-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(var(--u) * 0.6);
+  flex: none;
+}
+
+.hangar-actions .pill {
+  white-space: nowrap;
+}
+
+.hangar-actions .pill.on {
+  color: var(--accent);
+  border-color: rgba(111, 214, 255, 0.5);
+}
+
+.hangar-note {
+  margin: calc(var(--u) * 1) 0 0;
+  padding: calc(var(--u) * 0.9) calc(var(--u) * 1.2);
+  border-left: 2px solid var(--accent);
+  background: rgba(111, 214, 255, 0.07);
+}
+
+.deltas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--u) * 0.5) calc(var(--u) * 1.4);
+  margin-top: calc(var(--u) * 0.6);
+  font-size: calc(var(--u) * 1.4);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.delta.up {
+  color: var(--accent-2);
+}
+
+.delta.down {
+  color: var(--danger);
+}
+
 .pips {
   letter-spacing: 3px;
   color: var(--accent);
@@ -1173,6 +1885,20 @@ input[type='range']::-webkit-slider-thumb {
   touch-action: pan-y;
 }
 
+.map-foot {
+  flex: none;
+  padding: calc(var(--u) * 1) calc(var(--u) * 1.2);
+  border-top: 1px solid var(--line);
+}
+
+.map-info .menu-row {
+  justify-content: stretch;
+}
+
+.map-info .menu-row > .pill {
+  flex: 1;
+}
+
 .map-item {
   display: flex;
   width: 100%;
@@ -1212,9 +1938,255 @@ input[type='range']::-webkit-slider-thumb {
   margin-right: 6px;
 }
 
+.howto .icon {
+  display: inline-block;
+  width: 1.25em;
+  height: 1.25em;
+  vertical-align: -0.28em;
+  margin-right: 4px;
+}
+
 .big {
   font-size: calc(var(--u) * 3.4);
   font-weight: 800;
   letter-spacing: 0.2em;
   margin: 0;
+}
+
+/* --- Photo mode ------------------------------------------------------------ */
+
+.overlay.photo > * {
+  pointer-events: auto;
+}
+
+.photo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--u) * 1.8 + var(--sab));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1.4);
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 1.2);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.photo-button {
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.photo-button .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.photo-button.on {
+  color: var(--accent);
+  border-color: rgba(111, 214, 255, 0.5);
+}
+
+.photo-button:active,
+.photo-button.down {
+  background: rgba(111, 214, 255, 0.3);
+}
+
+.photo-button.shutter {
+  width: 58px;
+  height: 58px;
+  margin-left: calc(var(--u) * 0.8);
+  background: #fff;
+  border: 3px solid rgba(255, 255, 255, 0.45);
+  background-clip: padding-box;
+  color: #021018;
+}
+
+.photo-button.shutter:active,
+.photo-button.shutter.down {
+  background-color: var(--accent);
+}
+
+.photo-hint {
+  position: absolute;
+  top: calc(var(--u) * 1.6 + var(--sat));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: calc(var(--u) * 0.7) calc(var(--u) * 1.6);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.5);
+  color: var(--dim);
+  font-size: calc(var(--u) * 1.4);
+  white-space: nowrap;
+  pointer-events: none !important;
+}
+
+.photo-hint.showing {
+  animation: photo-hint 5s ease-in forwards;
+}
+
+@keyframes photo-hint {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.photo-flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none !important;
+}
+
+.photo-flash.go {
+  animation: photo-flash 0.35s ease-out;
+}
+
+@keyframes photo-flash {
+  0% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.photo-card {
+  margin: auto;
+  max-width: min(78vw, 720px);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 1.4);
+  border-radius: calc(var(--u) * 1.8);
+  border: 1px solid var(--line);
+  background: rgba(6, 12, 22, 0.92);
+}
+
+.photo-picture {
+  min-height: 0;
+  max-width: 100%;
+  max-height: 58vh;
+  border-radius: calc(var(--u) * 1);
+  /* The one thing in the game that may be pressed and held: that is how a picture is saved. */
+  -webkit-touch-callout: default;
+  -webkit-user-select: auto;
+  user-select: auto;
+}
+
+.photo-actions {
+  display: flex;
+  gap: calc(var(--u) * 1.2);
+}
+
+.photo-card .fineprint {
+  text-align: center;
+}
+
+.photo-card .fineprint:empty {
+  display: none;
+}
+
+/* --- Standing --------------------------------------------------------------- */
+
+.row.standing .meter {
+  flex: none;
+  width: calc(var(--u) * 12);
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.row.standing .meter-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.row.wanted .name {
+  color: #ffb0a8;
+}
+
+/* --- Trade ------------------------------------------------------------------ */
+
+.tag.flooded {
+  color: #ffb0a8;
+  border-color: rgba(255, 90, 74, 0.5);
+}
+
+.tag.scarce {
+  color: #ffd28a;
+  border-color: rgba(255, 210, 138, 0.5);
+}
+
+.row .desc.tip,
+.map-info p.tip {
+  color: #7fe0a0;
+}
+
+.map-info p.tip {
+  margin: calc(var(--u) * 0.4) 0;
+  font-size: calc(var(--u) * 1.4);
+}
+
+/* --- Livery ----------------------------------------------------------------- */
+
+.seg.patterns {
+  display: inline-flex;
+  margin: calc(var(--u) * 0.6) 0;
+}
+
+.seg.patterns button {
+  min-height: 40px;
+  padding: 0 calc(var(--u) * 1.8);
+}
+
+.naming {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1);
+  padding: calc(var(--u) * 0.6) 0 calc(var(--u) * 1.2);
+}
+
+.name-field {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 calc(var(--u) * 1.4);
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(10, 20, 34, 0.72);
+  color: inherit;
+  font: inherit;
+  /* 16px or more, or iOS zooms the page when the field is tapped. */
+  font-size: 16px;
+  /* The one place in the game where text may be selected and typed. */
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+}
+
+.name-field:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.name-field::placeholder {
+  color: var(--dim);
 }

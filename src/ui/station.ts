@@ -1,5 +1,7 @@
 import {
   computeStats,
+  frameById,
+  FRAMES,
   GLOWS,
   MAX_UPGRADE,
   PAINTS,
@@ -8,17 +10,29 @@ import {
   SLOTS,
   UPGRADES,
   upgradePrice,
+  type FrameId,
+  type ShipConfig,
   type ShipStats,
   type Slot,
 } from '../ship/parts';
-import { buyPrice, cargoUsed, COMMODITIES, marketBias, sellPrice } from '../systems/economy';
+import { buyShip, factoryShip, ferryFee, ferryShip, frameTraits, HANGAR, holdNeeded, sellShip, shipTitle, shipValue, stationName, switchShip } from '../systems/hangar';
+import { WEAPON_IDS, weaponById, weaponChanges, WEAPONS } from '../ship/weapons';
+import { STAT_ROWS, statChanges } from '../ship/compare';
+import { buyPrice, cargoUsed, COMMODITIES, marketBias, pressureAt, pressureFactor, sellPrice } from '../systems/economy';
+import { bestSales } from '../systems/trade';
+import { buildLogbook } from '../systems/logbook';
 import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from '../systems/missions';
+import { nextRank, perks, rankFor, standingAt, tradeEdge, withStanding } from '../systems/standing';
+import { wantedBoard } from '../systems/wanted';
+import { carrierDue, wantedUntilCarrier } from '../systems/carrier';
 import {
   abandonMission,
   acceptMission,
   buyCommodity,
   buyPart,
   buyUpgrade,
+  buyWeapon,
+  fitWeapon,
   equipPart,
   freeCargo,
   MISSILE_PRICE,
@@ -29,13 +43,23 @@ import {
   sellCommodity,
 } from '../systems/progress';
 import { MAX_MISSILES, type SaveData } from '../systems/save';
-import { navPointById, type StationDef } from '../world/data';
-import { add, button, clear, credits, duration, el, hex } from './dom';
+import { navPointById, STATIONS, systemOf, type StationDef } from '../world/data';
+import { cleanShipName, NAME_MAX, patternById, PATTERNS, randomShipName } from '../ship/livery';
+import { Rng } from '../engine/rng';
+import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
+import { comfortText } from '../systems/passengers';
+import type { SchoolView } from '../systems/school';
+import { iconText } from './icons';
 
 /**
- * Docked UI: contracts, commodity market, the modular shipyard, upgrades and
- * services. It sits on the left half of the screen so the player's ship stays
- * in view on the right and every shipyard change is visible immediately.
+ * The ship and station screen. It sits on the left half of the screen so the
+ * player's ship stays in view on the right and every change is visible at once.
+ *
+ * Docked, it offers everything a station does: contracts, the commodity
+ * market, the modular shipyard, upgrades and services. In flight the same
+ * screen opens straight from the ship button with the parts of it that travel
+ * with the ship: an overview, the shipyard and upgrades. Repairs, missiles,
+ * trading and new contracts stay at stations.
  */
 
 export interface StationHost {
@@ -44,18 +68,28 @@ export interface StationHost {
   day(): number;
   /** Parts or paint changed: rebuild the ship model and stats. */
   shipChanged(): void;
+  /** Shows another ship in place of the pilot's own, to look at before buying; null puts theirs back. */
+  previewShip(config: ShipConfig | null): void;
   /** Credits, cargo or contracts changed: refresh and autosave. */
   changed(): void;
   launch(): void;
+  /** Leave the in-flight ship screen. */
+  closeShip(): void;
   sound(kind: 'click' | 'buy' | 'deny'): void;
+  /** The flight school lesson in hand, or null once the school is over. */
+  school(): SchoolView | null;
 }
 
-type Tab = 'contracts' | 'market' | 'shipyard' | 'upgrades';
-const TABS: readonly [Tab, string][] = [
-  ['contracts', 'Contracts'],
-  ['market', 'Market'],
-  ['shipyard', 'Shipyard'],
-  ['upgrades', 'Upgrades'],
+type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'hangar' | 'upgrades' | 'log';
+/** Tab, label, and whether it is offered docked / in flight. */
+const TABS: readonly [Tab, string, boolean, boolean][] = [
+  ['overview', 'Overview', false, true],
+  ['contracts', 'Contracts', true, false],
+  ['market', 'Market', true, false],
+  ['shipyard', 'Shipyard', true, true],
+  ['hangar', 'Hangar', true, false],
+  ['upgrades', 'Upgrades', true, true],
+  ['log', 'Log', true, true],
 ];
 
 export class StationScreen {
@@ -64,11 +98,23 @@ export class StationScreen {
   private readonly creditsEl = el('span', 'credits');
   private readonly tabsEl = el('div', 'tabs');
   private readonly body = el('div', 'panel-body');
+  /** The station docked at, or null when the screen was opened in flight. */
   private station: StationDef | null = null;
   private tab: Tab = 'contracts';
-  private slot: Slot = 'nose';
+  private shipTab: Tab = 'shipyard';
+  /** The shipyard's sub-tab: a part slot, or the guns. */
+  private slot: Slot | 'weapon' = 'nose';
   private lot = 1;
   private notes: string[] = [];
+  /** The hangar: the airframe on show in place of the pilot's ship, the stored ship about to be sold, and the last thing said. */
+  private viewing: FrameId | null = null;
+  private selling = -1;
+  private hangarNote = '';
+  /** For suggesting ship names: seeded from the clock, since nothing rides on it. */
+  private readonly rng = new Rng(Date.now() & 0xffff);
+  private readonly closeButton: HTMLButtonElement;
+  private readonly launchButton: HTMLButtonElement;
+  private readonly backButton: HTMLButtonElement;
 
   constructor(
     parent: HTMLElement,
@@ -76,18 +122,27 @@ export class StationScreen {
   ) {
     const panel = el('div', 'panel left');
     const head = el('div', 'panel-head');
-    add(head, this.title, this.creditsEl, button('pill small primary', 'Launch', () => this.host.launch()));
+    const closeShip = () => {
+      this.host.sound('click');
+      this.host.closeShip();
+    };
+    this.closeButton = iconButton('close', 'close', 'Close', closeShip, { instant: true });
+    add(head, this.title, this.creditsEl, this.closeButton);
     for (const [id, label] of TABS) {
       const tab = button('tab', label, () => {
         this.host.sound('click');
         this.tab = id;
+        if (!this.station) this.shipTab = id;
         this.render();
       });
       tab.dataset.tab = id;
       this.tabsEl.appendChild(tab);
     }
     add(panel, head, this.tabsEl, this.body);
-    this.overlay.appendChild(panel);
+    // The way back to flying is always the large button under the right thumb.
+    this.launchButton = iconButton('pill primary float-action', 'play', 'Launch', () => this.host.launch(), { text: true });
+    this.backButton = iconButton('pill primary float-action', 'play', 'Back to flight', closeShip, { instant: true, text: true });
+    add(this.overlay, panel, this.launchButton, this.backButton);
     this.overlay.hidden = true;
     parent.appendChild(this.overlay);
   }
@@ -96,52 +151,233 @@ export class StationScreen {
     return !this.overlay.hidden;
   }
 
+  /** True when the screen is open in flight rather than at a station. */
+  get inFlight(): boolean {
+    return this.open && this.station === null;
+  }
+
   /** @param notes lines to show once at the top (deliveries paid out on arrival, etc.) */
   show(station: StationDef, notes: string[]): void {
     this.station = station;
     this.notes = notes;
     this.tab = 'contracts';
     this.title.textContent = station.name;
+    this.present();
+  }
+
+  /** Opens the parts of the screen that travel with the ship. */
+  showShip(): void {
+    this.station = null;
+    this.notes = [];
+    this.tab = this.shipTab;
+    this.title.textContent = this.host.save().shipName || 'Your ship';
+    this.present();
+  }
+
+  private present(): void {
+    const docked = this.station !== null;
+    for (const tab of Array.from(this.tabsEl.children) as HTMLElement[]) {
+      const def = TABS.find((t) => t[0] === tab.dataset.tab)!;
+      tab.hidden = !(docked ? def[2] : def[3]);
+    }
+    this.closeButton.hidden = docked;
+    this.launchButton.hidden = !docked;
+    this.backButton.hidden = docked;
     this.overlay.hidden = false;
+    this.body.scrollTop = 0;
     this.render();
   }
 
   hide(): void {
+    this.view(null);
+    this.selling = -1;
+    this.hangarNote = '';
     this.overlay.hidden = true;
   }
 
+  /** Puts an airframe on show in place of the pilot's own ship, or theirs back. */
+  private view(frame: FrameId | null): void {
+    if (frame === this.viewing) return;
+    this.viewing = frame;
+    this.host.previewShip(frame ? factoryShip(frame) : null);
+  }
+
   private render(): void {
+    if (!this.open) return;
     const station = this.station;
-    if (!station) return;
     const scroll = this.body.scrollTop;
     this.creditsEl.textContent = credits(this.host.save().credits);
     for (const tab of Array.from(this.tabsEl.children)) tab.classList.toggle('on', (tab as HTMLElement).dataset.tab === this.tab);
     clear(this.body);
-    if (this.tab === 'contracts') this.renderContracts(station);
-    else if (this.tab === 'market') this.renderMarket(station);
+    this.renderSchool();
+    // Anything on show in the hangar goes back when the pilot looks elsewhere.
+    if (this.tab !== 'hangar') {
+      this.view(null);
+      this.selling = -1;
+      this.hangarNote = '';
+    }
+    if (this.tab === 'overview') this.renderOverview();
+    else if (this.tab === 'hangar' && station) this.renderHangar(station);
+    else if (this.tab === 'contracts' && station) this.renderContracts(station);
+    else if (this.tab === 'market' && station) this.renderMarket(station);
     else if (this.tab === 'shipyard') this.renderShipyard();
+    else if (this.tab === 'log') this.renderLog();
     else this.renderUpgrades();
     this.body.scrollTop = scroll;
+  }
+
+  /** The lesson in hand, across the top of every tab until the school is done. */
+  private renderSchool(): void {
+    const school = this.host.school();
+    if (!school) return;
+    const card = el('div', 'school');
+    if (school.passed) card.appendChild(el('div', 'school-passed', school.passed));
+    const brief = el('div', 'school-brief');
+    brief.append(...iconText(school.brief));
+    add(card, el('div', 'school-title', `Flight school ${school.progress} \u00b7 ${school.title}`), brief);
+    this.body.appendChild(card);
   }
 
   private act(ok: boolean, shipChanged = false): void {
     this.host.sound(ok ? 'buy' : 'deny');
     if (ok) {
+      // Rebuilding the pilot's ship takes anything on show off the stand.
+      if (shipChanged) this.viewing = null;
       if (shipChanged) this.host.shipChanged();
       this.host.changed();
     }
     this.render();
   }
 
+  // --- Overview (in flight) ----------------------------------------------------
+
+  private renderOverview(): void {
+    const save = this.host.save();
+    const stats = this.host.stats();
+    const body = this.body;
+    const used = cargoUsed(save.cargo) + missionCargo(save.missions);
+
+    const grid = el('div', 'stats');
+    const cell = (label: string, value: string) => {
+      const c = el('div');
+      add(c, el('b', '', value), label);
+      grid.appendChild(c);
+    };
+    cell('Hull', `${Math.round(save.hull * 100)}%`);
+    cell('Missiles', `${save.missiles}/${MAX_MISSILES}`);
+    cell('Hold', `${used}/${stats.cargo}`);
+    cell('Kills', `${save.kills}`);
+    body.appendChild(grid);
+
+    body.appendChild(el('h3', '', `Contracts ${save.missions.length}/${MAX_ACTIVE_MISSIONS}`));
+    if (!save.missions.length) body.appendChild(el('p', 'muted', 'None. Stations post work on their contract boards.'));
+    for (const mission of save.missions) body.appendChild(this.missionRow(mission, null));
+
+    body.appendChild(el('h3', '', 'In the hold'));
+    const held = COMMODITIES.filter((c) => (save.cargo[c.id] ?? 0) > 0);
+    if (!held.length) body.appendChild(el('p', 'muted', stats.cargo === 0 ? 'This ship has no cargo space.' : 'Empty.'));
+    for (const commodity of held) {
+      const row = el('div', 'row');
+      add(row, el('div', 'grow name', commodity.name), el('div', 'price', `×${save.cargo[commodity.id]}`));
+      body.appendChild(row);
+    }
+    body.appendChild(el('p', 'muted', 'Repairs, missiles, trading and new contracts are at stations.'));
+  }
+
+  // --- Logbook ---------------------------------------------------------------
+
+  private renderLog(): void {
+    const log = buildLogbook(this.host.save());
+    const body = this.body;
+
+    const grid = el('div', 'stats');
+    const cell = (label: string, value: string) => {
+      const c = el('div');
+      add(c, el('b', '', value), label);
+      grid.appendChild(c);
+    };
+    cell('Places found', `${log.found}/${log.total}`);
+    cell('Contracts', `${log.contracts}`);
+    cell('Kills', `${log.kills}`);
+    cell('Wanted caught', `${log.wanted}`);
+    cell('Flight time', log.flown < 3600 ? duration(log.flown) : `${Math.floor(log.flown / 3600)}h ${Math.floor((log.flown % 3600) / 60)}m`);
+    body.appendChild(grid);
+
+    body.appendChild(el('h3', '', 'Who is out there'));
+    for (const faction of log.factions) {
+      if (!faction.met) continue;
+      const row = el('div', 'row');
+      const text = el('div', 'grow');
+      add(text, el('div', 'name', faction.name), el('div', 'desc', faction.blurb), el('div', 'desc tip', faction.tip));
+      const facts = [`Ships: ${faction.ships.join(', ')}`];
+      if (faction.haunts.length) facts.push(`Seen around ${faction.haunts.join(', ')}`);
+      add(text, el('div', 'desc', facts.join(' · ')));
+      add(row, text, el('div', 'price', `${faction.kills} ${faction.kills === 1 ? 'kill' : 'kills'}`));
+      body.appendChild(row);
+    }
+    // The ones not yet met stay a single line: no names, no spoilers.
+    const unmet = log.factions.filter((faction) => !faction.met).length;
+    if (unmet === log.factions.length) body.appendChild(el('p', 'muted', 'Nobody yet. Leave the station lanes and you will not be alone for long.'));
+    else if (unmet > 0) body.appendChild(el('p', 'muted', `${unmet} more ${unmet === 1 ? 'contact' : 'contacts'} not yet met. Other pilots tell stories.`));
+
+    // The medals wall: three discs a course, lit as they are won.
+    const won = log.races.reduce((sum, race) => sum + medalCount(race.medal), 0);
+    body.appendChild(el('h3', '', `Medals ${won}/${log.races.length * 3}`));
+    body.appendChild(el('p', 'medal-wall', won === log.races.length * 3 ? 'Every medal on every course. Now beat your own ghost.' : 'Bronze, silver and gold on every course. Your best run flies each course with you as a ghost.'));
+    for (const race of log.races) {
+      const row = el('div', `row race ${race.known ? '' : 'unknown'}`);
+      const discs = el('span', 'medal-discs');
+      const earned = medalCount(race.medal);
+      (['bronze', 'silver', 'gold'] as const).forEach((medal, i) => discs.appendChild(el('i', i < earned ? `won ${medal}` : medal)));
+      discs.setAttribute('aria-label', race.medal === 'none' ? 'No medal yet' : `${race.medal} medal`);
+      row.appendChild(discs);
+      const text = el('div', 'grow');
+      if (!race.known) {
+        add(text, el('div', 'name', 'Undiscovered course'), el('div', 'desc', 'Find its start gate to race it.'));
+        row.appendChild(text);
+      } else {
+        const name = el('div', 'name', race.name);
+        if (race.medal !== 'none') add(name, ' ', el('span', `tag medal ${race.medal}`, race.medal));
+        const goal = race.next ? `${race.next.medal[0]!.toUpperCase()}${race.next.medal.slice(1)} needs ${duration(race.next.time)}` : 'Nothing left to beat but yourself.';
+        add(text, name, el('div', 'desc', race.best === null ? `Not flown yet. ${goal}` : goal));
+        add(row, text, el('div', 'price', race.best === null ? '—' : `${race.best.toFixed(1)}s`));
+      }
+      body.appendChild(row);
+    }
+
+    for (const group of log.groups) {
+      body.appendChild(el('h3', '', `${group.title} ${group.found.length}/${group.total}`));
+      for (const place of group.found) {
+        const row = el('div', 'row');
+        const text = el('div', 'grow');
+        add(text, el('div', 'name', place.name), el('div', 'desc', place.blurb));
+        row.appendChild(text);
+        body.appendChild(row);
+      }
+      const missing = group.total - group.found.length;
+      if (missing > 0) body.appendChild(el('p', 'muted', `${missing} still to find.`));
+    }
+  }
+
   // --- Contracts -------------------------------------------------------------
 
-  private missionRow(mission: Mission, action: HTMLButtonElement): HTMLElement {
+  private missionRow(mission: Mission, action: HTMLButtonElement | null): HTMLElement {
     const row = el('div', 'row');
     const text = el('div', 'grow');
     const target = navPointById(mission.target);
-    const extra = [mission.timeLeft > 0 ? `Time limit ${duration(mission.timeLeft)}` : '', mission.cargo ? `${mission.cargo} cargo` : '', target ? `→ ${target.name}` : ''].filter(Boolean).join(' · ');
+    // An escort is met off the station it was taken at, not where the shuttle is bound.
+    const where = mission.kind === 'escort' ? navPointById(mission.from) : target;
+    const extra = [
+      mission.timeLeft > 0 ? `Time limit ${duration(mission.timeLeft)}` : '',
+      mission.cargo ? `${mission.cargo} cargo` : '',
+      mission.kind === 'passenger' && mission.comfort < 1 ? `Comfort ${comfortText(mission.comfort)}` : '',
+      where ? (mission.kind === 'escort' ? `off ${where.name}` : `→ ${where.name}`) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     add(text, el('div', 'name', mission.title), el('div', 'desc', mission.text), el('div', 'desc', extra));
-    add(row, text, el('div', 'price', credits(mission.reward)), action);
+    add(row, text, el('div', 'price', credits(mission.reward)));
+    if (action) row.appendChild(action);
     return row;
   }
 
@@ -153,6 +389,20 @@ export class StationScreen {
       this.notes = [];
     }
     body.appendChild(el('p', 'muted', station.blurb));
+
+    // How this station regards the pilot, and what that is worth here.
+    const standing = standingAt(save.standing, station.id);
+    const rank = rankFor(standing);
+    const next = nextRank(standing);
+    const regard = el('div', 'row standing');
+    const regardText = el('div', 'grow');
+    add(regardText, el('div', 'name', `Standing here: ${rank.name}`), el('div', 'desc', `${perks(rank)}.${next ? ` ${next.rank.name} after about ${Math.ceil(next.need / 6)} more contract${Math.ceil(next.need / 6) === 1 ? '' : 's'}.` : ''}`));
+    const meter = el('div', 'meter');
+    const fill = el('div', 'meter-fill');
+    fill.style.width = `${standing}%`;
+    meter.appendChild(fill);
+    add(regard, regardText, meter);
+    body.appendChild(regard);
 
     body.appendChild(el('h3', '', `Active contracts ${save.missions.length}/${MAX_ACTIVE_MISSIONS}`));
     if (!save.missions.length) body.appendChild(el('p', 'muted', 'None. Pick up work from the board below.'));
@@ -166,16 +416,50 @@ export class StationScreen {
     }
 
     body.appendChild(el('h3', '', 'Contract board'));
-    const offers = generateBoard(station, this.host.day(), new Set(save.taken));
+    const offers = generateBoard(station, this.host.day(), new Set(save.taken)).map((offer) => withStanding(offer, standing));
     if (!offers.length) body.appendChild(el('p', 'muted', 'Nothing new right now. The board refreshes as time passes.'));
     for (const offer of offers) {
       const accept = button('pill small', 'Accept', () => {
         const result = acceptMission(save, offer, this.host.stats());
         if (result === 'full') this.notes = ['You can only hold three contracts at once.'];
-        if (result === 'cargo') this.notes = ['Not enough free cargo space for that freight.'];
+        if (result === 'cargo') this.notes = [offer.kind === 'passenger' ? 'Not enough free cargo space for a cabin.' : 'Not enough free cargo space for that freight.'];
+        if (result === 'busy') this.notes = ['You already have a shuttle waiting on you. One escort at a time.'];
         this.act(result === 'ok');
       });
       body.appendChild(this.missionRow(offer, accept));
+    }
+
+    // Open to anyone: no contract to accept, the bounty is paid where they fall.
+    body.appendChild(el('h3', '', 'Wanted'));
+    body.appendChild(el('p', 'muted', 'No contract needed. Find them where they were last seen and the bounty is yours.'));
+    // The carrier heads the board whenever she is out.
+    const carrier = carrierDue(save.wantedTaken.length, save.carriersDown);
+    if (carrier) {
+      const row = el('div', 'row wanted carrier');
+      const text = el('div', 'grow');
+      const haunt = navPointById(carrier.haunt);
+      const name = el('div', 'name', `The carrier ${carrier.name}`);
+      add(name, ' ', el('span', 'tag on', 'Capital ship'));
+      add(
+        text,
+        name,
+        el('div', 'desc', `Turrets on every side and a deck full of raiders · lying off ${haunt ? haunt.name : 'the rock fields'}`),
+        el('div', 'desc', 'Plated everywhere but the engines: attack from astern. Hurt badly enough, she runs for the jump.'),
+      );
+      add(row, text, el('div', 'price', credits(carrier.prize)));
+      body.appendChild(row);
+    }
+    for (const wanted of wantedBoard(save.wantedTaken)) {
+      const row = el('div', 'row wanted');
+      const text = el('div', 'grow');
+      const haunt = navPointById(wanted.haunt);
+      add(text, el('div', 'name', wanted.name), el('div', 'desc', `${wanted.crime} · last seen ${haunt ? `near ${haunt.name}` : 'in the rock fields'}`));
+      add(row, text, el('div', 'price', credits(wanted.bounty)));
+      body.appendChild(row);
+    }
+    if (!carrier) {
+      const left = wantedUntilCarrier(save.wantedTaken.length, save.carriersDown);
+      body.appendChild(el('p', 'muted', `Bring down ${left} more and the pirates will send their carrier out after you.`));
     }
   }
 
@@ -202,17 +486,32 @@ export class StationScreen {
     top.appendChild(seg);
     body.appendChild(top);
     if (stats.cargo === 0) body.appendChild(el('p', 'muted', 'This ship has no cargo space. Fit a bigger fuselage or cargo racks.'));
+    const edge = tradeEdge(save.standing, station.id);
+    // Where else the pilot knows of that pays more for what is in the hold.
+    const elsewhere = new Map(bestSales(save, day, STATIONS, new Set(save.discovered)).filter((hint) => hint.stationId !== station.id).map((hint) => [hint.commodityId, hint]));
+    if (Object.keys(save.pressure).some((key) => key.startsWith(`${station.id}:`))) body.appendChild(el('p', 'muted', 'Your own buying and selling has moved some prices here. They drift back as you fly.'));
+    if (edge > 0) body.appendChild(el('p', 'muted', `${rankFor(standingAt(save.standing, station.id)).name} here: prices are ${Math.round(edge * 100)}% in your favour.`));
 
     for (const commodity of COMMODITIES) {
       const held = save.cargo[commodity.id] ?? 0;
-      const buy = buyPrice(station, commodity.id, day);
-      const sell = sellPrice(station, commodity.id, day);
+      // What the next unit costs or fetches: the pilot's own trading here has moved it.
+      const pressure = pressureAt(save.pressure, station.id, commodity.id);
+      const buy = buyPrice(station, commodity.id, day, edge, pressure - 1);
+      const sell = sellPrice(station, commodity.id, day, edge, pressure + 1);
       const bias = marketBias(station, commodity.id);
       const row = el('div', 'row');
       const text = el('div', 'grow');
       const name = el('div', 'name', commodity.name);
       if (bias !== 'fair') add(name, ' ', el('span', `tag ${bias}`, bias === 'cheap' ? 'Low price' : 'In demand'));
+      const moved = Math.round((pressureFactor(pressure) - 1) * 100);
+      if (moved !== 0) add(name, ' ', el('span', `tag ${moved < 0 ? 'flooded' : 'scarce'}`, `${moved < 0 ? 'Flooded' : 'Scarce'} ${moved > 0 ? '+' : '−'}${Math.abs(moved)}%`));
       add(text, name, el('div', 'desc', `Buy ${buy} · Sell ${sell} · In hold ${held}`));
+      const better = elsewhere.get(commodity.id);
+      if (better && better.price > sell) {
+        // Say so when the better price is a jump away: that is a long haul, not a hop.
+        const far = systemOf(better.stationId) !== systemOf(station.id);
+        text.appendChild(el('div', 'desc tip', `Sells for ${better.price} at ${better.stationName}${far ? ', through the gate' : ''}`));
+      }
       const sellButton = button('pill small', 'Sell', () => this.act(sellCommodity(save, station, commodity.id, this.lot, day) > 0));
       sellButton.disabled = held === 0;
       const buyButton = button('pill small', 'Buy', () => this.act(buyCommodity(save, station, commodity.id, this.lot, stats, day) > 0));
@@ -231,15 +530,17 @@ export class StationScreen {
       add(c, el('b', '', value), label);
       grid.appendChild(c);
     };
-    cell('Top speed', `${Math.round(stats.maxSpeed)}`);
-    cell('Thrust', `${Math.round(stats.accel)}`);
-    cell('Agility', `${Math.round(stats.pitchRate * 80)}`);
-    cell('Firepower', `${Math.round(stats.laserDamage * 10) / 10}`);
-    cell('Shield', `${Math.round(stats.shield)}`);
-    cell('Hull', `${Math.round(stats.hull)}`);
-    cell('Power', `${Math.round(stats.energy)}`);
-    cell('Cargo', `${stats.cargo}`);
+    for (const row of STAT_ROWS) if (!row.hidden) cell(row.label, `${row.value(stats)}`);
     return grid;
+  }
+
+  /** What fitting or buying something would do to the ship, as green and red figures. */
+  private changeLine(to: ShipStats): HTMLElement | null {
+    const changes = statChanges(this.host.stats(), to);
+    if (changes.length === 0) return null;
+    const line = el('div', 'deltas');
+    for (const change of changes) add(line, el('span', `delta ${change.better ? 'up' : 'down'}`, `${change.label} ${change.text}`));
+    return line;
   }
 
   private renderShipyard(): void {
@@ -256,16 +557,62 @@ export class StationScreen {
       });
       seg.appendChild(b);
     }
+    seg.appendChild(
+      button(`tab ${this.slot === 'weapon' ? 'on' : ''}`, 'Weapon', () => {
+        this.host.sound('click');
+        this.slot = 'weapon';
+        this.render();
+      }),
+    );
     body.appendChild(seg);
 
-    for (const part of partsForSlot(this.slot)) {
+    // Guns: one fitted at a time, the rest kept. They change how the ship fights, not how it looks.
+    const fittedWeapon = weaponById(save.weapon);
+    for (const id of this.slot === 'weapon' ? WEAPON_IDS : []) {
+      const weapon = WEAPONS[id];
+      const owned = save.ownedWeapons.includes(id);
+      const fitted = save.weapon === id;
+      const row = el('div', 'row weapon');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', weapon.name);
+      if (fitted) add(name, ' ', el('span', 'tag on', 'Fitted'));
+      add(text, name, el('div', 'desc', weapon.blurb), el('div', 'desc', weapon.best));
+      const changes = weaponChanges(fittedWeapon, weapon);
+      if (changes.length) {
+        const line = el('div', 'deltas');
+        for (const change of changes) add(line, el('span', `delta ${change.better === null ? '' : change.better ? 'up' : 'down'}`, `${change.label} ${change.text}`));
+        text.appendChild(line);
+      }
+      row.appendChild(text);
+      if (!owned) {
+        row.appendChild(el('div', 'price', credits(weapon.price)));
+        const buy = button('pill small', 'Buy', () => {
+          if (!buyWeapon(save, id)) return this.act(false);
+          // Buying fits it too; the old guns are kept.
+          fitWeapon(save, id);
+          this.act(true, true);
+        });
+        buy.disabled = save.credits < weapon.price;
+        row.appendChild(buy);
+      } else if (!fitted) {
+        row.appendChild(button('pill small', 'Fit', () => this.act(fitWeapon(save, id), true)));
+      }
+      body.appendChild(row);
+    }
+
+    for (const part of this.slot === 'weapon' ? [] : partsForSlot(this.slot)) {
+      const slot = this.slot as Slot;
       const owned = save.ownedParts.includes(part.id);
-      const fitted = save.ship[this.slot] === part.id;
+      const fitted = save.ship[slot] === part.id;
       const row = el('div', 'row');
       const text = el('div', 'grow');
       const name = el('div', 'name', part.name);
       if (fitted) add(name, ' ', el('span', 'tag on', 'Fitted'));
       add(text, name, el('div', 'desc', part.blurb));
+      // Compared with what is fitted now, so the choice is made on numbers and not on a blurb.
+      const changes = fitted ? null : this.changeLine(computeStats({ ...save.ship, [slot]: part.id }, save.upgrades));
+      if (changes) text.appendChild(changes);
+      else if (!fitted) text.appendChild(el('div', 'deltas', 'Handles the same as the part fitted now.'));
       row.appendChild(text);
       if (!owned) {
         row.appendChild(el('div', 'price', credits(part.price)));
@@ -308,7 +655,183 @@ export class StationScreen {
     };
     swatches('Hull paint', 'primary', PAINTS);
     swatches('Accent paint', 'secondary', PAINTS);
+
+    // Where the accent colour goes on the fuselage.
+    body.appendChild(el('h3', '', 'Pattern'));
+    const patterns = el('div', 'seg patterns');
+    for (const pattern of PATTERNS) {
+      const b = button(patternById(save.ship.pattern).id === pattern.id ? 'on' : '', pattern.name, () => {
+        save.ship.pattern = pattern.id;
+        this.host.sound('click');
+        this.host.shipChanged();
+        this.host.changed();
+        this.render();
+      });
+      b.setAttribute('aria-label', `Pattern: ${pattern.name}`);
+      patterns.appendChild(b);
+    }
+    body.appendChild(patterns);
+
     swatches('Engine glow', 'glow', GLOWS);
+
+    // A name, typed or drawn from a hat.
+    body.appendChild(el('h3', '', 'Name'));
+    const naming = el('div', 'naming');
+    const field = el('input', 'name-field');
+    field.type = 'text';
+    field.maxLength = NAME_MAX;
+    field.placeholder = 'Name your ship';
+    field.value = save.shipName;
+    field.autocomplete = 'off';
+    field.spellcheck = false;
+    field.enterKeyHint = 'done';
+    field.setAttribute('aria-label', 'Ship name');
+    const keep = () => {
+      const name = cleanShipName(field.value);
+      field.value = name;
+      if (name === save.shipName) return;
+      save.shipName = name;
+      if (!this.station) this.title.textContent = name || 'Your ship';
+      this.host.changed();
+    };
+    field.addEventListener('change', keep);
+    field.addEventListener('blur', () => {
+      keep();
+      // iOS can leave the page scrolled up after the keyboard goes away.
+      window.scrollTo(0, 0);
+    });
+    field.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') field.blur();
+    });
+    const roll = button('pill small', 'Suggest', () => {
+      this.host.sound('click');
+      field.value = randomShipName(this.rng);
+      keep();
+    });
+    add(naming, field, roll);
+    body.appendChild(naming);
+  }
+
+  // --- Hangar -------------------------------------------------------------------
+
+  private renderHangar(station: StationDef): void {
+    const save = this.host.save();
+    const body = this.body;
+    const say = (note: string) => {
+      this.hangarNote = note;
+    };
+    if (this.hangarNote) body.appendChild(el('p', 'hangar-note', this.hangarNote));
+
+    body.appendChild(el('h3', '', 'Flying now'));
+    {
+      const frame = frameById(save.ship.frame);
+      const row = el('div', 'row');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', shipTitle(save.ship, save.shipName));
+      if (save.shipName) add(name, ' ', el('span', 'tag', frame.name));
+      add(text, name, el('div', 'desc', `${frame.best} · Hull ${Math.round(save.hull * 100)}% · Carrying ${holdNeeded(save)} of ${this.host.stats().cargo}`));
+      row.appendChild(text);
+      body.appendChild(row);
+    }
+
+    body.appendChild(el('h3', '', `Your other ships ${save.hangar.length}/${HANGAR.max - 1}`));
+    if (!save.hangar.length) body.appendChild(el('p', 'muted', 'None yet. A second ship keeps its own parts, paint, name, upgrades and guns, and waits at the station you leave it at.'));
+    save.hangar.forEach((stored, index) => {
+      const frame = frameById(stored.ship.frame);
+      const here = stored.station === station.id;
+      const row = el('div', 'row hangar-ship');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', shipTitle(stored.ship, stored.name));
+      if (stored.name) add(name, ' ', el('span', 'tag', frame.name));
+      add(name, ' ', el('span', `tag ${here ? 'on' : ''}`, here ? 'Here' : `At ${stationName(stored.station)}`));
+      add(text, name, el('div', 'desc', `${frame.best} · Hull ${Math.round(stored.hull * 100)}%`));
+      // Against the ship being flown, as built and upgraded.
+      const changes = this.changeLine(computeStats(stored.ship, stored.upgrades));
+      if (changes) text.appendChild(changes);
+      row.appendChild(text);
+      const actions = el('div', 'hangar-actions');
+      if (here) {
+        actions.appendChild(
+          button('pill small primary', 'Fly', () => {
+            const need = holdNeeded(save);
+            const result = switchShip(save, index, station.id);
+            this.selling = -1;
+            if (result === 'cargo') say(`Its hold takes ${computeStats(stored.ship, stored.upgrades).cargo} and you are carrying ${need}. Sell or deliver some first.`);
+            else if (result === 'ok') say(`${shipTitle(save.ship, save.shipName)} is fuelled and on the pad. Cargo, missiles and contracts came across with you.`);
+            this.act(result === 'ok', true);
+          }),
+        );
+      } else {
+        const fee = ferryFee(stored.station, station.id);
+        const bring = button('pill small', `Bring here · ${credits(fee)}`, () => {
+          const from = stationName(stored.station);
+          const paid = ferryShip(save, index, station.id);
+          this.selling = -1;
+          if (paid >= 0) say(`${shipTitle(stored.ship, stored.name)} has been flown over from ${from}.`);
+          this.act(paid >= 0);
+        });
+        bring.disabled = save.credits < fee;
+        actions.appendChild(bring);
+      }
+      // Selling is for good, so it takes two taps.
+      const value = shipValue(stored.ship, stored.upgrades);
+      const asking = this.selling === index;
+      actions.appendChild(
+        button(`pill small ${asking ? 'danger' : ''}`, asking ? `Sell for ${credits(value)}?` : 'Sell', () => {
+          if (!asking) {
+            this.host.sound('click');
+            this.selling = index;
+            this.render();
+            return;
+          }
+          const title = shipTitle(stored.ship, stored.name);
+          const paid = sellShip(save, index);
+          this.selling = -1;
+          if (paid >= 0) say(`${title} sold for ${credits(paid)}.`);
+          this.act(paid >= 0);
+        }),
+      );
+      row.appendChild(actions);
+      body.appendChild(row);
+    });
+
+    body.appendChild(el('h3', '', 'For sale'));
+    const full = save.hangar.length + 1 >= HANGAR.max;
+    if (full) body.appendChild(el('p', 'muted', `The hangar holds ${HANGAR.max} ships, the one you fly included. Sell one to make room.`));
+    for (const frame of FRAMES) {
+      const row = el('div', 'row hangar-ship');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', frame.name);
+      if (this.viewing === frame.id) add(name, ' ', el('span', 'tag on', 'On show'));
+      add(text, name, el('div', 'desc', frame.blurb), el('div', 'desc', `Best for: ${frame.best.toLowerCase()}.`));
+      const traits = frameTraits(frame);
+      if (traits.length) {
+        const line = el('div', 'deltas');
+        for (const trait of traits) add(line, el('span', `delta ${trait.better ? 'up' : 'down'}`, `${trait.label} ${trait.text}`));
+        text.appendChild(line);
+      }
+      row.appendChild(text);
+      row.appendChild(el('div', 'price', credits(frame.price)));
+      const actions = el('div', 'hangar-actions');
+      actions.appendChild(
+        button(`pill small ${this.viewing === frame.id ? 'on' : ''}`, this.viewing === frame.id ? 'Mine' : 'View', () => {
+          this.host.sound('click');
+          this.view(this.viewing === frame.id ? null : frame.id);
+          this.render();
+        }),
+      );
+      const buy = button('pill small', 'Buy', () => {
+        const result = buyShip(save, frame.id, station.id);
+        this.selling = -1;
+        if (result === 'ok') say(`A new ${frame.name.toLowerCase()} is in the hangar here. Fly takes it out; the Shipyard and Upgrades work on whichever ship you are flying.`);
+        this.act(result === 'ok');
+      });
+      buy.disabled = full || save.credits < frame.price;
+      actions.appendChild(buy);
+      row.appendChild(actions);
+      body.appendChild(row);
+    }
+    body.appendChild(el('p', 'muted', 'Parts and guns you have bought fit any of your ships. Upgrades are work done on one hull and stay with it.'));
   }
 
   private equip(partId: string): 'ok' | 'unowned' | 'cargo' {
@@ -319,6 +842,39 @@ export class StationScreen {
   // --- Upgrades & services -----------------------------------------------------
 
   private renderUpgrades(): void {
+    const save = this.host.save();
+    const body = this.body;
+
+    if (!this.station) body.appendChild(el('p', 'muted', `Hull ${Math.round(save.hull * 100)}% · Missiles ${save.missiles}/${MAX_MISSILES}. Dock at a station for repairs and missiles.`));
+    else this.renderServices();
+
+    body.appendChild(el('h3', '', 'Upgrades'));
+    for (const upgrade of UPGRADES) {
+      const level = save.upgrades[upgrade.id];
+      const row = el('div', 'row');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', upgrade.name);
+      add(name, ' ', el('span', 'pips', '●'.repeat(level) + '○'.repeat(MAX_UPGRADE - level)));
+      add(text, name, el('div', 'desc', upgrade.blurb));
+      if (level < MAX_UPGRADE) {
+        const next = this.changeLine(computeStats(save.ship, { ...save.upgrades, [upgrade.id]: level + 1 }));
+        if (next) text.appendChild(next);
+      }
+      row.appendChild(text);
+      if (level < MAX_UPGRADE) {
+        const price = upgradePrice(upgrade.id, level);
+        row.appendChild(el('div', 'price', credits(price)));
+        const b = button('pill small', 'Buy', () => this.act(buyUpgrade(save, upgrade.id), true));
+        b.disabled = save.credits < price;
+        row.appendChild(b);
+      } else {
+        row.appendChild(el('span', 'tag on', 'Max'));
+      }
+      body.appendChild(row);
+    }
+  }
+
+  private renderServices(): void {
     const save = this.host.save();
     const stats = this.host.stats();
     const body = this.body;
@@ -352,26 +908,10 @@ export class StationScreen {
       }
       body.appendChild(row);
     }
-
-    body.appendChild(el('h3', '', 'Upgrades'));
-    for (const upgrade of UPGRADES) {
-      const level = save.upgrades[upgrade.id];
-      const row = el('div', 'row');
-      const text = el('div', 'grow');
-      const name = el('div', 'name', upgrade.name);
-      add(name, ' ', el('span', 'pips', '●'.repeat(level) + '○'.repeat(MAX_UPGRADE - level)));
-      add(text, name, el('div', 'desc', upgrade.blurb));
-      row.appendChild(text);
-      if (level < MAX_UPGRADE) {
-        const price = upgradePrice(upgrade.id, level);
-        row.appendChild(el('div', 'price', credits(price)));
-        const b = button('pill small', 'Buy', () => this.act(buyUpgrade(save, upgrade.id), true));
-        b.disabled = save.credits < price;
-        row.appendChild(b);
-      } else {
-        row.appendChild(el('span', 'tag on', 'Max'));
-      }
-      body.appendChild(row);
-    }
   }
+}
+
+/** How many of a course's three medals a result has won: gold means all three. */
+function medalCount(medal: 'gold' | 'silver' | 'bronze' | 'none'): number {
+  return medal === 'gold' ? 3 : medal === 'silver' ? 2 : medal === 'bronze' ? 1 : 0;
 }

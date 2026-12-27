@@ -1,8 +1,11 @@
 import { MAX_UPGRADE, partById, upgradePrice, type ShipStats, type Slot, type UpgradeId } from '../ship/parts';
+import { WEAPONS, type WeaponId } from '../ship/weapons';
 import type { NavPoint, StationDef } from '../world/data';
-import { buyPrice, cargoUsed, sellPrice } from './economy';
-import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from './missions';
+import { buyPrice, cargoUsed, pressureAt, pressureKey, PRESSURE_LIMIT, sellPrice } from './economy';
+import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission, type MissionKind } from './missions';
+import { fare } from './passengers';
 import { MAX_MISSILES, type SaveData } from './save';
+import { GAINS, gainStanding, tradeEdge } from './standing';
 
 /**
  * The rules of progression: every way credits, cargo, parts and contracts can
@@ -27,10 +30,21 @@ export function addCargo(save: SaveData, commodityId: string, quantity: number, 
 
 /** Buys up to `quantity` units, limited by credits and hold space. Returns units bought. */
 export function buyCommodity(save: SaveData, station: StationDef, commodityId: string, quantity: number, stats: ShipStats, day: number): number {
-  const price = buyPrice(station, commodityId, day);
-  const units = Math.min(Math.max(0, Math.floor(quantity)), freeCargo(save, stats), Math.floor(save.credits / price));
-  if (!(units > 0)) return 0; // also rejects NaN
-  save.credits -= units * price;
+  const want = Math.min(Math.max(0, Math.floor(quantity)), freeCargo(save, stats));
+  if (!(want > 0)) return 0; // also rejects NaN
+  const edge = tradeEdge(save.standing, station.id);
+  let pressure = pressureAt(save.pressure, station.id, commodityId);
+  let units = 0;
+  // Unit by unit: each one bought makes the next dearer, the pilot's own buying included.
+  while (units < want) {
+    const price = buyPrice(station, commodityId, day, edge, pressure - 1);
+    if (save.credits < price) break;
+    save.credits -= price;
+    pressure = Math.max(-PRESSURE_LIMIT, pressure - 1);
+    units++;
+  }
+  if (units === 0) return 0;
+  save.pressure[pressureKey(station.id, commodityId)] = pressure;
   save.cargo[commodityId] = (save.cargo[commodityId] ?? 0) + units;
   return units;
 }
@@ -40,7 +54,14 @@ export function sellCommodity(save: SaveData, station: StationDef, commodityId: 
   const held = save.cargo[commodityId] ?? 0;
   const units = Math.min(Math.max(0, Math.floor(quantity)), held);
   if (!(units > 0)) return 0; // also rejects NaN
-  save.credits += units * sellPrice(station, commodityId, day);
+  const edge = tradeEdge(save.standing, station.id);
+  let pressure = pressureAt(save.pressure, station.id, commodityId);
+  // Unit by unit: each one sold makes the next worth less.
+  for (let i = 0; i < units; i++) {
+    save.credits += sellPrice(station, commodityId, day, edge, pressure + 1);
+    pressure = Math.min(PRESSURE_LIMIT, pressure + 1);
+  }
+  save.pressure[pressureKey(station.id, commodityId)] = pressure;
   if (held - units > 0) save.cargo[commodityId] = held - units;
   else delete save.cargo[commodityId];
   return units;
@@ -65,6 +86,22 @@ export function equipPart(save: SaveData, partId: string, statsWith: (slot: Slot
   if (cargoUsed(save.cargo) + missionCargo(save.missions) > after.cargo) return 'cargo';
   save.ship[part.slot] = partId;
   return 'ok';
+}
+
+/** Buys a weapon. It is not fitted until asked for. */
+export function buyWeapon(save: SaveData, id: WeaponId): boolean {
+  const weapon = WEAPONS[id];
+  if (save.ownedWeapons.includes(id) || save.credits < weapon.price) return false;
+  save.credits -= weapon.price;
+  save.ownedWeapons.push(id);
+  return true;
+}
+
+/** Fits an owned weapon in place of the one fitted, which is kept. */
+export function fitWeapon(save: SaveData, id: WeaponId): boolean {
+  if (!save.ownedWeapons.includes(id) || save.weapon === id) return false;
+  save.weapon = id;
+  return true;
 }
 
 export function buyUpgrade(save: SaveData, id: UpgradeId): boolean {
@@ -105,9 +142,14 @@ export function restock(save: SaveData): number {
   return count;
 }
 
-export function acceptMission(save: SaveData, mission: Mission, stats: ShipStats): 'ok' | 'full' | 'cargo' | 'dup' {
+/** Contracts for something aboard: handed in on docking where they are bound, lost with the ship. */
+const CARRIED: ReadonlySet<MissionKind> = new Set<MissionKind>(['delivery', 'courier', 'passenger']);
+
+export function acceptMission(save: SaveData, mission: Mission, stats: ShipStats): 'ok' | 'full' | 'cargo' | 'dup' | 'busy' {
   if (save.missions.some((m) => m.id === mission.id) || save.taken.includes(mission.id)) return 'dup';
   if (save.missions.length >= MAX_ACTIVE_MISSIONS) return 'full';
+  // One shuttle at a time: a pilot cannot be alongside two.
+  if (mission.kind === 'escort' && save.missions.some((m) => m.kind === 'escort')) return 'busy';
   if (mission.cargo > freeCargo(save, stats)) return 'cargo';
   save.missions.push({ ...mission });
   save.taken.push(mission.id);
@@ -127,14 +169,19 @@ export function completeMission(save: SaveData, missionId: string): Mission | nu
   const index = save.missions.findIndex((m) => m.id === missionId);
   if (index < 0) return null;
   const [mission] = save.missions.splice(index, 1);
+  // A passenger pays by how the ride went. The contract is handed back showing what was paid.
+  if (mission!.kind === 'passenger') mission!.reward = fare(mission!.reward, mission!.comfort);
   save.credits += mission!.reward;
   save.missionsDone++;
+  // The station that posted the work thinks better of the pilot; so does one that received freight.
+  gainStanding(save.standing, mission!.from, GAINS.contract);
+  if (CARRIED.has(mission!.kind) && mission!.target !== mission!.from) gainStanding(save.standing, mission!.target, GAINS.delivered);
   return mission!;
 }
 
 /** Deliveries and courier runs that end at this station: handed in on docking. */
 export function completeDeliveries(save: SaveData, stationId: string): Mission[] {
-  const due = save.missions.filter((m) => (m.kind === 'delivery' || m.kind === 'courier') && m.target === stationId);
+  const due = save.missions.filter((m) => CARRIED.has(m.kind) && m.target === stationId);
   return due.map((m) => completeMission(save, m.id)).filter((m): m is Mission => m !== null);
 }
 
@@ -185,7 +232,7 @@ export function applyDeath(save: SaveData): { fee: number; lostCargo: number; fa
   const fee = Math.min(2000, Math.round(save.credits * 0.1));
   save.credits -= fee;
   // Freight went down with the ship; other contracts carry on.
-  const failed = save.missions.filter((m) => m.kind === 'delivery' || m.kind === 'courier');
+  const failed = save.missions.filter((m) => CARRIED.has(m.kind));
   save.missions = save.missions.filter((m) => !failed.includes(m));
   save.hull = 1;
   return { fee, lostCargo, failed };

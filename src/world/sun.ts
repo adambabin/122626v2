@@ -1,7 +1,7 @@
-import { AdditiveBlending, Group, Mesh, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, type Texture } from 'three';
+import { AdditiveBlending, Group, Mesh, ShaderMaterial, SphereGeometry, Sprite, SpriteMaterial, Vector3, type Texture } from 'three';
 import type { Baker } from '../engine/bake';
 import { EQUIRECT_GLSL, NOISE_GLSL } from '../engine/glsl';
-import { SUN } from './data';
+import { starPosition, type StarDef } from './data';
 import { PLANET_VERT } from './planetBake';
 
 const SUN_BAKE = /* glsl */ `
@@ -22,6 +22,8 @@ void main() {
 const SUN_FRAG = /* glsl */ `
 uniform sampler2D uMap;
 uniform float uTime;
+uniform vec3 uCool;
+uniform vec3 uHot;
 varying vec2 vUv;
 varying vec3 vNormal;
 varying vec3 vViewPos;
@@ -33,14 +35,19 @@ void main() {
   float mu = max(dot(normalize(vNormal), normalize(-vViewPos)), 0.0);
   float limb = 0.3 + 0.7 * pow(mu, 0.6);
   float heat = v * limb;
-  vec3 col = mix(vec3(1.0, 0.36, 0.08), vec3(1.0, 0.92, 0.78), clamp(heat * 1.3, 0.0, 1.0)) * heat * 2.1;
+  vec3 col = mix(uCool, uHot, clamp(heat * 1.3, 0.0, 1.0)) * heat * 2.1;
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
 
-/** The system's star: animated photosphere, corona and long-range glare. */
+/** The boiling surface every star wears. Baked once and shared. */
+export function bakeSunMap(baker: Baker): Texture {
+  return baker.bake(SUN_BAKE, {}, { width: 1024, height: 512 });
+}
+
+/** A system's star: animated photosphere, corona and long-range glare. */
 export class Sun {
   readonly group = new Group();
   private readonly material: ShaderMaterial;
@@ -48,33 +55,43 @@ export class Sun {
   private readonly glare: SpriteMaterial;
   private readonly geometry = new SphereGeometry(1, 64, 40);
 
-  constructor(baker: Baker, glow: Texture, flare: Texture) {
-    const map = baker.bake(SUN_BAKE, {}, { width: 1024, height: 512 });
+  constructor(
+    map: Texture,
+    glow: Texture,
+    flare: Texture,
+    readonly star: StarDef,
+  ) {
+    this.group.position.copy(starPosition(star));
     this.material = new ShaderMaterial({
-      uniforms: { uMap: { value: map }, uTime: { value: 0 } },
+      uniforms: {
+        uMap: { value: map },
+        uTime: { value: 0 },
+        uCool: { value: new Vector3().fromArray(star.face[0]) },
+        uHot: { value: new Vector3().fromArray(star.face[1]) },
+      },
       vertexShader: PLANET_VERT,
       fragmentShader: SUN_FRAG,
     });
     const sphere = new Mesh(this.geometry, this.material);
-    sphere.scale.setScalar(SUN.radius);
+    sphere.scale.setScalar(star.radius);
     this.group.add(sphere);
 
     this.corona = new SpriteMaterial({
       map: glow,
-      color: 0xffb060,
+      color: star.corona,
       blending: AdditiveBlending,
       transparent: true,
       depthWrite: false,
       toneMapped: false,
     });
     const corona = new Sprite(this.corona);
-    corona.scale.setScalar(SUN.radius * 6.5);
+    corona.scale.setScalar(star.radius * 5);
     corona.renderOrder = 3;
     this.group.add(corona);
 
     this.glare = new SpriteMaterial({
       map: flare,
-      color: 0xfff0d8,
+      color: star.glare,
       blending: AdditiveBlending,
       transparent: true,
       depthWrite: false,
@@ -82,7 +99,7 @@ export class Sun {
       opacity: 0.85,
     });
     const glare = new Sprite(this.glare);
-    glare.scale.setScalar(SUN.radius * 26);
+    glare.scale.setScalar(star.radius * 15);
     glare.renderOrder = 4;
     this.group.add(glare);
   }
