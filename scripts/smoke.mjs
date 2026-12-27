@@ -714,6 +714,78 @@ try {
     expect((await state()).hostiles === 0, 'hostiles were left behind');
   });
 
+  await step('sees a shuttle out past the raiders, and carries a passenger who minds the bumps', async () => {
+    // An empty hold and a clear contract list, so there is room for both.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.cargo = {};
+      game.save.missions = [];
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock to take the contracts', 60_000);
+    const board = page.locator('.overlay:not([hidden]) .panel-body');
+    await board.locator('.row', { hasText: 'Escort the' }).waitFor();
+    expect(/Meet her at the lane's edge/.test(await board.locator('.row', { hasText: 'Escort the' }).innerText()), 'the escort should say where to meet the shuttle');
+    await board.locator('.row', { hasText: 'Escort the' }).locator('.pill', { hasText: 'Accept' }).click();
+    await board.locator('.row', { hasText: 'Passage to' }).locator('.pill', { hasText: 'Accept' }).click();
+    const taken = await page.evaluate(() => window.vg18.save.missions.map((m) => ({ kind: m.kind, reward: m.reward, target: m.target, name: m.mark })));
+    const escort = taken.find((m) => m.kind === 'escort');
+    const passage = taken.find((m) => m.kind === 'passenger');
+    expect(escort && passage, `both contracts should be held, not ${JSON.stringify(taken)}`);
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight', 'did not launch');
+
+    // The shuttle waits at the edge of the lanes until the pilot comes alongside.
+    await until((s) => s.escort && s.escort.stage === 'waiting' && s.escort.name === escort.name, 'the shuttle is not waiting');
+    await page.locator('.marker', { hasText: `${escort.name} · waiting` }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the waiting shuttle should be marked'));
+    expect((await state()).hostiles === 0, 'nothing should come for a shuttle that has not set off');
+    const doneBefore = await page.evaluate(() => window.vg18.save.missionsDone);
+    await page.evaluate(() => window.vg18.debugEscort(900));
+    await until((s) => s.escort && s.escort.stage === 'under-way', 'the shuttle did not get under way');
+    // Raiders come for the shuttle, not for the pilot.
+    await until((s) => s.escort && s.escort.hunters >= 2, 'no raiders came for the shuttle', 30_000);
+    await until((s) => s.escort && s.escort.hull < 1, 'the raiders never touched the shuttle', 40_000);
+    await page.screenshot({ path: `${shots}smoke-escort.png` });
+    expect(/hull \d+%/.test(await page.locator('.missions').innerText()), 'the contract tracker should show the shuttle\'s hull');
+
+    // The passenger feels a hit.
+    expect((await state()).comfort[0] === 1, 'the passenger should start out content');
+    await page.evaluate(() => window.vg18.debugDamage(60));
+    await until((s) => s.comfort[0] < 0.9, 'the passenger did not mind being shot at');
+
+    // See the raiders off, both waves, and the shuttle jumps.
+    const creditsBefore = (await state()).credits;
+    for (let i = 0; i < 90 && (await state()).escort; i++) {
+      await page.evaluate(() => {
+        const game = window.vg18;
+        for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99_999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+      });
+      await wait(1000);
+    }
+    const after = await state();
+    expect(after.escort === null, 'the escort never ended');
+    expect((await page.evaluate(() => window.vg18.save.missionsDone)) === doneBefore + 1, 'the shuttle should have got away and the contract been paid');
+    expect(after.credits >= creditsBefore + escort.reward, `the escort should pay at least ${escort.reward}, not ${after.credits - creditsBefore}`);
+    expect(!(await page.evaluate(() => window.vg18.save.missions.some((m) => m.kind === 'escort'))), 'the escort contract should be closed');
+
+    // The passenger gets off where they were bound, and pays for the ride they had.
+    await page.evaluate((id) => window.vg18.debugTeleport(id, 1500), passage.target);
+    await until((s) => s.dockable === passage.target, 'docking was not offered where the passenger is bound');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked' && s.comfort.length === 0, 'the passenger did not get off', 60_000);
+    // Read the fare from the station's own word: docking somewhere new pays for the discovery as well.
+    const notes = await page.locator('.overlay:not([hidden]) .panel-body').innerText();
+    const fare = notes.match(/Passage to .+, comfort (\d+)%\. Paid ([\d,]+) cr/);
+    expect(fare, 'the station should say how the ride went and what it paid');
+    const paid = Number(fare[2].replace(/,/g, ''));
+    expect(Number(fare[1]) < 90 && paid < passage.reward && paid > passage.reward * 0.35, `a shaken passenger should pay less than the full ${passage.reward}, not ${paid} at comfort ${fare[1]}%`);
+    await page.screenshot({ path: `${shots}smoke-passenger.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight', 'did not launch again');
+  });
+
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {
     await page.evaluate(() => window.vg18.debugDamage(99_999));
     await until((s) => s.mode === 'dead', 'the ship survived');

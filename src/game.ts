@@ -25,14 +25,18 @@ import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { EventProps } from './world/eventprops';
+import { WardShip } from './world/wardship';
 import { PhotoScreen } from './ui/photo';
 import { COMMODITIES, decayPressure, marketDay } from './systems/economy';
 import { bestSales } from './systems/trade';
+import { ESCORT, escortLane, escortMeet, escortPay, EscortRun } from './systems/escort';
 import { EventDirector, EVENTS, POD_SCRAP, rescueReward, SCOOP_RANGE, type EventKind } from './systems/events';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
 import { Input } from './systems/input';
-import { addCargo, applyDeath, completeDeliveries, completeMission, discover, discoveryReward, tickMissions } from './systems/progress';
+import type { Mission } from './systems/missions';
+import { burn, comfortText, jolt, mood, MOOD_ARRIVAL, MOOD_WARNING, type Mood } from './systems/passengers';
+import { abandonMission, addCargo, applyDeath, completeDeliveries, completeMission, discover, discoveryReward, tickMissions } from './systems/progress';
 import { buildGates, Racing } from './systems/racing';
 import { frameDue, frameGap, SAVER_FPS } from './engine/pacing';
 import { AIM_CONE, clearSave, defaultSave, deviceStore, loadSave, writeSave, type KeyValueStore, type SaveData } from './systems/save';
@@ -42,7 +46,7 @@ import { MapScreen } from './ui/map';
 import { Menus } from './ui/menus';
 import { StationScreen } from './ui/station';
 import { Asteroids } from './world/asteroids';
-import { nearestSphere, routeAround, sunlightAt, type Sphere } from './world/bodies';
+import { nearestSphere, routeAround, segmentBlocked, sunlightAt, type Sphere } from './world/bodies';
 import { BODIES, navPointById, navPoints, POIS, RACES, stationPosition, STATIONS, SUN, type NavPoint } from './world/data';
 import { Planets } from './world/planets';
 import { Pois } from './world/pois';
@@ -243,6 +247,11 @@ export class Game {
   private heat = 0;
   private warnTimer = 0;
   private orbitDragged = 0;
+  /** The shuttle of an escort contract, and how its run is going. */
+  private ward!: WardShip;
+  private escort: EscortRun | null = null;
+  /** How each passenger was last seen to feel, so a change for the worse is said once. */
+  private readonly moods = new Map<string, Mood>();
   /** Flight school: the lessons, what the pilot has done this session, and how long the brief has been up. */
   private school!: School;
   private readonly facts: Facts = { turned: 0, speed: 0, maxSpeed: 1, docked: null, cruising: false, bought: 0, contracts: 0, refits: 0, mined: 0, kills: 0, races: 0 };
@@ -334,6 +343,7 @@ export class Game {
     this.fx = new Effects(r.nearScene, glow, profile.dustCount, r.pixelRatio);
     this.traffic = new Traffic(r.nearScene, this.assets, this.stations, this.fx, 8);
     this.eventProps = new EventProps(r.nearScene, this.assets, glow);
+    this.ward = new WardShip(r.nearScene, this.assets);
     this.events = new EventDirector(this.rng);
 
     progress(0.9, 'Fuelling your ship');
@@ -344,6 +354,7 @@ export class Game {
       onEnemyDestroyed: (enemy) => this.enemyDestroyed(enemy),
       onAbility: (cue, at) => this.audio.ability(cue, at.distanceTo(this.player.state.position)),
       onMissileInbound: () => this.missileInbound(),
+      onWardHit: (damage) => this.wardHit(damage),
       onMissileFooled: () => {
         this.hud.toast('Missile fooled', 'good');
         this.audio.chime();
@@ -840,11 +851,16 @@ export class Game {
     this.racing.abort('Docked');
     const notes = [...extraNotes];
     const standingBefore = { ...save.standing };
+    // Docking with a shuttle still out there is walking away from it.
+    const left = this.abandonEscort();
+    if (left) notes.push(left);
     for (const mission of completeDeliveries(save, station.def.id)) {
-      notes.push(`Delivered: ${mission.title}. Paid ${credits(mission.reward)}.`);
+      if (mission.kind === 'passenger') notes.push(`${MOOD_ARRIVAL[mood(mission.comfort)]}: ${mission.title}, comfort ${comfortText(mission.comfort)}. Paid ${credits(mission.reward)}.`);
+      else notes.push(`Delivered: ${mission.title}. Paid ${credits(mission.reward)}.`);
+      this.moods.delete(mission.id);
     }
     notes.push(...this.promotionLines(standingBefore));
-    if (notes.length > extraNotes.length) this.voice.say('contract');
+    if (notes.length > extraNotes.length + (left ? 1 : 0)) this.voice.say('contract');
     save.station = station.def.id;
     this.facts.docked = station.def.id;
     this.snapshotKit();
@@ -1333,6 +1349,8 @@ export class Game {
     // --- Combat, racing ------------------------------------------------------
     this.combat.firePlayer(p, dt, input.fire && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
+    this.updateEscort(dt);
+    if (state.boosting) this.ride((comfort) => burn(comfort, dt));
     this.racing.update(dt, state.position, save.raceBest);
     if (this.racing.active) this.ghost.update(this.racing.elapsed, this.renderer.camera.position, dt);
 
@@ -1491,6 +1509,8 @@ export class Game {
     p.shield -= absorbed;
     p.hull -= amount - absorbed;
     p.sinceHit = 0;
+    // Passengers feel every knock. (Not the slow cooking of flying too near the sun, which is warned of.)
+    if (!silent) this.ride((comfort) => jolt(comfort, amount));
     if (!silent) {
       this.cameraRig.shake(Math.min(0.7, 0.15 + amount / 60));
       this.hud.flashDamage();
@@ -1577,6 +1597,9 @@ export class Game {
     const lines = [`Insurance excess: ${credits(result.fee)}.`];
     if (result.lostCargo > 0) lines.push(`${result.lostCargo} units of cargo lost.`);
     for (const mission of result.failed) lines.push(`Contract failed: ${mission.title}.`);
+    const left = this.abandonEscort();
+    if (left) lines.push(left);
+    this.moods.clear();
     this.writeSave();
     this.combat.clear();
     this.endEvent();
@@ -1664,6 +1687,120 @@ export class Game {
     if (this.flareHinted) return;
     this.flareHinted = true;
     this.hud.toast('A flare only fools a missile that is close. Tap Flare when the button lights up.', 'info', 7000);
+  }
+
+  private missionDetail(m: Mission): string {
+    if (m.kind === 'courier') return duration(m.timeLeft);
+    if (m.kind === 'survey') return this.surveyProgress.has(m.id) ? `scanning ${Math.round(((this.surveyProgress.get(m.id) ?? 0) / 6) * 100)}%` : '';
+    if (m.kind === 'passenger') return `comfort ${comfortText(m.comfort)}`;
+    if (m.kind === 'escort') {
+      const run = this.escort;
+      if (!run || run.missionId !== m.id) return '';
+      return run.stage === 'waiting' ? 'waiting' : `hull ${Math.round(run.hullLeft * 100)}%`;
+    }
+    return '';
+  }
+
+  /** Changes every passenger's comfort, and says so once when one's mood turns for the worse. */
+  private ride(change: (comfort: number) => number): void {
+    for (const mission of this.save.missions) {
+      if (mission.kind !== 'passenger') continue;
+      const before = this.moods.get(mission.id) ?? mood(mission.comfort);
+      mission.comfort = change(mission.comfort);
+      const now = mood(mission.comfort);
+      this.moods.set(mission.id, now);
+      if (now !== before && MOOD_WARNING[now]) this.hud.toast(MOOD_WARNING[now], 'bad', 4000);
+    }
+  }
+
+  /** Puts the shuttle of an escort contract out at the edge of the lanes, to wait for the pilot. */
+  private tendEscort(): void {
+    const mission = this.save.missions.find((m) => m.kind === 'escort');
+    if (this.escort && (!mission || mission.id !== this.escort.missionId)) this.endEscort();
+    if (!mission || this.escort) return;
+    const from = this.stations.byId(mission.from);
+    if (!from) return;
+    const bound = this.stations.byId(mission.target);
+    const lane = escortLane(from.position, bound ? bound.position : tmpA.copy(from.position).multiplyScalar(2), segmentBlocked, tmpB);
+    this.escort = new EscortRun(mission.id, mission.mark || 'shuttle');
+    this.ward.place(escortMeet(from.position, lane, tmpC), lane);
+  }
+
+  private updateEscort(dt: number): void {
+    const run = this.escort;
+    if (!run) return;
+    const ward = this.ward;
+    const save = this.save;
+    const state = this.player.state;
+    const out = run.update(dt, state.position.distanceTo(ward.state.position), state.cruising, save.kills);
+    ward.update(dt, this.time, run.stage === 'under-way' ? ESCORT.speed : 0);
+    if (out.type === 'started') {
+      this.combat.ward = ward;
+      this.hud.toast(`The ${run.name} is under way. Stay with her to the jump point.`, 'info', 5000);
+      this.audio.chime();
+    } else if (out.type === 'ambush') {
+      // They come in from ahead and to one side, so there is a moment to meet them.
+      const rng = this.rng;
+      const at = tmpA.copy(ward.state.position).addScaledVector(ward.lane, ESCORT.ahead);
+      at.add(tmpB.set(rng.gauss(), rng.gauss() * 0.4, rng.gauss()).normalize().multiplyScalar(800));
+      this.combat.spawnHunters(at, out.ships, Math.min(3, Math.floor(save.kills / 8)));
+      this.announce('pirate', out.wave === 0 ? `Raiders are going for the ${run.name}. Hit them and they turn on you` : `More raiders, going for the ${run.name}`);
+    } else if (out.type === 'away') {
+      const mission = save.missions.find((m) => m.id === run.missionId);
+      if (mission) {
+        const unmarked = out.hull >= ESCORT.bonusAbove;
+        mission.reward = escortPay(mission.reward, out.hull);
+        const done = completeMission(save, mission.id);
+        if (done) {
+          this.hud.toast(`The ${run.name} is away${unmarked ? ', barely scratched' : ''} · +${credits(done.reward)}`, 'good', 6000);
+          this.hud.setCredits(save.credits);
+          this.voice.say('contract');
+          this.audio.chime();
+        }
+      }
+      // Jump to cruise: a flash, and she is gone.
+      this.fx.puff(ward.state.position, 70, 0.45, 0x9ad0ff, ward.state.velocity);
+      this.endEscort();
+      this.writeSave();
+    }
+  }
+
+  /** A raider's shot has landed on the shuttle. */
+  private wardHit(damage: number): void {
+    const run = this.escort;
+    if (!run) return;
+    const quiet = !run.underFire;
+    if (run.hit(damage)) {
+      const ward = this.ward;
+      const d = ward.state.position.distanceTo(this.player.state.position);
+      this.fx.detonate(ward.state.position, ward.radius, ward.state.velocity, 14, 0xe6e8ea);
+      this.audio.explosion(true, d);
+      abandonMission(this.save, run.missionId);
+      this.hud.toast(`The ${run.name} is lost. Contract failed.`, 'bad', 6000);
+      this.endEscort();
+      this.writeSave();
+    } else if (quiet) {
+      this.hud.toast(`The ${run.name} is taking fire`, 'bad');
+    }
+  }
+
+  /** Puts the shuttle away. The contract, if still held, is untouched: she will be waiting again. */
+  private endEscort(): void {
+    this.escort = null;
+    this.combat.ward = null;
+    this.ward.hide();
+  }
+
+  /**
+   * The pilot has docked or been lost. A shuttle still waiting will wait; one already under way
+   * has been left to the raiders, and the contract goes with it. Returns the line to say so.
+   */
+  private abandonEscort(): string {
+    const run = this.escort;
+    const left = run !== null && run.stage === 'under-way';
+    if (left) abandonMission(this.save, run.missionId);
+    this.endEscort();
+    return left ? `Contract failed: the ${run.name} was left to the raiders.` : '';
   }
 
   /** Passes the lesson in hand if the pilot has just done it. */
@@ -1839,6 +1976,7 @@ export class Game {
         break;
       }
     }
+    this.tendEscort();
     for (const mission of [...save.missions]) {
       const target = navPointById(mission.target);
       if (!target) continue;
@@ -1954,8 +2092,14 @@ export class Game {
     if (this.ghost.showing) hud.marker(camera, this.ghost.position, 'ghost', '', pos.distanceTo(this.ghost.position), false);
     const nav = this.nav;
     if (nav && !gate) hud.marker(camera, nav.pos, 'nav', nav.name, Math.max(0, pos.distanceTo(nav.pos) - nav.radius), true);
+    const run = this.escort;
+    if (run && this.ward.showing) {
+      const at = this.ward.state.position;
+      hud.marker(camera, at, 'mission', run.stage === 'waiting' ? `${run.name} · waiting` : `${run.name} ${Math.round(run.hullLeft * 100)}%`, pos.distanceTo(at), true);
+    }
     for (const mission of this.save.missions) {
-      if (nav && mission.target === nav.id) continue;
+      // An escort is flown beside the shuttle, not to where the shuttle is bound.
+      if (mission.kind === 'escort' || (nav && mission.target === nav.id)) continue;
       const point = navPointById(mission.target);
       if (point) hud.marker(camera, point.pos, 'mission', point.name, pos.distanceTo(point.pos), false);
     }
@@ -2063,9 +2207,14 @@ export class Game {
     hud.setMissions(
       this.save.missions.map((m) => ({
         title: m.title,
-        detail: m.kind === 'courier' ? duration(m.timeLeft) : m.kind === 'survey' && this.surveyProgress.has(m.id) ? `scanning ${Math.round(((this.surveyProgress.get(m.id) ?? 0) / 6) * 100)}%` : '',
-        // Worth screen space only while it needs attention: a deadline closing in, or a scan under way.
-        urgent: (m.kind === 'courier' && m.timeLeft < 120) || (m.kind === 'survey' && this.surveyProgress.has(m.id)),
+        detail: this.missionDetail(m),
+        // Worth screen space only while it needs attention: a deadline closing in, a scan or an escort
+        // under way, a passenger who is not enjoying the trip.
+        urgent:
+          (m.kind === 'courier' && m.timeLeft < 120) ||
+          (m.kind === 'survey' && this.surveyProgress.has(m.id)) ||
+          (m.kind === 'escort' && this.escort?.stage === 'under-way') ||
+          (m.kind === 'passenger' && m.comfort < 0.7),
       })),
     );
 
@@ -2096,6 +2245,23 @@ export class Game {
   // ===========================================================================
   // Debug / test hooks (used by the automated smoke test; harmless in play)
   // ===========================================================================
+
+  /** Moves the ship alongside the waiting shuttle of an escort contract. */
+  debugEscort(gap = 900, above = 60): boolean {
+    this.tendEscort();
+    if (!this.escort) return false;
+    const p = this.player;
+    const ward = this.ward;
+    p.state.position.copy(ward.state.position).addScaledVector(ward.lane, -gap).add(tmpA.set(0, above, 0));
+    p.state.quaternion.copy(ward.state.quaternion);
+    p.state.forward.copy(ward.lane);
+    p.state.velocity.copy(ward.lane).multiplyScalar(ESCORT.speed);
+    p.state.angular.set(0, 0, 0);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    this.cameraRig.reset(p.state);
+    return true;
+  }
 
   /** Moves the ship next to a nav point, facing it. */
   debugTeleport(id: string, gap = 0): boolean {
@@ -2131,6 +2297,8 @@ export class Game {
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
+      escort: this.escort ? { stage: this.escort.stage, hull: this.escort.hullLeft, progress: this.escort.progress, name: this.escort.name, hunters: this.combat.enemies.filter((enemy) => enemy.huntsWard).length } : null,
+      comfort: this.save.missions.filter((m) => m.kind === 'passenger').map((m) => m.comfort),
       ghost: this.ghost.showing,
       ghosts: Object.keys(this.save.raceGhost),
       raceBest: { ...this.save.raceBest },

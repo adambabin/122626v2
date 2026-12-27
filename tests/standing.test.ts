@@ -10,7 +10,7 @@ import { defaultSave, sanitizeSave } from '../src/systems/save';
 import { computeStats } from '../src/ship/parts';
 import { promotions, tradeEdge } from '../src/systems/standing';
 
-const JOB: Mission = { id: 'm1', kind: 'delivery', title: 'Freight', text: '', from: 'meridia-orbital', target: 'x', reward: 1000, cargo: 2, timeLeft: 0, mark: '' };
+const JOB: Mission = { id: 'm1', kind: 'delivery', title: 'Freight', text: '', from: 'meridia-orbital', target: 'x', reward: 1000, cargo: 2, timeLeft: 0, mark: '', comfort: 1 };
 
 describe('standing', () => {
   it('starts everyone as a stranger with no favours', () => {

@@ -8,7 +8,7 @@ import { markBrief, markName, TERRITORIES } from './factions';
  * time passes, and needs no storage beyond the missions you actually accept.
  */
 
-export type MissionKind = 'delivery' | 'courier' | 'bounty' | 'survey';
+export type MissionKind = 'delivery' | 'courier' | 'bounty' | 'survey' | 'passenger' | 'escort';
 
 export interface Mission {
   id: string;
@@ -24,13 +24,17 @@ export interface Mission {
   cargo: number;
   /** Seconds remaining for timed contracts; 0 = no deadline. */
   timeLeft: number;
-  /** Bounty only: the pilot to hunt down. */
+  /** Bounty: the pilot to hunt down. Escort: the shuttle's name. */
   mark: string;
+  /** Passenger only: how the ride is going, 1 down to 0. The fare follows it. */
+  comfort: number;
 }
 
 export const MAX_ACTIVE_MISSIONS = 3;
 
 const FREIGHT = ['machine parts', 'seed stock', 'reactor shielding', 'medical scanners', 'survey drones', 'coolant', 'hull plating', 'water filters'];
+const TRAVELLERS = ['A survey geologist', 'A pair of reactor engineers', 'A station doctor', 'A Guild auditor', 'A retired pilot', 'A composer and her instruments', 'A newly qualified navigator'];
+const SHUTTLES = ['Marigold', 'Tern', 'Brightwater', 'Sparrowhawk', 'Longreach', 'Juniper', 'Calliope', 'Early Frost'];
 const PARCELS = ['an encrypted data core', 'a diplomatic pouch', 'a transplant organ', 'prototype firmware', 'a sealed evidence case', 'a rare vintage'];
 
 function distanceBetween(station: StationDef, targetId: string): number {
@@ -45,9 +49,9 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
   const rng = new Rng(hashString(`${station.id}:board:${day}`));
   const others = STATIONS.filter((s) => s.id !== station.id);
   const offers: Mission[] = [];
-  const add = (mission: Omit<Mission, 'id' | 'from'>) => {
+  const add = (mission: Omit<Mission, 'id' | 'from' | 'comfort'>) => {
     const id = `${station.id}:${day}:${offers.length}`;
-    offers.push({ ...mission, id, from: station.id });
+    offers.push({ ...mission, id, from: station.id, comfort: 1 });
   };
 
   for (let i = 0; i < 2; i++) {
@@ -117,6 +121,38 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
     });
   }
 
+  // New kinds are added after the old ones, so the rest of a day's board is as it always was.
+  {
+    const dest = rng.pick(others);
+    const seats = rng.int(1, 3);
+    const distance = distanceBetween(station, dest.id);
+    add({
+      kind: 'passenger',
+      title: `Passage to ${dest.name}`,
+      text: `${rng.pick(TRAVELLERS)} wants a quiet ride to ${dest.name}. Hits and hard burns spoil the fare; a smooth trip is tipped. Needs ${seats} free cargo space.`,
+      target: dest.id,
+      reward: round50(400 + distance * 0.0024 + seats * 70),
+      cargo: seats,
+      timeLeft: 0,
+      mark: '',
+    });
+  }
+
+  {
+    const dest = rng.pick(others);
+    const shuttle = rng.pick(SHUTTLES);
+    add({
+      kind: 'escort',
+      title: `Escort the ${shuttle} out`,
+      text: `The shuttle ${shuttle} is leaving for ${dest.name}, and raiders have been seen off the lanes. Meet her at the lane's edge and keep them off her until she jumps. Pays a quarter more if she is barely scratched.`,
+      target: dest.id,
+      reward: round50(rng.range(850, 1250)),
+      cargo: 0,
+      timeLeft: 0,
+      mark: shuttle,
+    });
+  }
+
   return offers.filter((m) => !taken.has(m.id));
 }
 
@@ -126,7 +162,7 @@ export function missionCargo(missions: readonly Mission[]): number {
   return total;
 }
 
-const KINDS: readonly MissionKind[] = ['delivery', 'courier', 'bounty', 'survey'];
+const KINDS: readonly MissionKind[] = ['delivery', 'courier', 'bounty', 'survey', 'passenger', 'escort'];
 
 /** Validates a mission loaded from storage; returns null if it is unusable. */
 export function sanitizeMission(raw: unknown): Mission | null {
@@ -147,5 +183,6 @@ export function sanitizeMission(raw: unknown): Mission | null {
     cargo: Math.max(0, Math.round(finite(r.cargo, 0))),
     timeLeft: Math.max(0, finite(r.timeLeft, 0)),
     mark: typeof r.mark === 'string' ? r.mark.slice(0, 40) : '',
+    comfort: Math.max(0, Math.min(1, finite(r.comfort, 1))),
   };
 }

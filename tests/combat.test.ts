@@ -4,6 +4,7 @@ import { ShipState, stepFlight, type FlightEnv, type FlightInput } from '../src/
 import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 import { ShipAssets, ShipModel } from '../src/ship/shipmesh';
 import { Combat, MAX_ENEMIES, type AbilityCue, type CombatEvents, type Enemy, type PlayerCombatant } from '../src/systems/combat';
+import { ESCORT } from '../src/systems/escort';
 import { ENEMIES, FACTION_IDS, wingFor, type FactionId } from '../src/systems/factions';
 import { FLARE, SEEKER, wouldFool } from '../src/systems/flares';
 import { Effects } from '../src/systems/fx';
@@ -29,6 +30,8 @@ interface Tally {
   cues: Record<AbilityCue, number>;
   inbound: number;
   fooled: number;
+  wardHits: number;
+  wardDamage: number;
 }
 
 function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene: Scene } {
@@ -36,7 +39,7 @@ function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene
   const scene = new Scene();
   const assets = new ShipAssets(texture, null, texture);
   const fx = new Effects(scene, texture, 16, 1);
-  const tally: Tally = { shots: 0, playerShots: 0, hits: 0, damage: 0, drained: 0, kills: [], cues: { blink: 0, charge: 0, deflect: 0, spawn: 0, drain: 0 }, inbound: 0, fooled: 0 };
+  const tally: Tally = { shots: 0, playerShots: 0, hits: 0, damage: 0, drained: 0, kills: [], cues: { blink: 0, charge: 0, deflect: 0, spawn: 0, drain: 0 }, inbound: 0, fooled: 0, wardHits: 0, wardDamage: 0 };
   const events: CombatEvents = {
     onPlayerHit: (damage) => {
       tally.hits++;
@@ -60,6 +63,10 @@ function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene
     },
     onMissileFooled: () => {
       tally.fooled++;
+    },
+    onWardHit: (damage) => {
+      tally.wardHits++;
+      tally.wardDamage += damage;
     },
   };
   const rocks = { overlap: () => null } as unknown as Asteroids;
@@ -443,5 +450,107 @@ describe('enemy missiles and flares', () => {
     expect(seasoned.tally.inbound).toBeGreaterThan(0);
     // Not a barrage: each ship reloads for at least eleven seconds.
     expect(seasoned.tally.inbound).toBeLessThanOrEqual(wing.length * 4);
+  });
+});
+
+describe('raiders sent after a ship the pilot is protecting', () => {
+  /** A shuttle flying steadily down a lane, the pilot 700 off its beam, with raiders sent after it. */
+  function escort(count = 2) {
+    const a = arena();
+    const state = new ShipState();
+    const lane = a.player.state.forward.clone();
+    // Off to one side: a pilot sitting dead astern would be in the path of every shot that missed.
+    state.position.copy(a.player.state.position).add(new Vector3(700, 0, 0));
+    state.forward.copy(lane);
+    state.velocity.copy(lane).multiplyScalar(185);
+    const ward: PlayerCombatant = { state, stats: a.player.stats, model: a.player.model, radius: 12.75, energy: 0, alive: true };
+    a.combat.ward = ward;
+    const hunters = a.combat.spawnHunters(state.position.clone().addScaledVector(lane, ESCORT.ahead), count, 0);
+    const fly = (seconds: number) => {
+      for (let t = 0; t < seconds; t += DT) {
+        state.position.addScaledVector(state.velocity, DT);
+        // The pilot keeps station behind it and does nothing else.
+        a.player.state.position.addScaledVector(state.velocity, DT);
+        a.combat.update(DT, a.player);
+      }
+    };
+    return { a, ward, hunters, fly };
+  }
+
+  it('go for the shuttle and leave the pilot alone', () => {
+    const { a, hunters, fly } = escort();
+    expect(hunters).toHaveLength(2);
+    expect(hunters.every((enemy) => enemy.huntsWard && enemy.faction === 'pirate')).toBe(true);
+    fly(40);
+    expect(a.tally.wardHits).toBeGreaterThan(8);
+    expect(a.tally.wardDamage).toBeGreaterThan(50);
+    // Nothing is aimed at the pilot. A stray shot may still find them.
+    expect(a.tally.hits).toBeLessThan(a.tally.wardHits / 8);
+  });
+
+  it('would finish a shuttle left to them, but not in the first few seconds', () => {
+    const { a, fly } = escort();
+    fly(3);
+    // They arrive out of range: a moment to get among them before a shot lands.
+    expect(a.tally.wardDamage).toBe(0);
+    fly(9);
+    // The first pass leaves the bonus within reach.
+    expect(a.tally.wardDamage).toBeLessThan(ESCORT.hull * (1 - ESCORT.bonusAbove));
+    fly(48);
+    // A minute unanswered is more than a shuttle's hull can take.
+    expect(a.tally.wardDamage).toBeGreaterThan(ESCORT.hull);
+  });
+
+  it('turn on the pilot the moment the pilot hurts them', () => {
+    const { a, hunters, fly } = escort();
+    fly(6);
+    const hurt = hunters[0]!;
+    const wound = (a.combat as unknown as { damageEnemy(enemy: Enemy, amount: number, shot: Vector3 | null, at: Vector3): boolean }).damageEnemy.bind(a.combat);
+    expect(wound(hurt, 5, null, hurt.position)).toBe(false);
+    expect(hurt.huntsWard).toBe(false);
+    expect(hunters[1]!.huntsWard).toBe(true);
+    const before = a.tally.hits;
+    fly(40);
+    // The one that was shot comes for the pilot; the other carries on with the shuttle.
+    expect(a.tally.hits).toBeGreaterThan(before);
+    expect(hunters[1]!.huntsWard).toBe(true);
+  });
+
+  it('come for the pilot once the shuttle is gone', () => {
+    const { a, ward, hunters, fly } = escort();
+    fly(5);
+    ward.alive = false;
+    a.combat.ward = null;
+    const wardHits = a.tally.wardHits;
+    fly(40);
+    expect(hunters.every((enemy) => !enemy.huntsWard)).toBe(true);
+    expect(a.tally.wardHits).toBe(wardHits);
+    expect(a.tally.hits).toBeGreaterThan(0);
+  });
+
+  it('carry no missiles for a shuttle, however seasoned', () => {
+    const a = arena();
+    const state = new ShipState();
+    state.position.copy(ahead(a.player, 600));
+    a.combat.ward = { state, stats: a.player.stats, model: a.player.model, radius: 12.75, energy: 0, alive: true };
+    const hunters = a.combat.spawnHunters(ahead(a.player, 2600), 3, 3);
+    expect(hunters.some((enemy) => enemy.armed)).toBe(true);
+    run(a, 40);
+    expect(a.tally.inbound).toBe(0);
+    expect(a.combat.inbound).toBe(0);
+  });
+
+  it('never have their shots land on the pilot\'s own side by the pilot\'s hand', () => {
+    // The pilot's shots pass through the shuttle: no friendly fire to punish a crowded fight.
+    const a = arena();
+    const state = new ShipState();
+    state.position.copy(ahead(a.player, 300));
+    a.combat.ward = { state, stats: a.player.stats, model: a.player.model, radius: 12.75, energy: 0, alive: true };
+    for (let t = 0; t < 3; t += DT) {
+      a.combat.firePlayer(a.player, DT, true);
+      a.combat.update(DT, a.player);
+    }
+    expect(a.tally.playerShots).toBeGreaterThan(3);
+    expect(a.tally.wardHits).toBe(0);
   });
 });

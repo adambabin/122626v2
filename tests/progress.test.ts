@@ -40,7 +40,7 @@ function statsWith(save: SaveData) {
 }
 
 function mission(overrides: Partial<Mission> = {}): Mission {
-  return { id: 'test:0:0', kind: 'delivery', title: 'Freight', text: '', from: 'meridia-orbital', target: 'dustport', reward: 1000, cargo: 2, timeLeft: 0, mark: '', ...overrides };
+  return { id: 'test:0:0', kind: 'delivery', title: 'Freight', text: '', from: 'meridia-orbital', target: 'dustport', reward: 1000, cargo: 2, timeLeft: 0, mark: '', comfort: 1, ...overrides };
 }
 
 describe('cargo hold', () => {
@@ -412,12 +412,60 @@ describe('contracts', () => {
     expect(save.credits).toBe(before + 1200);
   });
 
-  it('docking never completes bounties or surveys', () => {
+  it('docking never completes bounties, surveys or escorts', () => {
     const save = defaultSave();
-    save.missions = [mission({ id: 'hunt', kind: 'bounty', target: 'dustport', cargo: 0 }), mission({ id: 'scan', kind: 'survey', target: 'dustport', cargo: 0 })];
+    save.missions = [
+      mission({ id: 'hunt', kind: 'bounty', target: 'dustport', cargo: 0 }),
+      mission({ id: 'scan', kind: 'survey', target: 'dustport', cargo: 0 }),
+      mission({ id: 'guard', kind: 'escort', target: 'dustport', cargo: 0, mark: 'Tern' }),
+    ];
     expect(completeDeliveries(save, 'dustport')).toEqual([]);
-    expect(save.missions).toHaveLength(2);
+    expect(save.missions).toHaveLength(3);
     expect(save.credits).toBe(defaultSave().credits);
+  });
+
+  it('a passenger gets off where they were bound and pays by how the ride went', () => {
+    for (const [comfort, paid] of [
+      [1, 1150],
+      [0.5, 680],
+      [0, 350],
+    ] as const) {
+      const save = defaultSave();
+      save.missions = [mission({ id: 'ride', kind: 'passenger', target: 'dustport', reward: 1000, cargo: 2, comfort })];
+      const before = save.credits;
+      expect(completeDeliveries(save, 'anvil')).toEqual([]);
+      const done = completeDeliveries(save, 'dustport');
+      expect(done).toHaveLength(1);
+      // The contract comes back showing what was actually paid.
+      expect(done[0]!.reward).toBe(paid);
+      expect(save.credits).toBe(before + paid);
+      expect(save.missions).toEqual([]);
+      expect(save.missionsDone).toBe(1);
+    }
+  });
+
+  it('a passenger takes up room in the hold until they get off', () => {
+    const save = defaultSave();
+    const stats = statsOf(save);
+    const ride = mission({ id: 'ride', kind: 'passenger', target: 'dustport', cargo: 3 });
+    const free = freeCargo(save, stats);
+    expect(acceptMission(save, ride, stats)).toBe('ok');
+    expect(freeCargo(save, stats)).toBe(free - 3);
+    completeDeliveries(save, 'dustport');
+    expect(freeCargo(save, stats)).toBe(free);
+  });
+
+  it('only one escort can be held at a time', () => {
+    const save = defaultSave();
+    const stats = statsOf(save);
+    expect(acceptMission(save, mission({ id: 'one', kind: 'escort', cargo: 0, mark: 'Tern' }), stats)).toBe('ok');
+    expect(acceptMission(save, mission({ id: 'two', kind: 'escort', cargo: 0, mark: 'Juniper' }), stats)).toBe('busy');
+    expect(save.missions.map((m) => m.id)).toEqual(['one']);
+    // Other work is still open to the pilot.
+    expect(acceptMission(save, mission({ id: 'three', kind: 'bounty', cargo: 0 }), stats)).toBe('ok');
+    // And once the shuttle is seen off, another can be taken.
+    completeMission(save, 'one');
+    expect(acceptMission(save, mission({ id: 'two', kind: 'escort', cargo: 0, mark: 'Juniper' }), stats)).toBe('ok');
   });
 
   it('courier clocks run down and expire without payment', () => {
@@ -488,11 +536,13 @@ describe('losing the ship', () => {
       mission({ id: 'freight', kind: 'delivery' }),
       mission({ id: 'rush', kind: 'courier', cargo: 0, timeLeft: 50 }),
       mission({ id: 'hunt', kind: 'bounty', cargo: 0 }),
+      mission({ id: 'ride', kind: 'passenger', cargo: 1 }),
     ];
     const result = applyDeath(save);
     expect(result.lostCargo).toBe(5);
     expect(result.fee).toBe(800);
-    expect(result.failed.map((m) => m.id).sort()).toEqual(['freight', 'rush']);
+    // The passenger took to an escape pod; they will not be paying.
+    expect(result.failed.map((m) => m.id).sort()).toEqual(['freight', 'ride', 'rush']);
     expect(save.cargo).toEqual({});
     expect(save.credits).toBe(7200);
     expect(save.missions.map((m) => m.id)).toEqual(['hunt']);

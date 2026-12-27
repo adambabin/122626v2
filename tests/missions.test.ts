@@ -34,12 +34,59 @@ describe('generateBoard', () => {
     expect(stations.size).toBe(STATIONS.length);
   });
 
-  it('offers two freight runs, a courier job, a bounty and a survey', () => {
+  it('offers two freight runs, a courier job, a bounty, a survey, a passenger and an escort', () => {
     for (const station of STATIONS) {
       const kinds = generateBoard(station, 9, NONE).map((m) => m.kind);
-      expect(kinds).toEqual(['delivery', 'delivery', 'courier', 'bounty', 'survey']);
+      expect(kinds).toEqual(['delivery', 'delivery', 'courier', 'bounty', 'survey', 'passenger', 'escort']);
     }
     expect(MAX_ACTIVE_MISSIONS).toBeGreaterThanOrEqual(1);
+  });
+
+  it('offers passage for a traveller who takes up room and starts out content', () => {
+    for (const station of STATIONS) {
+      for (const day of DAYS) {
+        const passage = generateBoard(station, day, NONE).find((m) => m.kind === 'passenger')!;
+        expect(passage.title).toMatch(/^Passage to /);
+        expect(passage.target).not.toBe(station.id);
+        expect(STATIONS.some((s) => s.id === passage.target)).toBe(true);
+        expect(passage.cargo).toBeGreaterThanOrEqual(1);
+        expect(passage.cargo).toBeLessThanOrEqual(3);
+        expect(passage.comfort).toBe(1);
+        expect(passage.timeLeft).toBe(0);
+        expect(passage.text).toMatch(/quiet ride/);
+        expect(passage.text.length).toBeLessThanOrEqual(240);
+        // Better paid than hauling the same amount of freight the same way, since it can be spoiled.
+        expect(passage.reward).toBeGreaterThanOrEqual(450);
+        expect(passage.reward % 50).toBe(0);
+      }
+    }
+  });
+
+  it('offers an escort for a named shuttle leaving that station', () => {
+    const names = new Set<string>();
+    for (const station of STATIONS) {
+      for (const day of DAYS) {
+        const escort = generateBoard(station, day, NONE).find((m) => m.kind === 'escort')!;
+        expect(escort.mark.length).toBeGreaterThan(2);
+        names.add(escort.mark);
+        expect(escort.title).toBe(`Escort the ${escort.mark} out`);
+        expect(escort.text).toContain(escort.mark);
+        expect(escort.text.length).toBeLessThanOrEqual(240);
+        expect(escort.target).not.toBe(station.id);
+        expect(STATIONS.some((s) => s.id === escort.target)).toBe(true);
+        expect(escort.cargo).toBe(0);
+        expect(escort.reward).toBeGreaterThanOrEqual(850);
+        expect(escort.reward).toBeLessThanOrEqual(1250);
+      }
+    }
+    expect(names.size).toBeGreaterThan(4);
+  });
+
+  it('leaves the rest of a day\'s board as it was before passengers and escorts', () => {
+    // Offers are numbered in order, and the new kinds come last.
+    const board = generateBoard(stationById('meridia-orbital'), 3, NONE);
+    expect(board.map((m) => m.id)).toEqual([0, 1, 2, 3, 4, 5, 6].map((i) => `meridia-orbital:3:${i}`));
+    expect(board.slice(0, 5).map((m) => m.kind)).toEqual(['delivery', 'delivery', 'courier', 'bounty', 'survey']);
   });
 
   it('gives every offer a unique id tied to its station and day', () => {
@@ -90,7 +137,8 @@ describe('generateBoard', () => {
         expect(mission.text).toContain(target!.name);
         // Aliens are not given pirate names, nor pirates alien ones.
         expect(/^(Broodmother|Warden|The) /.test(mission.mark)).toBe(faction !== 'pirate');
-      } else {
+      } else if (mission.kind !== 'escort') {
+        // Only a bounty names a pilot. (An escort names its shuttle, checked with the escorts.)
         expect(mission.mark).toBe('');
       }
       if (mission.kind === 'survey') {
@@ -129,9 +177,9 @@ describe('generateBoard', () => {
     }
   });
 
-  it('only freight takes cargo space, and never more than the starter ship holds', () => {
+  it('only freight and passengers take cargo space, and never more than the starter ship holds', () => {
     everyBoard((mission) => {
-      if (mission.kind === 'delivery') {
+      if (mission.kind === 'delivery' || mission.kind === 'passenger') {
         expect(Number.isInteger(mission.cargo)).toBe(true);
         expect(mission.cargo).toBeGreaterThanOrEqual(1);
         expect(mission.cargo).toBeLessThanOrEqual(stock.cargo);
@@ -162,8 +210,9 @@ describe('missionCargo', () => {
   it('sums the space contracts occupy', () => {
     expect(missionCargo([])).toBe(0);
     const board = generateBoard(stationById('meridia-orbital'), 1, NONE);
-    expect(missionCargo(board)).toBe(board[0]!.cargo + board[1]!.cargo);
-    expect(missionCargo(board.slice(2))).toBe(0);
+    const passage = board.find((m) => m.kind === 'passenger')!;
+    expect(missionCargo(board)).toBe(board[0]!.cargo + board[1]!.cargo + passage.cargo);
+    expect(missionCargo(board.slice(2, 5))).toBe(0);
   });
 });
 
@@ -215,7 +264,18 @@ describe('sanitizeMission', () => {
   it('returns a copy with only the known fields', () => {
     const raw = { ...valid(), bonus: 1_000_000, __proto__: { evil: true } };
     const mission = sanitizeMission(raw)!;
-    expect(Object.keys(mission).sort()).toEqual(['cargo', 'from', 'id', 'kind', 'mark', 'reward', 'target', 'text', 'timeLeft', 'title']);
+    expect(Object.keys(mission).sort()).toEqual(['cargo', 'comfort', 'from', 'id', 'kind', 'mark', 'reward', 'target', 'text', 'timeLeft', 'title']);
     expect(mission).not.toBe(raw);
+  });
+
+  it('keeps a passenger\'s comfort, mends a broken one, and gives old saves a full one', () => {
+    expect(sanitizeMission({ ...valid(), kind: 'passenger', comfort: 0.42 })!.comfort).toBe(0.42);
+    expect(sanitizeMission({ ...valid(), kind: 'passenger', comfort: 7 })!.comfort).toBe(1);
+    expect(sanitizeMission({ ...valid(), kind: 'passenger', comfort: -1 })!.comfort).toBe(0);
+    expect(sanitizeMission({ ...valid(), kind: 'passenger', comfort: 'fine' })!.comfort).toBe(1);
+    // A contract saved before passengers existed.
+    const { comfort: _none, ...old } = valid();
+    expect(sanitizeMission(old)!.comfort).toBe(1);
+    expect(sanitizeMission({ ...valid(), kind: 'escort', mark: 'Tern' })!.kind).toBe('escort');
   });
 });

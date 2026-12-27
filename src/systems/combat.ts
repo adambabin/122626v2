@@ -91,6 +91,8 @@ export interface CombatEvents {
   onMissileInbound(from: Enemy | null): void;
   /** A flare has drawn a missile off. */
   onMissileFooled(): void;
+  /** A shot has landed on the ship under the pilot's protection. */
+  onWardHit(damage: number, at: Vector3): void;
 }
 
 type AiMode = 'approach' | 'attack' | 'break';
@@ -170,6 +172,8 @@ export class Enemy implements Target {
   /** Seconds until it may launch its next missile, and whether it carries any. */
   missileTimer = 0;
   readonly armed: boolean;
+  /** Sent after the ward rather than the pilot. Ends the moment the pilot hurts it. */
+  huntsWard = false;
   muzzle = 0;
   readonly wound = new DamageEmitter();
   readonly breakPoint = new Vector3();
@@ -332,6 +336,8 @@ export class Combat {
   private fireCooldown = 0;
   /** Half-angle, in radians, within which the player's shots are pulled onto the target. 0 turns aim help off. */
   aimCone = 0.13;
+  /** A ship under the pilot's protection. Raiders sent after it leave the pilot alone until the pilot hits them. */
+  ward: PlayerCombatant | null = null;
   /** How much harder the player's lasers bite rock (Mining Cutters); set by the game. */
   rockBite = 1;
   private muzzleIndex = 0;
@@ -435,6 +441,13 @@ export class Combat {
       enemy.cooldown = rng.range(0.5, 2);
       wing.push(enemy);
     }
+    return wing;
+  }
+
+  /** Raiders sent after the ward: they arrive around `center` and go for it, not the pilot. */
+  spawnHunters(center: Vector3, count: number, tier: number): Enemy[] {
+    const wing = this.spawnWing('pirate', center, tier, this.ward ? this.ward.state.position : center, { count });
+    for (const enemy of wing) enemy.huntsWard = true;
     return wing;
   }
 
@@ -700,6 +713,8 @@ export class Combat {
     enemy.shield -= absorbed;
     enemy.hull -= damage - absorbed;
     enemy.sinceHit = 0;
+    // Hurt by the pilot, a raider forgets the ward and comes for whoever shot it.
+    enemy.huntsWard = false;
     const blink = enemy.def.abilities.blink;
     if (blink && this.rng.chance(blink.onHit)) enemy.wantBlink = true;
     return enemy.hull <= 0;
@@ -850,7 +865,7 @@ export class Combat {
     }
 
     const launcher = def.abilities.missiles;
-    if (launcher && enemy.armed) {
+    if (launcher && enemy.armed && !enemy.huntsWard) {
       enemy.missileTimer -= dt;
       if (enemy.missileTimer <= 0 && player.alive && distance > 1) {
         const offNose = Math.acos(Math.max(-1, Math.min(1, toPlayer.dot(state.forward) / distance)));
@@ -1004,10 +1019,13 @@ export class Combat {
     this.beamsUsed = 0;
 
     // --- Enemies -----------------------------------------------------------
+    const ward = this.ward;
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const enemy = this.enemies[i];
       if (!enemy) continue;
-      this.updateEnemy(enemy, player, dt);
+      // With nothing left to hunt, a raider sent after the ward turns on the pilot for good.
+      if (enemy.huntsWard && !(ward && ward.alive)) enemy.huntsWard = false;
+      this.updateEnemy(enemy, enemy.huntsWard ? ward! : player, dt);
       if (enemy.farTime > 8) this.removeEnemy(enemy);
     }
 
@@ -1034,6 +1052,10 @@ export class Combat {
       } else if (!spent && player.alive && segmentHitsSphere(prev, cur, player.state.position, player.radius * 1.3 + this.boltSize[i]!)) {
         this.fx.spark(cur, 0xff7040, 1.2);
         this.events.onPlayerHit(damage, prev);
+        spent = true;
+      } else if (!spent && !mine && ward && ward.alive && segmentHitsSphere(prev, cur, ward.state.position, ward.radius * 1.2 + this.boltSize[i]!)) {
+        this.fx.spark(cur, 0xff7040, 1.6);
+        this.events.onWardHit(damage, cur);
         spent = true;
       }
 

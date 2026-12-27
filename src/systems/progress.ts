@@ -1,7 +1,8 @@
 import { MAX_UPGRADE, partById, upgradePrice, type ShipStats, type Slot, type UpgradeId } from '../ship/parts';
 import type { NavPoint, StationDef } from '../world/data';
 import { buyPrice, cargoUsed, pressureAt, pressureKey, PRESSURE_LIMIT, sellPrice } from './economy';
-import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from './missions';
+import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission, type MissionKind } from './missions';
+import { fare } from './passengers';
 import { MAX_MISSILES, type SaveData } from './save';
 import { GAINS, gainStanding, tradeEdge } from './standing';
 
@@ -124,9 +125,14 @@ export function restock(save: SaveData): number {
   return count;
 }
 
-export function acceptMission(save: SaveData, mission: Mission, stats: ShipStats): 'ok' | 'full' | 'cargo' | 'dup' {
+/** Contracts for something aboard: handed in on docking where they are bound, lost with the ship. */
+const CARRIED: ReadonlySet<MissionKind> = new Set<MissionKind>(['delivery', 'courier', 'passenger']);
+
+export function acceptMission(save: SaveData, mission: Mission, stats: ShipStats): 'ok' | 'full' | 'cargo' | 'dup' | 'busy' {
   if (save.missions.some((m) => m.id === mission.id) || save.taken.includes(mission.id)) return 'dup';
   if (save.missions.length >= MAX_ACTIVE_MISSIONS) return 'full';
+  // One shuttle at a time: a pilot cannot be alongside two.
+  if (mission.kind === 'escort' && save.missions.some((m) => m.kind === 'escort')) return 'busy';
   if (mission.cargo > freeCargo(save, stats)) return 'cargo';
   save.missions.push({ ...mission });
   save.taken.push(mission.id);
@@ -146,17 +152,19 @@ export function completeMission(save: SaveData, missionId: string): Mission | nu
   const index = save.missions.findIndex((m) => m.id === missionId);
   if (index < 0) return null;
   const [mission] = save.missions.splice(index, 1);
+  // A passenger pays by how the ride went. The contract is handed back showing what was paid.
+  if (mission!.kind === 'passenger') mission!.reward = fare(mission!.reward, mission!.comfort);
   save.credits += mission!.reward;
   save.missionsDone++;
   // The station that posted the work thinks better of the pilot; so does one that received freight.
   gainStanding(save.standing, mission!.from, GAINS.contract);
-  if ((mission!.kind === 'delivery' || mission!.kind === 'courier') && mission!.target !== mission!.from) gainStanding(save.standing, mission!.target, GAINS.delivered);
+  if (CARRIED.has(mission!.kind) && mission!.target !== mission!.from) gainStanding(save.standing, mission!.target, GAINS.delivered);
   return mission!;
 }
 
 /** Deliveries and courier runs that end at this station: handed in on docking. */
 export function completeDeliveries(save: SaveData, stationId: string): Mission[] {
-  const due = save.missions.filter((m) => (m.kind === 'delivery' || m.kind === 'courier') && m.target === stationId);
+  const due = save.missions.filter((m) => CARRIED.has(m.kind) && m.target === stationId);
   return due.map((m) => completeMission(save, m.id)).filter((m): m is Mission => m !== null);
 }
 
@@ -207,7 +215,7 @@ export function applyDeath(save: SaveData): { fee: number; lostCargo: number; fa
   const fee = Math.min(2000, Math.round(save.credits * 0.1));
   save.credits -= fee;
   // Freight went down with the ship; other contracts carry on.
-  const failed = save.missions.filter((m) => m.kind === 'delivery' || m.kind === 'courier');
+  const failed = save.missions.filter((m) => CARRIED.has(m.kind));
   save.missions = save.missions.filter((m) => !failed.includes(m));
   save.hull = 1;
   return { fee, lostCargo, failed };

@@ -38,6 +38,7 @@ import { navPointById, STATIONS, type StationDef } from '../world/data';
 import { cleanShipName, NAME_MAX, patternById, PATTERNS, randomShipName } from '../ship/livery';
 import { Rng } from '../engine/rng';
 import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
+import { comfortText } from '../systems/passengers';
 import type { SchoolView } from '../systems/school';
 import { iconText } from './icons';
 
@@ -328,7 +329,16 @@ export class StationScreen {
     const row = el('div', 'row');
     const text = el('div', 'grow');
     const target = navPointById(mission.target);
-    const extra = [mission.timeLeft > 0 ? `Time limit ${duration(mission.timeLeft)}` : '', mission.cargo ? `${mission.cargo} cargo` : '', target ? `→ ${target.name}` : ''].filter(Boolean).join(' · ');
+    // An escort is met off the station it was taken at, not where the shuttle is bound.
+    const where = mission.kind === 'escort' ? navPointById(mission.from) : target;
+    const extra = [
+      mission.timeLeft > 0 ? `Time limit ${duration(mission.timeLeft)}` : '',
+      mission.cargo ? `${mission.cargo} cargo` : '',
+      mission.kind === 'passenger' && mission.comfort < 1 ? `Comfort ${comfortText(mission.comfort)}` : '',
+      where ? (mission.kind === 'escort' ? `off ${where.name}` : `→ ${where.name}`) : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     add(text, el('div', 'name', mission.title), el('div', 'desc', mission.text), el('div', 'desc', extra));
     add(row, text, el('div', 'price', credits(mission.reward)));
     if (action) row.appendChild(action);
@@ -376,7 +386,8 @@ export class StationScreen {
       const accept = button('pill small', 'Accept', () => {
         const result = acceptMission(save, offer, this.host.stats());
         if (result === 'full') this.notes = ['You can only hold three contracts at once.'];
-        if (result === 'cargo') this.notes = ['Not enough free cargo space for that freight.'];
+        if (result === 'cargo') this.notes = [offer.kind === 'passenger' ? 'Not enough free cargo space for a cabin.' : 'Not enough free cargo space for that freight.'];
+        if (result === 'busy') this.notes = ['You already have a shuttle waiting on you. One escort at a time.'];
         this.act(result === 'ok');
       });
       body.appendChild(this.missionRow(offer, accept));
