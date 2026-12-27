@@ -591,6 +591,11 @@ export class Game {
       stats: () => this.player.stats,
       day: () => marketDay(this.save.playTime),
       shipChanged: () => this.shipChanged(),
+      previewShip: (config) => {
+        this.player.model.setConfig(config ?? this.save.ship);
+        // The ghost borrows the hull, and the old one went when the model was rebuilt.
+        this.ghost?.setHull(this.player.model.geo.hull);
+      },
       changed: () => {
         this.notePurchases();
         this.writeSave();
@@ -2493,6 +2498,11 @@ export class Game {
       flareCooldown: this.combat.flareCooldown,
       voice: { available: this.voice.available, enabled: this.voice.enabled, said: [...this.voice.log] },
       shipName: this.save.shipName,
+      frame: this.save.ship.frame ?? 'courier',
+      hangar: this.save.hangar.map((stored) => `${stored.ship.frame}@${stored.station}`),
+      hold: this.player.stats.cargo,
+      missiles: this.save.missiles,
+      topSpeed: Math.round(this.player.stats.maxSpeed),
       pattern: this.save.ship.pattern ?? 'plain',
       pressure: { ...this.save.pressure },
       wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),

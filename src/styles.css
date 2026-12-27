@@ -1708,6 +1708,31 @@ p {
   border-color: rgba(224, 151, 92, 0.6);
 }
 
+/* The hangar: a ship's row carries two buttons, stacked so the text keeps its room. */
+.hangar-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: calc(var(--u) * 0.6);
+  flex: none;
+}
+
+.hangar-actions .pill {
+  white-space: nowrap;
+}
+
+.hangar-actions .pill.on {
+  color: var(--accent);
+  border-color: rgba(111, 214, 255, 0.5);
+}
+
+.hangar-note {
+  margin: calc(var(--u) * 1) 0 0;
+  padding: calc(var(--u) * 0.9) calc(var(--u) * 1.2);
+  border-left: 2px solid var(--accent);
+  background: rgba(111, 214, 255, 0.07);
+}
+
 .deltas {
   display: flex;
   flex-wrap: wrap;

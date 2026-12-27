@@ -79,7 +79,60 @@ export function partsForSlot(slot: Slot): PartDef[] {
   return PARTS.filter((p) => p.slot === slot);
 }
 
+/**
+ * The airframe everything else bolts on to. A pilot can own several ships,
+ * and the class of each one sets its character before a single part is
+ * changed: a freighter is a freighter whatever wings it wears.
+ */
+export type FrameId = 'courier' | 'freighter' | 'interceptor' | 'racer';
+
+export interface FrameDef {
+  id: FrameId;
+  name: string;
+  price: number;
+  blurb: string;
+  /** What it is for, in a few words. */
+  best: string;
+  mods: PartMods;
+  /** How the airframe stretches the parts fitted to it: width, height, length. */
+  shape: readonly [number, number, number];
+  /** Factory colours: hull, accent. */
+  paint: readonly [number, number];
+}
+
+export const FRAMES: readonly FrameDef[] = [
+  {
+    id: 'courier', name: 'Courier', price: 6000,
+    blurb: 'The ship every pilot starts in. Does a bit of everything and nothing badly.',
+    best: 'All-rounder', mods: {}, shape: [1, 1, 1], paint: [0xd9dde2, 0xc8452c],
+  },
+  {
+    id: 'freighter', name: 'Freighter', price: 14000,
+    blurb: 'A deep hold in a thick skin. Slow to turn and slow to stop, and it pays for itself in freight.',
+    best: 'Trade runs and mining', mods: { cargo: 26, hull: 1.45, shield: 1.15, speed: 0.86, accel: 0.8, agility: 0.72 }, shape: [1.3, 1.3, 1.12], paint: [0xb8a078, 0x3a3f47],
+  },
+  {
+    id: 'racer', name: 'Racer', price: 18000,
+    blurb: 'An engine with a seat. Thin skin, light guns, almost no hold, and nothing in the system keeps up with it.',
+    best: 'Courses and rush work', mods: { speed: 1.2, accel: 1.35, agility: 1.12, cruise: 1.1, hull: 0.7, shield: 0.75, firepower: 0.8, cargo: -4 }, shape: [0.82, 0.84, 1.18], paint: [0xe09a2c, 0x16181c],
+  },
+  {
+    id: 'interceptor', name: 'Interceptor', price: 24000,
+    blurb: 'Built round its guns and its capacitors. Turns inside anything it meets and hits harder when it gets there.',
+    best: 'Bounties and escort work', mods: { firepower: 1.22, agility: 1.18, shield: 1.2, energy: 1.2, accel: 1.1, cargo: -4 }, shape: [1.12, 0.86, 1], paint: [0x3a3f47, 0x2c58b0],
+  },
+];
+
+const frameIndex = new Map<string, FrameDef>(FRAMES.map((f) => [f.id, f]));
+
+/** A frame by id; anything unknown (or a ship from before frames existed) is the courier. */
+export function frameById(id: string | undefined): FrameDef {
+  return frameIndex.get(id ?? '') ?? FRAMES[0]!;
+}
+
 export interface ShipConfig {
+  /** The airframe. Absent on ships from before there was a choice: the courier. */
+  frame?: FrameId;
   nose: string;
   body: string;
   wings: string;
@@ -94,6 +147,7 @@ export interface ShipConfig {
 }
 
 export const DEFAULT_SHIP: Readonly<ShipConfig> = {
+  frame: 'courier',
   nose: 'dart',
   body: 'lance',
   wings: 'delta',
@@ -197,8 +251,8 @@ const BASE: ShipStats = {
 
 export function computeStats(config: ShipConfig, upgrades: Upgrades): ShipStats {
   const m = { speed: 1, accel: 1, agility: 1, shield: 1, hull: 1, energy: 1, firepower: 1, cruise: 1, scan: 1, cargo: 0 };
-  for (const slot of SLOTS) {
-    const mods = partById(config[slot]).mods;
+  // The airframe first, then what is bolted to it.
+  for (const mods of [frameById(config.frame).mods, ...SLOTS.map((slot) => partById(config[slot]).mods)]) {
     m.speed *= mods.speed ?? 1;
     m.accel *= mods.accel ?? 1;
     m.agility *= mods.agility ?? 1;
@@ -222,7 +276,7 @@ export function computeStats(config: ShipConfig, upgrades: Upgrades): ShipStats 
     hull: BASE.hull * m.hull * (1 + 0.2 * upgrades.hull),
     energy: BASE.energy * m.energy,
     energyRegen: BASE.energyRegen * m.energy,
-    cargo: Math.round(m.cargo + 4 * upgrades.cargo),
+    cargo: Math.max(0, Math.round(m.cargo + 4 * upgrades.cargo)),
     laserDamage: BASE.laserDamage * m.firepower * (1 + 0.15 * upgrades.weapon),
     cutters: upgrades.mining ?? 0,
     cruiseSpeed: BASE.cruiseSpeed * m.cruise * (1 + 0.15 * upgrades.cruise),
@@ -234,6 +288,7 @@ export function computeStats(config: ShipConfig, upgrades: Upgrades): ShipStats 
 export function validConfig(raw: Partial<ShipConfig> | undefined): ShipConfig {
   const config: ShipConfig = { ...DEFAULT_SHIP };
   if (!raw) return config;
+  config.frame = frameById(raw.frame).id;
   for (const slot of SLOTS) {
     const id = raw[slot];
     if (typeof id === 'string' && partIndex.get(id)?.slot === slot) config[slot] = id;

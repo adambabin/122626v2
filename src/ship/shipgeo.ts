@@ -8,7 +8,7 @@ import {
   Vector3,
 } from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
-import type { ShipConfig } from './parts';
+import { frameById, type FrameId, type ShipConfig } from './parts';
 import { accentAt, patternById, patternCuts, PATTERNS, type PatternDef } from './livery';
 
 /**
@@ -704,14 +704,71 @@ function buildTail(b: Builder, id: string, body: BodyInfo): void {
   }
 }
 
+/** What each airframe carries that the others do not, whatever parts are fitted. */
+function buildFrame(b: Builder, frame: FrameId, body: BodyInfo): void {
+  const side = body.wingRoot.x;
+  switch (frame) {
+    case 'freighter':
+      // Container racks slung low along both sides, a pallet under the belly and the ribs that hold them.
+      b.addPair(box(0.8, 0.85, 3.4, side + 0.5, -0.5, 0.9), DARK);
+      b.addPair(box(0.84, 0.12, 0.26, side + 0.5, -0.02, -0.3), STEEL);
+      b.addPair(box(0.84, 0.12, 0.26, side + 0.5, -0.02, 2.1), STEEL);
+      b.addPair(box(0.82, 0.87, 0.5, side + 0.5, -0.5, 0.9), b.secondary);
+      b.add(box(1.3, 0.3, 2.8, 0, -(body.tailY + 0.3), 0.9), b.secondary);
+      // A container lashed on top, behind the cockpit.
+      b.add(box(1.0, 0.42, 2.2, 0, body.tailY + 0.16, 1.5), DARK);
+      return;
+    case 'interceptor':
+      // Canards by the cockpit, and a long gun under each wing root.
+      b.addPair(box(1.05, 0.07, 0.6, side + 0.35, 0.12, body.frontZ + 1.3), b.secondary);
+      b.addPair(box(0.15, 0.15, 3.0, side + 0.55, -0.42, -0.6), STEEL);
+      b.addPair(box(0.3, 0.3, 0.9, side + 0.55, -0.42, 1.0), DARK);
+      // Capacitor banks either side of the engine.
+      b.addPair(box(0.34, 0.5, 1.5, side + 0.1, 0.25, body.rearZ - 1.3), DARK);
+      return;
+    case 'racer':
+      // A dorsal intake feeding the engine, and strakes running back to the tail.
+      b.add(box(0.5, 0.34, 1.9, 0, body.tailY + 0.14, 2.3), DARK);
+      b.addPair(box(0.07, 0.62, 2.8, side - 0.06, 0.42, 2.7), b.secondary);
+      // Outrigger fins low on the tail, for the look of a thing that only goes forwards.
+      b.addPair(box(1.1, 0.06, 0.9, side + 0.5, -0.3, body.rearZ - 0.9), b.secondary);
+      return;
+    default:
+      return;
+  }
+}
+
+/** Stretches a finished ship to its airframe's proportions, along with everything measured from it. */
+function stretch(geo: ShipGeometry, [x, y, z]: readonly [number, number, number]): ShipGeometry {
+  if (x === 1 && y === 1 && z === 1) return geo;
+  for (const g of [geo.hull, geo.glass, geo.lights]) {
+    if (!g) continue;
+    // Scaling a geometry corrects its normals as well.
+    g.scale(x, y, z);
+  }
+  const scale = new Vector3(x, y, z);
+  for (const n of geo.nozzles) {
+    n.pos.multiply(scale);
+    n.radius *= (x + y) / 2;
+  }
+  for (const m of geo.muzzles) m.multiply(scale);
+  geo.eye.multiply(scale);
+  geo.hull.computeBoundingSphere();
+  const sphere = geo.hull.boundingSphere!;
+  geo.radius = sphere.center.length() + sphere.radius;
+  return geo;
+}
+
 export function buildShipGeometry(config: ShipConfig): ShipGeometry {
   const builder = new Builder(new Color(config.primary), new Color(config.secondary), new Color(config.glow), patternById(config.pattern));
+  const frame = frameById(config.frame);
   const body = buildBody(builder, config.body);
   buildNose(builder, config.nose, body);
   buildWings(builder, config.wings, body);
   buildEngines(builder, config.engines, body);
   buildTail(builder, config.tail, body);
+  buildFrame(builder, frame.id, body);
   // Tail strobe so every ship is visible from behind.
   builder.navLight(new Vector3(0, body.tailY + 0.1, body.rearZ - 0.4), NAV_WHITE, 0.08);
-  return builder.build();
+  return stretch(builder.build(), frame.shape);
 }

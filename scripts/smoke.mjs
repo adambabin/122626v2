@@ -1110,6 +1110,117 @@ try {
     expect((await state()).hostiles === 0, 'hostiles were left behind');
   });
 
+  await step('buys a second ship, flies it, has one brought over and sells one', async () => {
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.save.cargo = {};
+      game.save.missions = [];
+      game.debugCredits(60000);
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered at the yard');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock at the yard', 60_000);
+    const before = await state();
+    expect(before.frame === 'courier' && before.hangar.length === 0, `a pilot starts with one courier: ${before.frame} ${before.hangar}`);
+    const radius = () => page.evaluate(() => window.vg18.player.model.geo.radius);
+    const ownRadius = await radius();
+
+    await tap('.tab[data-tab="hangar"]');
+    const panel = page.locator('.overlay:not([hidden]) .panel-body');
+    const forSale = (name) => panel.locator('.hangar-ship', { has: page.locator('button', { hasText: /^Buy$/ }) }).filter({ has: page.locator('.name', { hasText: new RegExp(`^${name}`) }) });
+    // A stored ship that has been given a name carries its class as a tag beside it.
+    const stored = (name) => panel.locator('.hangar-ship', { has: page.locator('button', { hasText: /^Sell/ }) }).filter({ has: page.locator('.name', { hasText: new RegExp(name, 'i') }) });
+    expect((await panel.locator('.hangar-ship button', { hasText: /^Buy$/ }).count()) === 4, 'the yard should have four ships for sale');
+    const pitch = await forSale('Freighter').innerText();
+    expect(/Cargo \+26/.test(pitch) && /Agility .28%/.test(pitch) && /14,000/.test(pitch), `the freighter should say what it is before any money moves: ${pitch}`);
+
+    // A look at it first: the ship outside the window changes, the pilot's own does not.
+    await forSale('Freighter').locator('button', { hasText: 'View' }).tap();
+    expect((await radius()) > ownRadius * 1.08, 'the freighter should be on show, and bigger');
+    expect((await state()).frame === 'courier', 'looking is not buying');
+    await page.screenshot({ path: `${shots}smoke-hangar.png` });
+    await forSale('Freighter').locator('button', { hasText: 'Mine' }).tap();
+    expect(Math.abs((await radius()) - ownRadius) < 0.01, 'the pilot\'s own ship should be back outside the window');
+
+    // Bought: it waits in the hangar here. The courier is still the ship being flown.
+    await forSale('Freighter').locator('button', { hasText: /^Buy$/ }).tap();
+    await until((s) => s.hangar.length === 1, 'the freighter was not bought');
+    let now = await state();
+    expect(now.credits === before.credits - 14000 && now.hangar[0] === 'freighter@meridia-orbital' && now.frame === 'courier', `buying should put it in the hangar: ${JSON.stringify(now.hangar)} ${now.credits}`);
+
+    // Out in the freighter: a deeper hold, a slower ship, and missiles came across.
+    await stored('Freighter').locator('button', { hasText: /^Fly$/ }).tap();
+    await until((s) => s.frame === 'freighter', 'the freighter was not taken out');
+    now = await state();
+    expect(now.hold === before.hold + 26 && now.topSpeed < before.topSpeed && now.missiles === before.missiles, `the freighter should carry more and fly slower: hold ${now.hold}, speed ${now.topSpeed}`);
+    expect(now.hangar[0] === 'courier@meridia-orbital' && now.credits === before.credits - 14000, 'the courier should be left in its place, and changing ships should be free');
+    expect((await radius()) > ownRadius * 1.08, 'the ship outside the window should be the freighter now');
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.departing, 'the freighter did not leave the pad');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing && s.frame === 'freighter', 'the freighter did not get away');
+
+    // Back in with a full hold: the courier will not take it.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.cargo = { ore: 20 };
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered the second time');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock the second time', 60_000);
+    await tap('.tab[data-tab="hangar"]');
+    await stored('Courier').locator('button', { hasText: /^Fly$/ }).tap();
+    await panel.locator('.hangar-note', { hasText: /hold takes \d+ and you are carrying 20/ }).waitFor({ timeout: 5_000 });
+    expect((await state()).frame === 'freighter', 'a ship whose hold is too small should be refused');
+
+    // A ship left somewhere else can be flown over, for a fee.
+    const other = await page.evaluate(() => {
+      const game = window.vg18;
+      const id = game.stations.list.find((station) => station.def.id !== 'meridia-orbital').def.id;
+      game.save.hangar[0].station = id;
+      return id;
+    });
+    await tap('.tab[data-tab="log"]');
+    await tap('.tab[data-tab="hangar"]');
+    const away = await stored('Courier').innerText();
+    expect(/\bAt /i.test(away) && !/^Fly$/im.test(away), `a ship kept elsewhere should say where, and not offer Fly: ${away}`);
+    const fee = Number(/Bring here · ([\d,]+)/i.exec(away)?.[1].replace(/,/g, ''));
+    expect(fee >= 150 && fee % 50 === 0, `the fee should be shown: ${away}`);
+    const paying = await state();
+    await stored('Courier').locator('button', { hasText: /^Bring here/ }).tap();
+    await until((s) => s.hangar[0] === 'courier@meridia-orbital', `the courier was not brought over from ${other}`);
+    expect((await state()).credits === paying.credits - fee, 'bringing a ship over should cost what it said');
+
+    // With the hold emptied the courier goes out again, and the save has both.
+    await page.evaluate(() => (window.vg18.save.cargo = {}));
+    await stored('Courier').locator('button', { hasText: /^Fly$/ }).tap();
+    await until((s) => s.frame === 'courier', 'the courier was not taken back out');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save')));
+    expect(saved.ship.frame === 'courier' && saved.hangar.length === 1 && saved.hangar[0].ship.frame === 'freighter', `both ships should be in the save: ${JSON.stringify(saved.hangar.map((h) => h.ship.frame))}`);
+
+    // Selling takes two taps, and pays what the second one says.
+    const selling = await state();
+    await stored('Freighter').locator('button', { hasText: /^Sell$/ }).tap();
+    expect((await state()).hangar.length === 1, 'one tap should not sell a ship');
+    const asking = await stored('Freighter').locator('button', { hasText: /^Sell for/ }).innerText();
+    const value = Number(/([\d,]+)/.exec(asking)?.[1].replace(/,/g, ''));
+    expect(value === 8400, `a freighter with no upgrades should fetch 60% of its price: ${asking}`);
+    await stored('Freighter').locator('button', { hasText: /^Sell for/ }).tap();
+    await until((s) => s.hangar.length === 0, 'the freighter was not sold');
+    expect((await state()).credits === selling.credits + value, 'selling should pay what it said');
+
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.departing, 'did not launch after the hangar');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'did not get away after the hangar');
+    const after = await state();
+    expect(after.frame === 'courier' && after.hold === before.hold && after.topSpeed === before.topSpeed, 'back in the courier, everything should be as it was');
+  });
+
   await step('sees a shuttle out past the raiders, and carries a passenger who minds the bumps', async () => {
     // An empty hold and a clear contract list, so there is room for both.
     await page.evaluate(() => {

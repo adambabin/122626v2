@@ -7,6 +7,7 @@ import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
 import { sanitizeMission, type Mission } from './missions';
 import { FACTION_IDS, type FactionId } from './factions';
 import { cleanGhost, type GhostRun } from './ghost';
+import { cleanHangar, type StoredShip } from './hangar';
 import { cleanLayout, type ControlLayout } from './layout';
 import { cleanSchool, freshSchool, type SchoolRecord } from './school';
 
@@ -59,6 +60,8 @@ export interface SaveData {
   ship: ShipConfig;
   /** What the pilot calls the ship; empty until they name it. */
   shipName: string;
+  /** The pilot's other ships, each kept at a station. The one being flown is not among them. */
+  hangar: StoredShip[];
   ownedParts: string[];
   /** The guns fitted, and those bought. */
   weapon: WeaponId;
@@ -125,6 +128,7 @@ export function defaultSave(): SaveData {
     credits: 2500,
     ship: { ...DEFAULT_SHIP },
     shipName: '',
+    hangar: [],
     // Everything free, plus whatever the starter ship is built from.
     ownedParts: [...new Set([...PARTS.filter((p) => p.price === 0).map((p) => p.id), ...SLOTS.map((slot) => DEFAULT_SHIP[slot])])],
     weapon: 'pulse',
@@ -212,6 +216,12 @@ export function sanitizeSave(raw: unknown): SaveData {
   save.hull = num(r.hull, 1, 0.05, 1);
   save.discovered = [...new Set([...base.discovered, ...stringList(r.discovered, (id) => navIds.has(id))])];
   save.station = typeof r.station === 'string' && stationIds.has(r.station) ? r.station : base.station;
+  // Stored ships follow the same rules as the one being flown: owned parts, owned guns.
+  save.hangar = cleanHangar(r.hangar, save.station);
+  for (const stored of save.hangar) {
+    for (const slot of SLOTS) if (!save.ownedParts.includes(stored.ship[slot])) stored.ship[slot] = DEFAULT_SHIP[slot];
+    if (!save.ownedWeapons.includes(stored.weapon)) stored.weapon = 'pulse';
+  }
   save.missions = Array.isArray(r.missions)
     ? r.missions.map(sanitizeMission).filter((m): m is Mission => m !== null).slice(0, 3)
     : [];

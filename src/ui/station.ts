@@ -1,5 +1,7 @@
 import {
   computeStats,
+  frameById,
+  FRAMES,
   GLOWS,
   MAX_UPGRADE,
   PAINTS,
@@ -8,9 +10,12 @@ import {
   SLOTS,
   UPGRADES,
   upgradePrice,
+  type FrameId,
+  type ShipConfig,
   type ShipStats,
   type Slot,
 } from '../ship/parts';
+import { buyShip, factoryShip, ferryFee, ferryShip, frameTraits, HANGAR, holdNeeded, sellShip, shipTitle, shipValue, stationName, switchShip } from '../systems/hangar';
 import { WEAPON_IDS, weaponById, weaponChanges, WEAPONS } from '../ship/weapons';
 import { STAT_ROWS, statChanges } from '../ship/compare';
 import { buyPrice, cargoUsed, COMMODITIES, marketBias, pressureAt, pressureFactor, sellPrice } from '../systems/economy';
@@ -62,6 +67,8 @@ export interface StationHost {
   day(): number;
   /** Parts or paint changed: rebuild the ship model and stats. */
   shipChanged(): void;
+  /** Shows another ship in place of the pilot's own, to look at before buying; null puts theirs back. */
+  previewShip(config: ShipConfig | null): void;
   /** Credits, cargo or contracts changed: refresh and autosave. */
   changed(): void;
   launch(): void;
@@ -72,13 +79,14 @@ export interface StationHost {
   school(): SchoolView | null;
 }
 
-type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'upgrades' | 'log';
+type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'hangar' | 'upgrades' | 'log';
 /** Tab, label, and whether it is offered docked / in flight. */
 const TABS: readonly [Tab, string, boolean, boolean][] = [
   ['overview', 'Overview', false, true],
   ['contracts', 'Contracts', true, false],
   ['market', 'Market', true, false],
   ['shipyard', 'Shipyard', true, true],
+  ['hangar', 'Hangar', true, false],
   ['upgrades', 'Upgrades', true, true],
   ['log', 'Log', true, true],
 ];
@@ -97,6 +105,10 @@ export class StationScreen {
   private slot: Slot | 'weapon' = 'nose';
   private lot = 1;
   private notes: string[] = [];
+  /** The hangar: the airframe on show in place of the pilot's ship, the stored ship about to be sold, and the last thing said. */
+  private viewing: FrameId | null = null;
+  private selling = -1;
+  private hangarNote = '';
   /** For suggesting ship names: seeded from the clock, since nothing rides on it. */
   private readonly rng = new Rng(Date.now() & 0xffff);
   private readonly closeButton: HTMLButtonElement;
@@ -176,7 +188,17 @@ export class StationScreen {
   }
 
   hide(): void {
+    this.view(null);
+    this.selling = -1;
+    this.hangarNote = '';
     this.overlay.hidden = true;
+  }
+
+  /** Puts an airframe on show in place of the pilot's own ship, or theirs back. */
+  private view(frame: FrameId | null): void {
+    if (frame === this.viewing) return;
+    this.viewing = frame;
+    this.host.previewShip(frame ? factoryShip(frame) : null);
   }
 
   private render(): void {
@@ -187,7 +209,14 @@ export class StationScreen {
     for (const tab of Array.from(this.tabsEl.children)) tab.classList.toggle('on', (tab as HTMLElement).dataset.tab === this.tab);
     clear(this.body);
     this.renderSchool();
+    // Anything on show in the hangar goes back when the pilot looks elsewhere.
+    if (this.tab !== 'hangar') {
+      this.view(null);
+      this.selling = -1;
+      this.hangarNote = '';
+    }
     if (this.tab === 'overview') this.renderOverview();
+    else if (this.tab === 'hangar' && station) this.renderHangar(station);
     else if (this.tab === 'contracts' && station) this.renderContracts(station);
     else if (this.tab === 'market' && station) this.renderMarket(station);
     else if (this.tab === 'shipyard') this.renderShipyard();
@@ -211,6 +240,8 @@ export class StationScreen {
   private act(ok: boolean, shipChanged = false): void {
     this.host.sound(ok ? 'buy' : 'deny');
     if (ok) {
+      // Rebuilding the pilot's ship takes anything on show off the stand.
+      if (shipChanged) this.viewing = null;
       if (shipChanged) this.host.shipChanged();
       this.host.changed();
     }
@@ -653,6 +684,128 @@ export class StationScreen {
     });
     add(naming, field, roll);
     body.appendChild(naming);
+  }
+
+  // --- Hangar -------------------------------------------------------------------
+
+  private renderHangar(station: StationDef): void {
+    const save = this.host.save();
+    const body = this.body;
+    const say = (note: string) => {
+      this.hangarNote = note;
+    };
+    if (this.hangarNote) body.appendChild(el('p', 'hangar-note', this.hangarNote));
+
+    body.appendChild(el('h3', '', 'Flying now'));
+    {
+      const frame = frameById(save.ship.frame);
+      const row = el('div', 'row');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', shipTitle(save.ship, save.shipName));
+      if (save.shipName) add(name, ' ', el('span', 'tag', frame.name));
+      add(text, name, el('div', 'desc', `${frame.best} · Hull ${Math.round(save.hull * 100)}% · Carrying ${holdNeeded(save)} of ${this.host.stats().cargo}`));
+      row.appendChild(text);
+      body.appendChild(row);
+    }
+
+    body.appendChild(el('h3', '', `Your other ships ${save.hangar.length}/${HANGAR.max - 1}`));
+    if (!save.hangar.length) body.appendChild(el('p', 'muted', 'None yet. A second ship keeps its own parts, paint, name, upgrades and guns, and waits at the station you leave it at.'));
+    save.hangar.forEach((stored, index) => {
+      const frame = frameById(stored.ship.frame);
+      const here = stored.station === station.id;
+      const row = el('div', 'row hangar-ship');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', shipTitle(stored.ship, stored.name));
+      if (stored.name) add(name, ' ', el('span', 'tag', frame.name));
+      add(name, ' ', el('span', `tag ${here ? 'on' : ''}`, here ? 'Here' : `At ${stationName(stored.station)}`));
+      add(text, name, el('div', 'desc', `${frame.best} · Hull ${Math.round(stored.hull * 100)}%`));
+      // Against the ship being flown, as built and upgraded.
+      const changes = this.changeLine(computeStats(stored.ship, stored.upgrades));
+      if (changes) text.appendChild(changes);
+      row.appendChild(text);
+      const actions = el('div', 'hangar-actions');
+      if (here) {
+        actions.appendChild(
+          button('pill small primary', 'Fly', () => {
+            const need = holdNeeded(save);
+            const result = switchShip(save, index, station.id);
+            this.selling = -1;
+            if (result === 'cargo') say(`Its hold takes ${computeStats(stored.ship, stored.upgrades).cargo} and you are carrying ${need}. Sell or deliver some first.`);
+            else if (result === 'ok') say(`${shipTitle(save.ship, save.shipName)} is fuelled and on the pad. Cargo, missiles and contracts came across with you.`);
+            this.act(result === 'ok', true);
+          }),
+        );
+      } else {
+        const fee = ferryFee(stored.station, station.id);
+        const bring = button('pill small', `Bring here · ${credits(fee)}`, () => {
+          const from = stationName(stored.station);
+          const paid = ferryShip(save, index, station.id);
+          this.selling = -1;
+          if (paid >= 0) say(`${shipTitle(stored.ship, stored.name)} has been flown over from ${from}.`);
+          this.act(paid >= 0);
+        });
+        bring.disabled = save.credits < fee;
+        actions.appendChild(bring);
+      }
+      // Selling is for good, so it takes two taps.
+      const value = shipValue(stored.ship, stored.upgrades);
+      const asking = this.selling === index;
+      actions.appendChild(
+        button(`pill small ${asking ? 'danger' : ''}`, asking ? `Sell for ${credits(value)}?` : 'Sell', () => {
+          if (!asking) {
+            this.host.sound('click');
+            this.selling = index;
+            this.render();
+            return;
+          }
+          const title = shipTitle(stored.ship, stored.name);
+          const paid = sellShip(save, index);
+          this.selling = -1;
+          if (paid >= 0) say(`${title} sold for ${credits(paid)}.`);
+          this.act(paid >= 0);
+        }),
+      );
+      row.appendChild(actions);
+      body.appendChild(row);
+    });
+
+    body.appendChild(el('h3', '', 'For sale'));
+    const full = save.hangar.length + 1 >= HANGAR.max;
+    if (full) body.appendChild(el('p', 'muted', `The hangar holds ${HANGAR.max} ships, the one you fly included. Sell one to make room.`));
+    for (const frame of FRAMES) {
+      const row = el('div', 'row hangar-ship');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', frame.name);
+      if (this.viewing === frame.id) add(name, ' ', el('span', 'tag on', 'On show'));
+      add(text, name, el('div', 'desc', frame.blurb), el('div', 'desc', `Best for: ${frame.best.toLowerCase()}.`));
+      const traits = frameTraits(frame);
+      if (traits.length) {
+        const line = el('div', 'deltas');
+        for (const trait of traits) add(line, el('span', `delta ${trait.better ? 'up' : 'down'}`, `${trait.label} ${trait.text}`));
+        text.appendChild(line);
+      }
+      row.appendChild(text);
+      row.appendChild(el('div', 'price', credits(frame.price)));
+      const actions = el('div', 'hangar-actions');
+      actions.appendChild(
+        button(`pill small ${this.viewing === frame.id ? 'on' : ''}`, this.viewing === frame.id ? 'Mine' : 'View', () => {
+          this.host.sound('click');
+          this.view(this.viewing === frame.id ? null : frame.id);
+          this.render();
+        }),
+      );
+      const buy = button('pill small', 'Buy', () => {
+        const result = buyShip(save, frame.id, station.id);
+        this.selling = -1;
+        if (result === 'ok') say(`A new ${frame.name.toLowerCase()} is in the hangar here. Fly takes it out; the Shipyard and Upgrades work on whichever ship you are flying.`);
+        this.act(result === 'ok');
+      });
+      buy.disabled = full || save.credits < frame.price;
+      actions.appendChild(buy);
+      row.appendChild(actions);
+      body.appendChild(row);
+    }
+    body.appendChild(el('p', 'muted', 'Parts and guns you have bought fit any of your ships. Upgrades are work done on one hull and stay with it.'));
   }
 
   private equip(partId: string): 'ok' | 'unowned' | 'cargo' {
