@@ -18,6 +18,7 @@ import { dragOrbit, photoName, pinchDistance, stepDistance } from './systems/pho
 import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
+import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { EventProps } from './world/eventprops';
 import { PhotoScreen } from './ui/photo';
@@ -172,6 +173,11 @@ export class Game {
   private paused = false;
   /** Paused with the camera circling the ship (the in-flight ship screen). */
   private shipView = false;
+  private readonly voice = new Voice();
+  /** Whether the hull-critical and shields-down warnings have been given since things were last well. */
+  private warnedHull = false;
+  private warnedShield = false;
+  private hadHostiles = false;
   /** Photo mode: the game holds, the controls go, and the camera is the player's to place. */
   private photoView = false;
   /** Camera distance in photo mode, as a multiple of the usual orbit. */
@@ -317,7 +323,10 @@ export class Game {
         const found = lode(hit.field.def.id, hit.index, hit.radius, hit.field.def.ice, this.player.stats.cutters);
         const name = COMMODITIES.find((c) => c.id === found.commodityId)!.name;
         const got = addCargo(this.save, found.commodityId, found.units, this.player.stats);
-        if (got === 0) this.hud.toast(found.rich ? `Hold full: a ${name} vein left behind` : 'Hold full');
+        if (got === 0) {
+          this.hud.toast(found.rich ? `Hold full: a ${name} vein left behind` : 'Hold full');
+          this.voice.say('hold-full');
+        }
         else if (found.rich) {
           this.hud.toast(`Struck a vein: +${got} ${name}`, 'good', 3500);
           this.audio.chime();
@@ -482,7 +491,10 @@ export class Game {
   private bindWindow(): void {
     // iOS only starts (or restarts) audio from a gesture, and which events
     // count has changed between versions: a finger lifting always does.
-    const unlock = () => this.audio.unlock();
+    const unlock = () => {
+      this.audio.unlock();
+      this.voice.unlock();
+    };
     for (const type of ['pointerdown', 'pointerup', 'touchend', 'click', 'keydown']) {
       window.addEventListener(type, unlock, { capture: true, passive: true });
     }
@@ -598,6 +610,10 @@ export class Game {
     this.hud.setMode(s.hud);
     this.audio.setVolumes(s.sfx, s.music);
     this.audio.setMuted(s.muted);
+    this.voice.enabled = s.voice;
+    this.voice.muted = s.muted;
+    this.voice.volume = s.sfx;
+    if (!s.voice || s.muted) this.voice.hush();
     this.combat.aimCone = AIM_CONE[s.aimHelp];
     this.frameGap = s.frameRate === 'saver' ? frameGap(SAVER_FPS) : 0;
     if (live) {
@@ -756,6 +772,7 @@ export class Game {
       notes.push(`Delivered: ${mission.title}. Paid ${credits(mission.reward)}.`);
     }
     notes.push(...this.promotionLines(standingBefore));
+    if (notes.length > extraNotes.length) this.voice.say('contract');
     save.station = station.def.id;
     this.discover(station.def.id);
     this.parkAt(station);
@@ -1085,6 +1102,7 @@ export class Game {
         this.cruiseOn = false;
         this.audio.click();
         this.hud.toast(`Docking at ${this.autoDock.def.name}. Autopilot has the ship; brake to cancel.`, 'info', 2600);
+        this.voice.say('docking');
       }
     }
   }
@@ -1199,6 +1217,7 @@ export class Game {
     if (state.cruising !== this.wasCruising) {
       this.wasCruising = state.cruising;
       this.audio.cruise(state.cruising);
+      this.voice.say(state.cruising ? 'cruise-on' : 'cruise-off');
       if (state.cruising) this.fx.puff(state.position, 30, 0.4, 0x9ad0ff, state.velocity);
     }
 
@@ -1374,7 +1393,15 @@ export class Game {
         p.state.dropCruise();
       }
     }
-    if (p.hull <= 0) this.die();
+    if (p.hull <= 0) return this.die();
+    // Said once each time things turn bad, not on every hit.
+    if (p.hull < p.stats.hull * 0.25) {
+      if (!this.warnedHull) this.voice.say('hull-critical');
+      this.warnedHull = true;
+    } else if (p.shield <= 0 && absorbed > 0) {
+      if (!this.warnedShield) this.voice.say('shields-down');
+      this.warnedShield = true;
+    }
   }
 
   /**
@@ -1487,6 +1514,7 @@ export class Game {
       const mission = completeMission(save, enemy.bounty);
       if (mission) {
         this.hud.toast(`Bounty collected: ${enemy.name} · +${credits(mission.reward)}`, 'good');
+        this.voice.say('contract');
         this.toastPromotions(before);
         this.audio.chime();
       }
@@ -1524,6 +1552,7 @@ export class Game {
     const def = FACTIONS[faction];
     this.hud.toast(text, 'bad');
     this.audio.warning();
+    this.voice.say('hostiles');
     if (this.save.met.includes(faction)) return;
     this.save.met.push(faction);
     this.hud.toast(faction === 'pirate' ? def.tip : `First contact: ${def.name}. ${def.tip}`, 'info', 9000);
@@ -1554,6 +1583,7 @@ export class Game {
     else this.eventProps.showSalvage(at, this.rng);
     this.eventWound.reset();
     this.hud.toast(EVENTS[kind].call, 'info', 5500);
+    if (kind === 'distress') this.voice.say('distress');
     this.audio.chime();
   }
 
@@ -1590,6 +1620,7 @@ export class Game {
     this.discoveredSet.add(id);
     if (this.mode === 'flight') {
       this.hud.toast(`Discovered: ${point.name}${reward ? ` · +${credits(reward)}` : ''}`, 'good');
+      this.voice.say('discovery');
       this.audio.chime();
     }
   }
@@ -1646,6 +1677,7 @@ export class Game {
         if (!haunt || this.bountyCooldown.has(tag) || pos.distanceTo(haunt.pos) > haunt.radius + 5000) continue;
         this.combat.spawnWing('pirate', this.arrivalPoint(3500, tmpA), wanted.tier, pos, { count: 2 + Math.min(2, wanted.tier), mark: wanted.name, bountyId: tag });
         this.bountyCooldown.set(tag, 60);
+        this.voice.say('wanted');
         this.announce('pirate', `Wanted: ${wanted.name} is here. ${credits(wanted.bounty)} on their head`);
         break;
       }
@@ -1673,6 +1705,7 @@ export class Game {
             const done = completeMission(save, mission.id);
             if (done) {
               this.hud.toast(`Survey complete: ${target.name} · +${credits(done.reward)}`, 'good');
+              this.voice.say('contract');
               this.audio.chime();
             }
           }
@@ -1811,6 +1844,11 @@ export class Game {
     const settings = this.save.settings;
     const inCockpit = this.cameraRig.mode === 2;
     const threat = combat.hostileCount > 0;
+    if (!threat && this.hadHostiles && this.player.alive) this.voice.say('clear');
+    this.hadHostiles = threat;
+    // Warnings may be given again once the ship has recovered.
+    if (this.player.hull > this.player.stats.hull * 0.4) this.warnedHull = false;
+    if (this.player.shield > this.player.stats.shield * 0.5) this.warnedShield = false;
     const cruiseState = state.cruising ? 'on' : this.cruiseOn ? 'charging' : this.env.massLocked ? 'locked' : 'off';
     this.input.setContext(this.dockable !== null, cruiseState, settings.assist, this.save.missiles, threat, inCockpit);
     this.audio.setInterior(inCockpit);
@@ -1949,6 +1987,7 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      voice: { available: this.voice.available, enabled: this.voice.enabled, said: [...this.voice.log] },
       shipName: this.save.shipName,
       pattern: this.save.ship.pattern ?? 'plain',
       pressure: { ...this.save.pressure },

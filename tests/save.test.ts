@@ -157,7 +157,7 @@ function richSave(): SaveData {
   save.met = ['pirate', 'quillid', 'nacre'];
   save.playTime = 5432.1;
   save.tutorial = true;
-  save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, quality: 'high', sfx: 0.4, music: 0, camera: 2, hud: 'full', muted: true, aimHelp: 'strong', leftHanded: true, frameRate: 'saver' };
+  save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, voice: false, quality: 'high', sfx: 0.4, music: 0, camera: 2, hud: 'full', muted: true, aimHelp: 'strong', leftHanded: true, frameRate: 'saver' };
   return save;
 }
 
@@ -350,7 +350,7 @@ describe('sanitizeSave', () => {
 
   it('sanitises every setting independently', () => {
     const s = sanitizeSave({ settings: { control: 'tilt', invertY: 'yes', sensitivity: 9, assist: false, rollButtons: 1, quality: 'low', sfx: -1, music: 0.25, camera: 1.6, hud: 'full', muted: 'no' } }).settings;
-    expect(s).toEqual({ control: 'tilt', invertY: false, sensitivity: 1.5, assist: false, rollButtons: false, quality: 'low', sfx: 0, music: 0.25, camera: 2, hud: 'full', muted: false, aimHelp: 'normal', leftHanded: false, frameRate: 'full' });
+    expect(s).toEqual({ control: 'tilt', invertY: false, sensitivity: 1.5, assist: false, rollButtons: false, voice: true, quality: 'low', sfx: 0, music: 0.25, camera: 2, hud: 'full', muted: false, aimHelp: 'normal', leftHanded: false, frameRate: 'full' });
     // A save from before these settings existed gets the defaults: minimal display, sound on.
     const old = sanitizeSave({ settings: { control: 'tilt', sfx: 0.3 } }).settings;
     expect(old.hud).toBe('minimal');
@@ -361,6 +361,10 @@ describe('sanitizeSave', () => {
     expect(sanitizeSave({ settings: { aimHelp: 'off', leftHanded: true, frameRate: 'saver' } }).settings).toMatchObject({ aimHelp: 'off', leftHanded: true, frameRate: 'saver' });
     expect(sanitizeSave({ settings: { aimHelp: 'strong' } }).settings.aimHelp).toBe('strong');
     expect(sanitizeSave({ settings: { aimHelp: 'aimbot', leftHanded: 'yes', frameRate: 240 } }).settings).toMatchObject({ aimHelp: 'normal', leftHanded: false, frameRate: 'full' });
+    // The ship's voice: on unless switched off.
+    expect(old.voice).toBe(true);
+    expect(sanitizeSave({ settings: { voice: false } }).settings.voice).toBe(false);
+    expect(sanitizeSave({ settings: { voice: 'loud' } }).settings.voice).toBe(true);
     expect(AIM_CONE.off).toBe(0);
     expect(AIM_CONE.strong).toBeGreaterThan(AIM_CONE.normal);
     expect(AIM_CONE.strong).toBeLessThan(0.35);

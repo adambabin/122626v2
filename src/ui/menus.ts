@@ -314,6 +314,8 @@ export class Menus {
     body.appendChild(test);
     slider('Sound effects', 0, 1, () => s.sfx, (v) => (s.sfx = v));
     slider('Music', 0, 1, () => s.music, (v) => (s.music = v));
+    seg('Ship voice', [['On', true], ['Off', false]] as const, () => s.voice, (v) => void (s.voice = v));
+    body.appendChild(el('p', 'muted', 'The ship\u2019s computer says a few words at the moments that matter: shields down, hostiles inbound, cruise engaged. It uses the voice built into your phone.'));
 
     body.appendChild(el('h3', '', 'Controls'));
     seg(

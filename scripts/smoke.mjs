@@ -497,6 +497,29 @@ try {
     await until((s) => s.event === null && s.hostiles === 0 && s.credits >= credits + 500, 'the rescue was not paid', 10_000);
   });
 
+  await step('hears from the ship\'s computer, unless it is switched off', async () => {
+    const voice = (await state()).voice;
+    expect(voice.available && voice.enabled, 'the voice should be on by default where the browser can speak');
+    // The earlier steps cruised and docked: the computer should have said so.
+    expect(voice.said.includes('cruise-on') && voice.said.includes('docking'), `the computer should have spoken by now: ${voice.said}`);
+    expect(new Set(voice.said).size >= 3, `more than a couple of different lines should have come up: ${voice.said}`);
+    // Switched off, it says nothing more.
+    const count = voice.said.length;
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.settings.voice = false;
+      game.applySettings(true);
+      game.voice.say('discovery');
+      game.voice.say('hull-critical');
+    });
+    expect((await state()).voice.said.length === count, 'a switched-off voice should stay quiet');
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.settings.voice = true;
+      game.applySettings(true);
+    });
+  });
+
   await step('mines a rock for what it holds', async () => {
     // Break the nearest rocks of a field directly, as a few seconds of laser fire would.
     const mined = await page.evaluate(() => {

@@ -24,6 +24,8 @@ export interface Settings {
   /** Flight assist on = arcade handling, off = Newtonian. */
   assist: boolean;
   rollButtons: boolean;
+  /** The ship's computer speaks its warnings. */
+  voice: boolean;
   quality: QualityLevel;
   sfx: number;
   music: number;
@@ -88,6 +90,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   sensitivity: 1,
   assist: true,
   rollButtons: false,
+  voice: true,
   quality: 'auto',
   sfx: 0.8,
   music: 0.5,
@@ -235,6 +238,7 @@ export function sanitizeSave(raw: unknown): SaveData {
     sensitivity: num(s.sensitivity, 1, 0.5, 1.5),
     assist: bool(s.assist, true),
     rollButtons: bool(s.rollButtons, false),
+    voice: bool(s.voice, true),
     quality: s.quality === 'low' || s.quality === 'medium' || s.quality === 'high' ? s.quality : 'auto',
     sfx: num(s.sfx, DEFAULT_SETTINGS.sfx, 0, 1),
     music: num(s.music, DEFAULT_SETTINGS.music, 0, 1),
