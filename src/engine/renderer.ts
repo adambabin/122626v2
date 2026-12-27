@@ -1,0 +1,140 @@
+import { ACESFilmicToneMapping, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three';
+import { DynamicResolution, type QualityProfile } from './quality';
+
+/**
+ * Three-pass renderer.
+ *
+ *  1. far pass   – sky, sun, planets, rings (kilometre-scale depth range)
+ *  2. near pass  – ships, stations, asteroids, effects (metre-scale depth range)
+ *  3. cockpit    – first-person interior, drawn last with its own tiny range
+ *
+ * A single depth buffer cannot resolve a 2 m fin and a planet 900 km away at
+ * once. Splitting the frame by scale gives artefact-free depth everywhere and
+ * avoids logarithmic depth, which would disable early-Z on mobile GPUs.
+ */
+export class Renderer {
+  readonly gl: WebGLRenderer;
+  readonly farScene = new Scene();
+  readonly nearScene = new Scene();
+  readonly cockpitScene = new Scene();
+  /** The camera the game drives. The other two mirror it every frame. */
+  readonly camera = new PerspectiveCamera(62, 1, 2, 90_000);
+  readonly farCamera = new PerspectiveCamera(62, 1, 60, 8_000_000);
+  readonly cockpitCamera = new PerspectiveCamera(62, 1, 0.05, 40);
+  readonly drs: DynamicResolution;
+  cockpitVisible = false;
+  private viewShift = 0;
+  width = 1;
+  height = 1;
+  /** Called whenever the backing-store scale changes. */
+  onPixelRatioChange: ((ratio: number) => void) | null = null;
+  onContextLost: (() => void) | null = null;
+
+  constructor(
+    readonly canvas: HTMLCanvasElement,
+    profile: QualityProfile,
+  ) {
+    this.gl = new WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      depth: true,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
+    this.gl.autoClear = false;
+    this.gl.info.autoReset = false;
+    this.gl.toneMapping = ACESFilmicToneMapping;
+    this.gl.toneMappingExposure = 1;
+    this.gl.outputColorSpace = SRGBColorSpace;
+    this.gl.setClearColor(0x000000, 1);
+    this.drs = new DynamicResolution(profile.minPixelRatio, profile.maxPixelRatio);
+    this.gl.setPixelRatio(this.drs.ratio);
+
+    canvas.addEventListener('webglcontextlost', (event) => {
+      event.preventDefault();
+      this.onContextLost?.();
+    });
+    this.resize(true);
+  }
+
+  get pixelRatio(): number {
+    return this.drs.ratio;
+  }
+
+  applyProfile(profile: QualityProfile): void {
+    this.drs.setBounds(profile.minPixelRatio, profile.maxPixelRatio);
+    this.drs.ratio = profile.maxPixelRatio;
+    this.gl.setPixelRatio(this.drs.ratio);
+    this.resize(true);
+    this.onPixelRatioChange?.(this.drs.ratio);
+  }
+
+  /** Cheap enough to call every frame; only touches the GL surface on change. */
+  resize(force = false): void {
+    const w = Math.max(1, window.innerWidth);
+    const h = Math.max(1, window.innerHeight);
+    if (!force && w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.gl.setSize(w, h, false);
+    const aspect = w / h;
+    for (const cam of [this.camera, this.farCamera, this.cockpitCamera]) {
+      cam.aspect = aspect;
+      cam.updateProjectionMatrix();
+    }
+    this.applyViewShift();
+  }
+
+  /**
+   * Slides the picture sideways by a fraction of the screen width, so the
+   * subject can sit beside a UI panel instead of behind it (docked screens).
+   */
+  setViewShift(fraction: number): void {
+    if (fraction === this.viewShift) return;
+    this.viewShift = fraction;
+    this.applyViewShift();
+  }
+
+  private applyViewShift(): void {
+    for (const cam of [this.camera, this.farCamera]) {
+      if (this.viewShift === 0) cam.clearViewOffset();
+      else cam.setViewOffset(this.width, this.height, -this.viewShift * this.width, 0, this.width, this.height);
+    }
+  }
+
+  setFov(fov: number): void {
+    if (Math.abs(fov - this.camera.fov) < 0.01) return;
+    this.camera.fov = fov;
+    this.farCamera.fov = fov;
+    this.camera.updateProjectionMatrix();
+    this.farCamera.updateProjectionMatrix();
+  }
+
+  /** Feed the frame time to dynamic resolution and apply any change. */
+  adapt(frameMs: number): void {
+    if (this.drs.update(frameMs)) {
+      this.gl.setPixelRatio(this.drs.ratio);
+      this.gl.setSize(this.width, this.height, false);
+      this.onPixelRatioChange?.(this.drs.ratio);
+    }
+  }
+
+  render(): void {
+    const { gl, camera, farCamera } = this;
+    camera.updateMatrixWorld();
+    farCamera.position.copy(camera.position);
+    farCamera.quaternion.copy(camera.quaternion);
+    farCamera.updateMatrixWorld();
+
+    gl.info.reset();
+    gl.clear(true, true, false);
+    gl.render(this.farScene, farCamera);
+    gl.clearDepth();
+    gl.render(this.nearScene, camera);
+    if (this.cockpitVisible) {
+      gl.clearDepth();
+      gl.render(this.cockpitScene, this.cockpitCamera);
+    }
+  }
+}

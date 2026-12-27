@@ -1,0 +1,420 @@
+import { clamp } from '../engine/rng';
+import type { FlightInput } from '../ship/flight';
+import type { Settings } from './save';
+
+/**
+ * Player input: on-screen touch controls (the default on iPhone), optional
+ * tilt steering, and a keyboard for desktop testing. All three feed the same
+ * FlightInput, so the flight model never knows which one is in use.
+ */
+
+export type Action = 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist';
+
+const STICK_RADIUS = 58;
+const DEAD_ZONE = 0.07;
+const TILT_RANGE = 0.36; // radians of device tilt for full deflection
+const TILT_DEAD = 0.035;
+
+/** Dead zone + gentle curve so small thumb movements give fine control. */
+export function shapeAxis(value: number, deadZone = DEAD_ZONE): number {
+  const magnitude = Math.abs(value);
+  if (magnitude <= deadZone) return 0;
+  const t = Math.min(1, (magnitude - deadZone) / (1 - deadZone));
+  return Math.sign(value) * Math.pow(t, 1.4);
+}
+
+/**
+ * Tilt angles from a gravity vector in device coordinates. `steer` is the
+ * rotation about the screen normal (turning the phone like a wheel); `pitch`
+ * is how far the screen leans back from vertical. Working from gravity rather
+ * than Euler angles avoids the gimbal flip that DeviceOrientation suffers
+ * when a phone is held upright in landscape.
+ */
+export function tiltAngles(gx: number, gy: number, gz: number): { steer: number; pitch: number } {
+  return { steer: Math.atan2(gy, gx), pitch: Math.atan2(-gz, Math.hypot(gx, gy)) };
+}
+
+/** Smallest signed difference between two angles. */
+export function angleDelta(a: number, b: number): number {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+interface MotionPermission {
+  requestPermission?: () => Promise<'granted' | 'denied' | 'default'>;
+}
+
+function button(parent: HTMLElement, className: string, label: string, aria: string): HTMLButtonElement {
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = `btn ${className}`;
+  el.textContent = label;
+  el.setAttribute('aria-label', aria);
+  parent.appendChild(el);
+  return el;
+}
+
+export class Input {
+  readonly flight: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 0.6, boost: false, brake: false, assist: true, cruise: false };
+  /** Trigger held. */
+  fire = false;
+  /** True once the player has touched the screen (hides keyboard hints). */
+  touchUsed = false;
+  tiltActive = false;
+
+  private readonly root: HTMLDivElement;
+  private readonly pending = new Set<Action>();
+  private readonly keys = new Set<string>();
+  private settings: Settings;
+
+  // Stick
+  private readonly stickZone: HTMLDivElement;
+  private readonly stickBase: HTMLDivElement;
+  private readonly stickKnob: HTMLDivElement;
+  private stickPointer = -1;
+  private stickX = 0;
+  private stickY = 0;
+  private originX = 0;
+  private originY = 0;
+
+  // Throttle
+  private readonly throttleEl: HTMLDivElement;
+  private readonly throttleFill: HTMLDivElement;
+  private throttlePointer = -1;
+
+  // Buttons
+  private readonly held = { fire: false, boost: false, brake: false, rollLeft: false, rollRight: false };
+  private readonly dockButton: HTMLButtonElement;
+  private readonly cruiseButton: HTMLButtonElement;
+  private readonly assistButton: HTMLButtonElement;
+  private readonly missileButton: HTMLButtonElement;
+  private readonly rollButtons: HTMLButtonElement[] = [];
+
+  // Tilt
+  private tiltSteer = 0;
+  private tiltPitch = 0;
+  private baseSteer = 0;
+  private basePitch = 0;
+  private needCalibration = true;
+  private tiltListening = false;
+
+  // Keyboard smoothing
+  private keyPitch = 0;
+  private keyYaw = 0;
+  private keyRoll = 0;
+
+  constructor(parent: HTMLElement, settings: Settings) {
+    this.settings = settings;
+    this.flight.assist = settings.assist;
+    const root = document.createElement('div');
+    root.className = 'controls';
+    parent.appendChild(root);
+    this.root = root;
+
+    // --- Steering stick: appears wherever the left thumb lands -------------
+    this.stickZone = document.createElement('div');
+    this.stickZone.className = 'stick-zone';
+    this.stickBase = document.createElement('div');
+    this.stickBase.className = 'stick-base';
+    this.stickKnob = document.createElement('div');
+    this.stickKnob.className = 'stick-knob';
+    this.stickBase.appendChild(this.stickKnob);
+    this.stickZone.appendChild(this.stickBase);
+    root.appendChild(this.stickZone);
+    this.bindStick();
+
+    // --- Throttle strip ----------------------------------------------------
+    this.throttleEl = document.createElement('div');
+    this.throttleEl.className = 'throttle';
+    this.throttleEl.setAttribute('aria-label', 'Throttle');
+    this.throttleFill = document.createElement('div');
+    this.throttleFill.className = 'throttle-fill';
+    this.throttleEl.appendChild(this.throttleFill);
+    const throttleLabel = document.createElement('span');
+    throttleLabel.textContent = 'THR';
+    this.throttleEl.appendChild(throttleLabel);
+    root.appendChild(this.throttleEl);
+    this.bindThrottle();
+
+    // --- Action buttons ----------------------------------------------------
+    this.hold(button(root, 'btn-fire', 'FIRE', 'Fire lasers'), 'fire');
+    this.hold(button(root, 'btn-boost', 'BOOST', 'Boost'), 'boost');
+    this.hold(button(root, 'btn-brake', 'BRAKE', 'Brake'), 'brake');
+    this.missileButton = button(root, 'btn-missile', 'MSL', 'Launch missile');
+    this.tap(this.missileButton, 'missile');
+    this.cruiseButton = button(root, 'btn-cruise', 'CRUISE', 'Toggle cruise drive');
+    this.tap(this.cruiseButton, 'cruise');
+    this.dockButton = button(root, 'btn-dock', 'DOCK', 'Request docking');
+    this.tap(this.dockButton, 'dock');
+    this.dockButton.hidden = true;
+
+    const top = document.createElement('div');
+    top.className = 'top-buttons';
+    root.appendChild(top);
+    this.tap(button(top, 'btn-small', 'TGT', 'Cycle target'), 'target');
+    this.assistButton = button(top, 'btn-small', 'FA', 'Toggle flight assist');
+    this.tap(this.assistButton, 'assist');
+    this.tap(button(top, 'btn-small', 'CAM', 'Change camera'), 'camera');
+    this.tap(button(top, 'btn-small', 'MAP', 'Open system map'), 'map');
+    this.tap(button(top, 'btn-small', 'II', 'Pause'), 'pause');
+
+    const rollLeft = button(root, 'btn-roll btn-roll-left', '⟲', 'Roll left');
+    const rollRight = button(root, 'btn-roll btn-roll-right', '⟳', 'Roll right');
+    this.hold(rollLeft, 'rollLeft');
+    this.hold(rollRight, 'rollRight');
+    this.rollButtons.push(rollLeft, rollRight);
+
+    this.bindKeyboard();
+    this.applySettings(settings);
+    this.setThrottle(this.flight.throttle);
+  }
+
+  // -------------------------------------------------------------------------
+  // Touch plumbing
+  // -------------------------------------------------------------------------
+
+  private hold(el: HTMLElement, key: keyof Input['held']): void {
+    const set = (down: boolean) => (event: PointerEvent) => {
+      event.preventDefault();
+      this.touchUsed = true;
+      this.held[key] = down;
+      el.classList.toggle('down', down);
+      if (down) el.setPointerCapture?.(event.pointerId);
+    };
+    el.addEventListener('pointerdown', set(true));
+    el.addEventListener('pointerup', set(false));
+    el.addEventListener('pointercancel', set(false));
+    el.addEventListener('lostpointercapture', () => {
+      this.held[key] = false;
+      el.classList.remove('down');
+    });
+  }
+
+  private tap(el: HTMLElement, action: Action): void {
+    el.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      this.touchUsed = true;
+      this.pending.add(action);
+      el.classList.add('down');
+    });
+    const up = () => el.classList.remove('down');
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
+    el.addEventListener('pointerleave', up);
+  }
+
+  private bindStick(): void {
+    const zone = this.stickZone;
+    zone.addEventListener('pointerdown', (event) => {
+      if (this.stickPointer !== -1) return;
+      event.preventDefault();
+      this.touchUsed = true;
+      this.stickPointer = event.pointerId;
+      zone.setPointerCapture?.(event.pointerId);
+      const rect = zone.getBoundingClientRect();
+      // Keep the whole base on screen even if the thumb lands near an edge.
+      this.originX = clamp(event.clientX, rect.left + STICK_RADIUS, rect.right - STICK_RADIUS);
+      this.originY = clamp(event.clientY, rect.top + STICK_RADIUS, rect.bottom - STICK_RADIUS);
+      this.stickBase.style.transform = `translate3d(${this.originX - rect.left}px, ${this.originY - rect.top}px, 0)`;
+      this.stickBase.classList.add('active');
+      this.moveStick(event);
+    });
+    zone.addEventListener('pointermove', (event) => {
+      if (event.pointerId === this.stickPointer) this.moveStick(event);
+    });
+    const release = (event: PointerEvent) => {
+      if (event.pointerId !== this.stickPointer) return;
+      this.stickPointer = -1;
+      this.stickX = 0;
+      this.stickY = 0;
+      this.stickBase.classList.remove('active');
+      this.stickKnob.style.transform = 'translate3d(0,0,0)';
+    };
+    zone.addEventListener('pointerup', release);
+    zone.addEventListener('pointercancel', release);
+  }
+
+  private moveStick(event: PointerEvent): void {
+    let dx = event.clientX - this.originX;
+    let dy = event.clientY - this.originY;
+    const length = Math.hypot(dx, dy);
+    if (length > STICK_RADIUS) {
+      dx *= STICK_RADIUS / length;
+      dy *= STICK_RADIUS / length;
+    }
+    this.stickX = dx / STICK_RADIUS;
+    this.stickY = dy / STICK_RADIUS;
+    this.stickKnob.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+  }
+
+  private bindThrottle(): void {
+    const el = this.throttleEl;
+    const set = (event: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      this.setThrottle(1 - (event.clientY - rect.top) / rect.height);
+    };
+    el.addEventListener('pointerdown', (event) => {
+      event.preventDefault();
+      this.touchUsed = true;
+      this.throttlePointer = event.pointerId;
+      el.setPointerCapture?.(event.pointerId);
+      set(event);
+    });
+    el.addEventListener('pointermove', (event) => {
+      if (event.pointerId === this.throttlePointer) set(event);
+    });
+    const release = (event: PointerEvent) => {
+      if (event.pointerId === this.throttlePointer) this.throttlePointer = -1;
+    };
+    el.addEventListener('pointerup', release);
+    el.addEventListener('pointercancel', release);
+  }
+
+  setThrottle(value: number): void {
+    const v = clamp(value, 0, 1);
+    // Snap the ends so "stop" and "full" are easy to hit without looking.
+    this.flight.throttle = v < 0.06 ? 0 : v > 0.94 ? 1 : v;
+    this.throttleFill.style.transform = `scaleY(${this.flight.throttle})`;
+  }
+
+  private bindKeyboard(): void {
+    const taps: Record<string, Action> = { KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist' };
+    window.addEventListener('keydown', (event) => {
+      if (event.repeat || event.metaKey || event.ctrlKey) return;
+      this.keys.add(event.code);
+      const action = taps[event.code];
+      if (action) this.pending.add(action);
+      if (event.code === 'Space' || event.code.startsWith('Arrow')) event.preventDefault();
+    });
+    window.addEventListener('keyup', (event) => this.keys.delete(event.code));
+    window.addEventListener('blur', () => this.keys.clear());
+  }
+
+  // -------------------------------------------------------------------------
+  // Tilt
+  // -------------------------------------------------------------------------
+
+  /**
+   * Starts tilt steering. Must be called from a tap: iOS only shows its
+   * motion-permission prompt in response to a user gesture.
+   */
+  async enableTilt(): Promise<boolean> {
+    if (typeof DeviceMotionEvent === 'undefined') return false;
+    const gate = DeviceMotionEvent as unknown as MotionPermission;
+    if (typeof gate.requestPermission === 'function') {
+      try {
+        if ((await gate.requestPermission()) !== 'granted') return false;
+      } catch {
+        return false;
+      }
+    }
+    if (!this.tiltListening) {
+      this.tiltListening = true;
+      window.addEventListener('devicemotion', (event) => {
+        const g = event.accelerationIncludingGravity;
+        if (!g || g.x === null || g.y === null || g.z === null) return;
+        const { steer, pitch } = tiltAngles(g.x, g.y, g.z);
+        // Light smoothing: accelerometers are noisy and thumbs shake the phone.
+        this.tiltSteer += angleDelta(steer, this.tiltSteer) * 0.25;
+        this.tiltPitch += (pitch - this.tiltPitch) * 0.25;
+        if (this.needCalibration) {
+          this.needCalibration = false;
+          this.tiltSteer = steer;
+          this.tiltPitch = pitch;
+          this.baseSteer = steer;
+          this.basePitch = pitch;
+        }
+        this.tiltActive = true;
+      });
+    }
+    this.calibrateTilt();
+    return true;
+  }
+
+  /** Takes the way the phone is held right now as "centred". */
+  calibrateTilt(): void {
+    this.needCalibration = true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Per-frame
+  // -------------------------------------------------------------------------
+
+  applySettings(settings: Settings): void {
+    this.settings = settings;
+    for (const el of this.rollButtons) el.hidden = !settings.rollButtons;
+  }
+
+  /** True once, when the action was requested since the last call. */
+  consume(action: Action): boolean {
+    return this.pending.delete(action);
+  }
+
+  clearActions(): void {
+    this.pending.clear();
+    this.fire = false;
+  }
+
+  setVisible(visible: boolean): void {
+    this.root.hidden = !visible;
+    if (!visible) {
+      for (const key of Object.keys(this.held) as (keyof Input['held'])[]) this.held[key] = false;
+      this.stickPointer = -1;
+      this.stickX = 0;
+      this.stickY = 0;
+      this.stickBase.classList.remove('active');
+    }
+  }
+
+  /** Reflects game state on the contextual buttons. */
+  setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number): void {
+    if (this.dockButton.hidden === canDock) this.dockButton.hidden = !canDock;
+    const cls = `btn btn-cruise cruise-${cruise}`;
+    if (this.cruiseButton.className !== cls && !this.cruiseButton.classList.contains('down')) this.cruiseButton.className = cls;
+    this.assistButton.classList.toggle('off', !assist);
+    const label = `MSL ${missiles}`;
+    if (this.missileButton.textContent !== label) this.missileButton.textContent = label;
+  }
+
+  update(dt: number): void {
+    const keys = this.keys;
+    const key = (code: string) => (keys.has(code) ? 1 : 0);
+    const settings = this.settings;
+
+    // Keyboard axes ease in and out so taps give small corrections.
+    const ease = Math.min(1, dt * 7);
+    this.keyPitch += (key('KeyS') + key('ArrowDown') - key('KeyW') - key('ArrowUp') - this.keyPitch) * ease;
+    this.keyYaw += (key('KeyD') + key('ArrowRight') - key('KeyA') - key('ArrowLeft') - this.keyYaw) * ease;
+    this.keyRoll += (key('KeyE') - key('KeyQ') - this.keyRoll) * ease;
+    if (keys.has('KeyR')) this.setThrottle(this.flight.throttle + dt * 0.7);
+    if (keys.has('KeyF')) this.setThrottle(this.flight.throttle - dt * 0.7);
+
+    // Stick: pulling down raises the nose, like a flight stick. Invert flips it.
+    let pitch = shapeAxis(this.stickY) + this.keyPitch;
+    let yaw = shapeAxis(this.stickX) + this.keyYaw;
+
+    if (settings.control === 'tilt' && this.tiltActive) {
+      const steer = angleDelta(this.tiltSteer, this.baseSteer);
+      const lean = this.tiltPitch - this.basePitch;
+      yaw += shapeAxis(clamp(steer / TILT_RANGE, -1, 1), TILT_DEAD / TILT_RANGE);
+      // Leaning the top of the phone toward you pulls the nose up.
+      pitch += shapeAxis(clamp(-lean / TILT_RANGE, -1, 1), TILT_DEAD / TILT_RANGE);
+    }
+    if (settings.invertY) pitch = -pitch;
+
+    const flight = this.flight;
+    flight.pitch = clamp(pitch * settings.sensitivity, -1, 1);
+    flight.yaw = clamp(yaw * settings.sensitivity, -1, 1);
+    flight.roll = clamp(this.keyRoll + (this.held.rollRight ? 1 : 0) - (this.held.rollLeft ? 1 : 0), -1, 1);
+    flight.boost = this.held.boost || keys.has('ShiftLeft') || keys.has('ShiftRight');
+    flight.brake = this.held.brake || keys.has('KeyX');
+    this.fire = this.held.fire || keys.has('Space');
+  }
+
+  /** True while the player is actively steering (used to yield the nav assist). */
+  get steering(): boolean {
+    return Math.abs(this.flight.pitch) > 0.05 || Math.abs(this.flight.yaw) > 0.05;
+  }
+}
