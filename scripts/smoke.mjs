@@ -135,7 +135,8 @@ try {
     // Well outside the old docking distance, and moving: the offer is still there.
     await page.evaluate(() => window.vg18.debugTeleport('meridia-orbital', 2400));
     await until((s) => s.dockable === 'meridia-orbital', 'docking was never offered');
-    expect(await page.locator('.btn-dock').isVisible(), 'the Dock control is not on screen');
+    // The control follows the offer within a moment; wait for it rather than race it.
+    await page.locator('.btn-dock').waitFor({ state: 'visible', timeout: 5_000 }).catch(() => expect(false, 'the Dock control is not on screen'));
     await tap('.btn-dock');
     await until((s) => s.docking === 'meridia-orbital', 'the autopilot did not take the ship');
     // Brake hands the ship back.
@@ -222,9 +223,11 @@ try {
   await step('crosses space on the cruise drive', async () => {
     await page.keyboard.press('KeyJ');
     await until((s) => s.cruising && s.speed > 5000, 'cruise drive never engaged', 45_000);
+    await until((s) => s.music === 'cruise', 'the music did not pick up the cruise drive', 5_000);
     await page.screenshot({ path: `${shots}smoke-cruise.png` });
     await page.keyboard.press('KeyJ');
     await until((s) => !s.cruising, 'cruise drive never disengaged');
+    await until((s) => s.music === 'calm', 'the music did not settle after the cruise', 5_000);
   });
 
   await step('flies from the cockpit', async () => {
@@ -305,6 +308,7 @@ try {
         return game.debugSpawn(1, f, 2, 1200);
       }, faction);
       expect(count >= 2, `${faction}: only ${count} ship(s) arrived`);
+      await until((s) => s.music === 'combat', 'the music did not turn to the fight', 5_000);
       const seen = new Set((await state()).enemies.map((entry) => entry.split(':')[0]));
       for (const kind of kinds) expect(seen.has(kind), `${faction}: no ${kind} in the wing (${[...seen].join(', ')})`);
       // Left alone, they close in and open up: a still pilot loses shields or power.

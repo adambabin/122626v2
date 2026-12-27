@@ -14,6 +14,7 @@ import type { DashData } from './systems/cockpit';
 import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
+import { moodFor } from './systems/score';
 import { marketDay } from './systems/economy';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
@@ -824,7 +825,10 @@ export class Game {
       }
       this.updateCameraAndWorld(dt);
       if (this.mode === 'flight') this.updateHud(dt);
-      this.audio.music(dt);
+      // The score follows the flying: a pulse in a fight, quicker as the hull fails; a shimmer at cruise.
+      const flying = this.mode === 'flight';
+      const mood = moodFor({ flying, hostiles: this.combat.hostileCount, cruising: this.player.state.cruising, racing: this.racing.active !== null });
+      this.audio.music(dt, mood, mood === 'combat' ? 1 - this.player.hull / this.player.stats.hull : 0);
     } else if (this.shipView) {
       // The world holds still; only the camera moves.
       this.orbitDragged = Math.max(0, this.orbitDragged - dt);
@@ -1678,6 +1682,7 @@ export class Game {
       camera: this.cameraRig?.mode ?? 0,
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
+      music: this.audio.musicMood,
       frameGap: this.frameGap,
       hostiles: this.combat?.hostileCount ?? 0,
       nav: this.nav?.id ?? null,
@@ -1778,8 +1783,8 @@ export class Game {
     return this.fx.counts;
   }
 
-  debugAudio(): { state: string; rms: number; above250: number; ready: boolean; muted: boolean } {
-    return { ...this.audio.debugLevel(), ready: this.audio.ready, muted: this.audio.isMuted };
+  debugAudio(): { state: string; rms: number; above250: number; ready: boolean; muted: boolean; mood: string } {
+    return { ...this.audio.debugLevel(), ready: this.audio.ready, muted: this.audio.isMuted, mood: this.audio.musicMood };
   }
 
   /** Tint used by debug screenshots to verify colour management. */

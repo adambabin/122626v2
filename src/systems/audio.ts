@@ -16,6 +16,8 @@
  *    and the music carry their energy above that.
  */
 
+import { arpNote, beatInterval, SCORES, type Mood } from './score';
+
 type Ctx = AudioContext;
 
 interface WebkitWindow {
@@ -92,6 +94,12 @@ export class Audio {
   // Music
   private musicTimer = 0;
   private chordIndex = 0;
+  private mood: Mood = 'calm';
+  private chord: readonly number[] = SCORES.calm.chords[0]!;
+  private beatTimer = 0;
+  private beat = 0;
+  private arpTimer = 0;
+  private arpStep = 0;
   private lastCue = 0;
   private lastShot = 0;
 
@@ -315,42 +323,93 @@ export class Audio {
     this.whineGain.gain.setTargetAtTime(active ? 0.008 + thrust * 0.016 + boost * 0.014 + cruise * 0.022 : 0, t, 0.2);
   }
 
-  /** Slow ambient pad: one soft chord at a time, drifting between voicings. */
-  music(dt: number): void {
+  /**
+   * The score. A pad of slow chords always plays; what else joins it, and how
+   * dark the chords are, follows `mood` (see systems/score.ts). `intensity`
+   * 0–1 quickens the pulse of a fight that is going badly.
+   */
+  music(dt: number, mood: Mood = 'calm', intensity = 0): void {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running' || this.musicVolume <= 0.001) return;
-    this.musicTimer -= dt;
-    if (this.musicTimer > 0) return;
-    this.musicTimer = 11;
-    // D minor drift: Dm9, Bbmaj7, Fmaj9, Gm11. The first note of each is a soft
-    // bass for headphones; the rest sit where a phone speaker can carry them.
-    const chords = [
-      [146.83, 293.66, 440, 698.46, 1046.5, 1318.5],
-      [116.54, 349.23, 466.16, 587.33, 880, 1174.66],
-      [174.61, 349.23, 523.25, 880, 1318.5, 1567.98],
-      [98, 293.66, 392, 466.16, 698.46, 1046.5],
-    ];
-    const chord = chords[this.chordIndex++ % chords.length]!;
-    const t = ctx.currentTime;
-    const hold = 13;
-    for (let i = 0; i < chord.length; i++) {
-      const osc = ctx.createOscillator();
-      osc.type = i === 0 ? 'sine' : 'triangle';
-      osc.frequency.value = chord[i]!;
-      osc.detune.value = (i % 2 ? 1 : -1) * 6;
-      const gain = ctx.createGain();
-      const level = i === 0 ? 0.035 : 0.07 / (1 + i * 0.1);
-      gain.gain.setValueAtTime(0, t);
-      gain.gain.linearRampToValueAtTime(level, t + 4);
-      gain.gain.setValueAtTime(level, t + hold - 5);
-      gain.gain.linearRampToValueAtTime(0, t + hold);
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'lowpass';
-      filter.frequency.value = 2400;
-      osc.connect(filter).connect(gain).connect(this.musicBus);
-      osc.start(t);
-      osc.stop(t + hold + 0.1);
+    if (mood !== this.mood) {
+      // Bring the next chord forward so the change is heard now, not ten seconds on.
+      this.mood = mood;
+      this.musicTimer = Math.min(this.musicTimer, 0.4);
+      this.beatTimer = Math.min(this.beatTimer, 0.4);
     }
+    const score = SCORES[this.mood];
+    const t = ctx.currentTime;
+
+    this.musicTimer -= dt;
+    if (this.musicTimer <= 0) {
+      this.musicTimer = score.every;
+      const chord = score.chords[this.chordIndex++ % score.chords.length]!;
+      this.chord = chord;
+      const hold = score.every + Math.max(2, score.attack);
+      for (let i = 0; i < chord.length; i++) {
+        const osc = ctx.createOscillator();
+        // The lowest note is a soft bass for headphones; the rest sit where a phone speaker can carry them.
+        osc.type = i === 0 ? 'sine' : 'triangle';
+        osc.frequency.value = chord[i]!;
+        osc.detune.value = (i % 2 ? 1 : -1) * 6;
+        const gain = ctx.createGain();
+        const level = i === 0 ? 0.035 : 0.07 / (1 + i * 0.1);
+        gain.gain.setValueAtTime(0, t);
+        gain.gain.linearRampToValueAtTime(level, t + score.attack);
+        gain.gain.setValueAtTime(level, t + hold - Math.max(1.5, score.attack));
+        gain.gain.linearRampToValueAtTime(0, t + hold);
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = score.cutoff;
+        osc.connect(filter).connect(gain).connect(this.musicBus);
+        osc.start(t);
+        osc.stop(t + hold + 0.1);
+      }
+    }
+
+    // The pulse of a fight or a race: a short bass note on every beat, the first of four leaning in.
+    if (score.pulse > 0) {
+      this.beatTimer -= dt;
+      if (this.beatTimer <= 0) {
+        this.beatTimer += beatInterval(score, intensity);
+        if (this.beatTimer < 0) this.beatTimer = 0;
+        const accent = this.beat++ % 4 === 0;
+        const root = this.chord[0]!;
+        this.note('triangle', root, 0.2, accent ? 0.11 : 0.07);
+        this.note('sine', root * 2, 0.14, accent ? 0.05 : 0.03);
+      }
+    }
+    // A shimmer running up and down the chord: the cruise drive, and the rush of a race.
+    if (score.arp > 0) {
+      this.arpTimer -= dt;
+      if (this.arpTimer <= 0) {
+        this.arpTimer += 1 / score.arp;
+        if (this.arpTimer < 0) this.arpTimer = 0;
+        this.note('sine', arpNote(this.chord, this.arpStep++) * 2, 0.32, 0.022);
+      }
+    }
+  }
+
+  /** A short note on the music bus. */
+  private note(type: OscillatorType, frequency: number, duration: number, volume: number): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.value = frequency;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(volume, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+    osc.connect(gain).connect(this.musicBus);
+    osc.start(t);
+    osc.stop(t + duration + 0.02);
+  }
+
+  /** What the score is doing, for tests. */
+  get musicMood(): Mood {
+    return this.mood;
   }
 
   // -------------------------------------------------------------------------
