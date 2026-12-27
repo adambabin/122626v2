@@ -1,4 +1,4 @@
-import { Color, DirectionalLight, HemisphereLight, Matrix4, Quaternion, Vector3 } from 'three';
+import { Color, DirectionalLight, FogExp2, HemisphereLight, Matrix4, Quaternion, Vector3 } from 'three';
 import { Baker } from './engine/bake';
 import { buildEnvironment } from './engine/environment';
 import { qualityProfile, type QualityProfile } from './engine/quality';
@@ -27,6 +27,8 @@ import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wa
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
 import { weaponById } from './ship/weapons';
+import { Lightning, murkAt, RICH_GOODS, sightAt, type Murk } from './systems/nebula';
+import { MurkView } from './world/murk';
 import { PhotoScreen } from './ui/photo';
 import { COMMODITIES, decayPressure, marketDay } from './systems/economy';
 import { bestSales } from './systems/trade';
@@ -152,6 +154,14 @@ export class Game {
   private asteroids!: Asteroids;
   private stations!: Stations;
   private pois!: Pois;
+  private murkView!: MurkView;
+  /** The nebula the ship is in, and how deep. */
+  private readonly murk: Murk = { cloud: null, depth: 0 };
+  private lightning!: Lightning;
+  /** The cloud the pilot has been told they are in, so each is announced once. */
+  private inCloud: string | null = null;
+  /** Seconds of white-out left on the scope after a lightning strike. */
+  private scopeStatic = 0;
   private traffic!: Traffic;
   private events!: EventDirector;
   private eventProps!: EventProps;
@@ -285,6 +295,7 @@ export class Game {
     warning: null,
     blips: this.blips,
     blipCount: 0,
+    noise: 0,
   };
   private readonly discoveredSet = new Set<string>();
   private nearSphere: Sphere | null = null;
@@ -341,6 +352,8 @@ export class Game {
     this.assets = new ShipAssets(glow, buildEnvironment(r.gl));
     this.stations = new Stations(r.nearScene, this.assets);
     this.pois = new Pois(r.nearScene, r.farScene, this.assets, glow);
+    this.murkView = new MurkView(r.farScene, r.nearScene, glow);
+    this.lightning = new Lightning(new Rng(907));
     this.fx = new Effects(r.nearScene, glow, profile.dustCount, r.pixelRatio);
     this.traffic = new Traffic(r.nearScene, this.assets, this.stations, this.fx, 8);
     this.eventProps = new EventProps(r.nearScene, this.assets, glow);
@@ -1136,6 +1149,16 @@ export class Game {
     this.eventProps.update(dt, this.time);
     this.pois.update(dt, this.time, camera.position);
     this.fx.update(dt, camera, state.velocity, cruise);
+
+    // Nebula: how deep in the gas the ship is, and the weather in there.
+    murkAt(state.position, this.murk);
+    if (this.lightning.update(dt, this.murk.depth)) {
+      this.audio.thunder();
+      this.scopeStatic = 0.6;
+    }
+    if (this.murk.depth <= 0) this.lightning.calm();
+    this.scopeStatic = Math.max(0, this.scopeStatic - dt);
+    this.murkView.update(dt, camera.position, this.murk.cloud, this.murk.depth, this.lightning.flash, this.lightning.bearing);
   }
 
   // ===========================================================================
@@ -1349,6 +1372,8 @@ export class Game {
     if (!p.alive) return;
 
     // --- Combat, racing ------------------------------------------------------
+    // In a nebula nobody sees far, the pilot's sensors included.
+    this.combat.sight = sightAt(this.murk.depth);
     this.combat.firePlayer(p, dt, input.fire && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
     this.updateEscort(dt);
@@ -1887,8 +1912,11 @@ export class Game {
     const save = this.save;
     const at = this.eventProps.takePod(index);
     const left = this.events.scoop();
-    const commodity = this.rng.pick(COMMODITIES);
-    const got = addCargo(save, commodity.id, this.rng.int(1, 2), this.player.stats);
+    // Pods left in a nebula hold what was worth going in there for.
+    const rich = this.events.lastRich;
+    const wanted = rich ? this.rng.pick(RICH_GOODS) : '';
+    const commodity = COMMODITIES.find((c) => c.id === wanted) ?? this.rng.pick(COMMODITIES);
+    const got = addCargo(save, commodity.id, rich ? this.rng.int(2, 3) : this.rng.int(1, 2), this.player.stats);
     const more = left > 0 ? ` · ${left} to go` : '';
     if (got > 0) {
       this.hud.toast(`Scooped ${got} ${commodity.name}${more}`, 'good');
@@ -1927,6 +1955,24 @@ export class Game {
     const pos = p.state.position;
     const save = this.save;
     const scan = p.stats.scan;
+
+    // Nebulae: say so on the way in and out, and when a pursuit has been shaken off.
+    const cloud = this.murk.depth > 0.05 ? this.murk.cloud : this.murk.depth > 0 ? (this.murk.cloud?.id === this.inCloud ? this.murk.cloud : null) : null;
+    if ((cloud?.id ?? null) !== this.inCloud) {
+      this.inCloud = cloud?.id ?? null;
+      if (cloud) {
+        this.hud.toast(`Entering ${navPointById(cloud.id)?.name ?? 'a nebula'}. Nobody sees far in here, you included.`, 'info', 6000);
+        this.voice.say('murk');
+      } else {
+        this.hud.toast('Clear of the cloud. Sensors restored.', 'info');
+      }
+    }
+    const shaken = this.combat.takeShaken();
+    if (shaken > 0) {
+      const all = this.combat.hostileCount === 0;
+      this.hud.toast(all ? 'They have lost you in the cloud.' : `${shaken === 1 ? 'One of them has' : `${shaken} of them have`} lost you in the cloud.`, 'good');
+      if (all) this.voice.say('clear');
+    }
 
     // Discovery.
     for (const point of navPoints()) {
@@ -2019,7 +2065,8 @@ export class Game {
         if (this.encounterTimer <= 0) {
           this.encounterTimer = this.rng.range(55, 100);
           const tier = Math.min(3, Math.floor(save.kills / 8) + territory.tier);
-          const wing = this.combat.spawnWing(territory.faction, this.arrivalPoint(3200, tmpA), tier, pos);
+          // In the murk they are on top of the pilot before either side sees the other.
+          const wing = this.combat.spawnWing(territory.faction, this.arrivalPoint(Math.min(3200, this.combat.sight * 1.8), tmpA), tier, pos);
           const def = FACTIONS[territory.faction];
           this.announce(territory.faction, territory.faction === 'pirate' && wing.length === 1 ? 'Pirate inbound' : def.inbound);
         }
@@ -2027,11 +2074,12 @@ export class Game {
     }
     // Random events: a call for help, or cargo adrift. One at a time, and never on top of a station.
     {
-      const conditions = { flying: p.alive, cruising: p.state.cruising, racing: this.racing.active !== null, docking: this.autoDock !== null, hostiles: this.combat.hostileCount, clear: !nearStation(pos) };
+      const conditions = { flying: p.alive, cruising: p.state.cruising, racing: this.racing.active !== null, docking: this.autoDock !== null, hostiles: this.combat.hostileCount, clear: !nearStation(pos), cloud: this.murk.depth > 0.3 };
       const distance = this.events.active ? pos.distanceTo(this.eventProps.position) : Infinity;
       const outcome = this.events.update(dt, conditions, distance, this.combat.hostileCount);
       if (outcome.type === 'start') {
-        this.placeEvent(outcome.kind, this.rng.range(EVENTS[outcome.kind].distance[0], EVENTS[outcome.kind].distance[1]));
+        // Finds in a nebula are close by: nothing further off would have been noticed.
+        this.placeEvent(outcome.kind, this.rng.range(EVENTS[outcome.kind].distance[0], EVENTS[outcome.kind].distance[1]) * (this.events.active?.rich ? 0.5 : 1));
       } else if (outcome.type === 'arrived') {
         // Whoever holds this ground did it; in open space, pirates.
         const faction = territoryAt(pos)?.faction ?? 'pirate';
@@ -2087,7 +2135,10 @@ export class Game {
     const gate = this.racing.nextGate();
     if (gate) hud.marker(camera, gate.position, 'gate', '', pos.distanceTo(gate.position), true);
     for (const enemy of combat.enemies) {
-      hud.marker(camera, enemy.position, enemy === target ? 'locked' : 'hostile', enemy === target ? enemy.name : '', pos.distanceTo(enemy.position), true);
+      const range = pos.distanceTo(enemy.position);
+      // What the sensors cannot make out is not marked.
+      if (range > combat.sight) continue;
+      hud.marker(camera, enemy.position, enemy === target ? 'locked' : 'hostile', enemy === target ? enemy.name : '', range, true);
     }
     combat.forEachInbound(this.markSeeker);
     // The ghost is marked only while it is on screen: it is something to chase, not to navigate by.
@@ -2141,7 +2192,8 @@ export class Game {
     this.input.setContext(this.dockable !== null, cruiseState, settings.assist, this.save.missiles, threat, inCockpit);
     this.audio.setInterior(inCockpit);
     hud.setCockpit(inCockpit);
-    hud.setThreat(threat);
+    // The scope comes up in a nebula too, if only to show how little it can see.
+    hud.setThreat(threat || this.murk.depth > 0.05);
     hud.setCredits(this.save.credits);
     // Only call out a flight state when it is not the everyday one.
     const everyday = settings.assist ? (settings.hud === 'full' ? 'FLIGHT ASSIST' : '') : 'NEWTONIAN';
@@ -2234,11 +2286,15 @@ export class Game {
       blip.kind = kind;
     };
     if (nav) push(nav.pos, 3);
+    const sight = combat.sight * combat.sight;
     for (const station of this.stations.list) if (station.group.visible) push(station.position, 2);
-    for (const craft of this.traffic.craft) if (craft.visible) push(craft.position, 1);
-    for (const enemy of combat.enemies) push(enemy.position, 0);
-    hud.drawRadar(this.blips, count);
+    for (const craft of this.traffic.craft) if (craft.visible && craft.position.distanceToSquared(pos) <= sight) push(craft.position, 1);
+    for (const enemy of combat.enemies) if (enemy.position.distanceToSquared(pos) <= sight) push(enemy.position, 0);
+    // Static in a nebula, and a white-out for a moment after each lightning strike.
+    const noise = this.scopeStatic > 0 ? 1 : this.murk.depth * 0.7;
+    hud.drawRadar(this.blips, count, noise);
     if (inCockpit) {
+      dash.noise = noise;
       dash.blipCount = count;
       this.cameraRig.drawDash(dash);
     }
@@ -2298,6 +2354,10 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      murk: this.murk.cloud ? { cloud: this.murk.cloud.id, depth: Math.round(this.murk.depth * 1000) / 1000 } : null,
+      sight: Number.isFinite(this.combat.sight) ? Math.round(this.combat.sight) : null,
+      flash: this.lightning.flash,
+      fog: this.renderer.nearScene.fog instanceof FogExp2 ? this.renderer.nearScene.fog.density : null,
       weapon: this.save.weapon,
       beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
@@ -2345,8 +2405,8 @@ export class Game {
   }
 
   /** Starts a random event `distance` ahead, whatever the timer says. */
-  debugEvent(kind: EventKind, distance = 1500): void {
-    this.events.begin(kind);
+  debugEvent(kind: EventKind, distance = 1500, rich = false): void {
+    this.events.begin(kind, rich);
     this.placeEvent(kind, distance);
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Rng } from '../src/engine/rng';
 import { ABANDON_RANGE, DISTRESS_ARRIVE, eligible, EventDirector, EVENTS, PODS, rescueReward, type Conditions } from '../src/systems/events';
+import { MURK } from '../src/systems/nebula';
 
 const FREE: Conditions = { flying: true, cruising: false, racing: false, docking: false, hostiles: 0, clear: true };
 const DT = 0.25;
@@ -150,5 +151,60 @@ describe('rescueReward', () => {
       expect(def.distance[1]).toBeLessThan(ABANDON_RANGE);
       for (const text of [def.call, def.label, def.gone]) expect(text.length).toBeGreaterThan(8);
     }
+  });
+});
+
+describe('finds inside a nebula', () => {
+  const CLOUD: Conditions = { ...FREE, cloud: true };
+
+  it('turn up sooner than in open space', () => {
+    const open = until(new EventDirector(new Rng(4), 50), 200, FREE, 0);
+    const inside = until(new EventDirector(new Rng(4), 50), 200, CLOUD, 0);
+    expect(open.outcome.type).toBe('start');
+    expect(inside.outcome.type).toBe('start');
+    expect(inside.time).toBeCloseTo(open.time / MURK.finds, 0);
+  });
+
+  it('are always cargo adrift, never a call for help, and the pods are rich ones', () => {
+    for (let seed = 1; seed <= 30; seed++) {
+      const director = new EventDirector(new Rng(seed), 5);
+      const { outcome } = until(director, 30, CLOUD, 0);
+      expect(outcome).toEqual({ type: 'start', kind: 'salvage' });
+      expect(director.active?.rich).toBe(true);
+      expect(director.active?.pods).toBe(PODS);
+    }
+  });
+
+  it('remember that each pod was a rich one as it is scooped', () => {
+    const director = new EventDirector(new Rng(2), 5);
+    until(director, 30, CLOUD, 0);
+    expect(director.lastRich).toBe(false);
+    for (let left = PODS - 1; left >= 0; left--) {
+      expect(director.scoop()).toBe(left);
+      expect(director.lastRich).toBe(true);
+    }
+    expect(director.active).toBeNull();
+  });
+
+  it('are ordinary pods in open space, whatever came before', () => {
+    const director = new EventDirector(new Rng(2), 5);
+    until(director, 30, CLOUD, 0);
+    director.scoop();
+    director.active = null;
+    director.begin('salvage');
+    expect(director.active!.rich).toBe(false);
+    director.scoop();
+    expect(director.lastRich).toBe(false);
+    // A call for help is never rich, even if asked for.
+    director.active = null;
+    director.begin('distress', true);
+    expect(director.active!.rich).toBe(false);
+  });
+
+  it('still wait for a fight, a race or a docking to be over', () => {
+    const director = new EventDirector(new Rng(3), 5);
+    expect(until(director, 60, { ...CLOUD, hostiles: 2 }, 0).outcome.type).toBe('none');
+    expect(until(director, 60, { ...CLOUD, docking: true }, 0).outcome.type).toBe('none');
+    expect(until(director, 60, CLOUD, 0).outcome.type).toBe('start');
   });
 });

@@ -4,6 +4,7 @@ import { ShipState, stepFlight, type FlightEnv, type FlightInput } from '../src/
 import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 import { ShipAssets, ShipModel } from '../src/ship/shipmesh';
 import { WEAPONS, type WeaponId } from '../src/ship/weapons';
+import { MURK } from '../src/systems/nebula';
 import { Combat, MAX_ENEMIES, type AbilityCue, type CombatEvents, type Enemy, type PlayerCombatant } from '../src/systems/combat';
 import { ESCORT } from '../src/systems/escort';
 import { ENEMIES, FACTION_IDS, wingFor, type FactionId } from '../src/systems/factions';
@@ -716,5 +717,146 @@ describe('the pilot\'s choice of weapon', () => {
     expect(pulseLead).toBeGreaterThan(50);
     // The slower shell has to be put further ahead.
     expect(cannonLead).toBeGreaterThan(pulseLead * 1.2);
+  });
+});
+
+describe('fighting in a nebula, where nobody sees far', () => {
+  /** One raider held `distance` dead ahead, with sight closed in to `sight`. */
+  function murk(distance: number, sight: number): { a: ReturnType<typeof arena>; enemy: Enemy } {
+    const a = arena();
+    a.combat.sight = sight;
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, distance), 0, a.player.state.position, { count: 1 });
+    enemy!.state.position.copy(ahead(a.player, distance));
+    return { a, enemy: enemy! };
+  }
+
+  it('changes nothing in open space', () => {
+    const a = arena();
+    expect(a.combat.sight).toBe(Infinity);
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, 2500), 0, a.player.state.position, { count: 1 });
+    for (let t = 0; t < 12; t += DT) a.combat.update(DT, a.player);
+    expect(enemy!.blind).toBe(0);
+    expect(a.tally.shots).toBeGreaterThan(0);
+  });
+
+  it('keeps a raider that cannot see the pilot from shooting or launching', () => {
+    const { a, enemy } = murk(2200, 1000);
+    const hold = enemy.state.position.clone();
+    for (let t = 0; t < 10; t += DT) {
+      enemy.state.position.copy(hold);
+      enemy.missileTimer = 0;
+      a.combat.update(DT, a.player);
+    }
+    expect(a.tally.shots).toBe(0);
+    expect(a.tally.hits).toBe(0);
+    expect(a.tally.inbound).toBe(0);
+    expect(enemy.blind).toBeGreaterThan(9);
+  });
+
+  it('lets it fight as usual once it is close enough to see', () => {
+    const { a, enemy } = murk(700, 1000);
+    const hold = enemy.state.position.clone();
+    for (let t = 0; t < 6; t += DT) {
+      enemy.state.position.copy(hold);
+      a.combat.update(DT, a.player);
+    }
+    expect(enemy.blind).toBe(0);
+    expect(a.tally.shots).toBeGreaterThan(0);
+  });
+
+  it('sends a blind raider to where the pilot was last seen, where it finds a pilot who stayed put', () => {
+    const { a, enemy } = murk(3000, 1000);
+    let found = -1;
+    for (let t = 0; t < 30 && found < 0; t += DT) {
+      a.combat.update(DT, a.player);
+      if (enemy.blind === 0 && enemy.position.distanceTo(a.player.state.position) <= 1000) found = t;
+    }
+    // It arrived knowing where to look, and flew there.
+    expect(found).toBeGreaterThan(3);
+    expect(found).toBeLessThan(16);
+    expect(a.combat.takeShaken()).toBe(0);
+  });
+
+  it('loses a pilot who moves off, and gives up after a while', () => {
+    const { a, enemy } = murk(3000, 1000);
+    // The pilot slips away at right angles, faster than the raider can cast about.
+    const away = new Vector3(1, 0, 0);
+    let gone = -1;
+    for (let t = 0; t < 60 && gone < 0; t += DT) {
+      a.player.state.position.addScaledVector(away, 260 * DT);
+      a.combat.update(DT, a.player);
+      if (!enemy.alive) gone = t;
+    }
+    expect(gone).toBeGreaterThan(MURK.lostAfter - 1);
+    expect(gone).toBeLessThan(MURK.lostAfter + 20);
+    expect(a.combat.hostileCount).toBe(0);
+    expect(a.tally.kills).toEqual([]);
+    // The game is told once, so it can say so.
+    expect(a.combat.takeShaken()).toBe(1);
+    expect(a.combat.takeShaken()).toBe(0);
+  });
+
+  it('never lets a mark with a price on its head wander off', () => {
+    const a = arena();
+    a.combat.sight = 1000;
+    const wing = a.combat.spawnWing('pirate', ahead(a.player, 3000), 1, a.player.state.position, { count: 2, mark: 'The Mark', bountyId: 'job-1' });
+    const away = new Vector3(1, 0, 0);
+    for (let t = 0; t < 70; t += DT) {
+      a.player.state.position.addScaledVector(away, 300 * DT);
+      a.combat.update(DT, a.player);
+    }
+    // The escort gave up; the flagship is still out there to be found.
+    expect(wing[0]!.alive).toBe(true);
+    expect(wing[1]!.alive).toBe(false);
+    expect(a.combat.takeShaken()).toBe(1);
+  });
+
+  it('will not lock what the sensors cannot make out, and drops a lock that goes out of sight', () => {
+    const { a, enemy } = murk(2200, 1000);
+    expect(a.combat.cycleTarget(a.player.state.position)).toBeNull();
+    enemy.state.position.copy(ahead(a.player, 800));
+    expect(a.combat.cycleTarget(a.player.state.position)).toBe(enemy);
+    // It pulls away into the murk.
+    enemy.state.position.copy(ahead(a.player, 1500));
+    enemy.cooldown = 99;
+    a.combat.update(DT, a.player);
+    expect(a.combat.target).toBeNull();
+    // And in open space a lock holds at any range.
+    a.combat.sight = Infinity;
+    expect(a.combat.cycleTarget(a.player.state.position)).toBe(enemy);
+    enemy.state.position.copy(ahead(a.player, 20_000));
+    a.combat.update(DT, a.player);
+    expect(a.combat.target).toBe(enemy);
+  });
+
+  it('gives no aim help or missile lock on a ship out of sight', () => {
+    const { a, enemy } = murk(1600, 1000);
+    a.combat.aimCone = 0.13;
+    const hold = enemy.state.position.clone();
+    expect(a.combat.fireMissile(a.player)).toBe(false);
+    enemy.state.position.copy(ahead(a.player, 900));
+    expect(a.combat.fireMissile(a.player)).toBe(true);
+    enemy.state.position.copy(hold);
+  });
+
+  it('blinds a missile too: it flies straight until it can see the ship again', () => {
+    const a = arena();
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, 2500), 3, a.player.state.position, { count: 1 });
+    enemy!.state.position.set(0, -200_000, 0);
+    // Launched from ahead and to the side, pointed well off the ship.
+    const from = ahead(a.player, 2500).add(new Vector3(600, 0, 0));
+    const heading = new Vector3(0, 0, 1).multiplyScalar(SEEKER.speed);
+    const launch = (a.combat as unknown as { launchSeeker(from: Vector3, velocity: Vector3, by: Enemy): boolean }).launchSeeker.bind(a.combat);
+
+    // In open space it turns in and hits.
+    expect(launch(from, heading.clone(), enemy!)).toBe(true);
+    for (let t = 0; t < SEEKER.life + 1; t += DT) a.combat.update(DT, a.player);
+    expect(a.tally.hits).toBe(1);
+
+    // In the murk the same shot passes by out of sight, and never turns.
+    a.combat.sight = 400;
+    expect(launch(from, heading.clone(), enemy!)).toBe(true);
+    for (let t = 0; t < SEEKER.life + 1; t += DT) a.combat.update(DT, a.player);
+    expect(a.tally.hits).toBe(1);
   });
 });

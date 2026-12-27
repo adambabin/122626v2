@@ -1,4 +1,5 @@
 import type { Rng } from '../engine/rng';
+import { MURK } from './nebula';
 
 /**
  * Things that happen out in space without being asked for: a freighter
@@ -67,6 +68,8 @@ export interface Conditions {
   hostiles: number;
   /** Far enough from any station that a fight can break out. Only matters for starting an event. */
   clear: boolean;
+  /** Inside a nebula, where finds come sooner and are always cargo adrift. */
+  cloud?: boolean;
 }
 
 /** May a new event begin now? */
@@ -83,6 +86,8 @@ export interface ActiveEvent {
   fought: number;
   /** Pods still adrift. */
   pods: number;
+  /** Found inside a nebula: the pods hold dear things. */
+  rich: boolean;
 }
 
 export type Outcome =
@@ -97,6 +102,8 @@ const NONE: Outcome = { type: 'none' };
 
 export class EventDirector {
   active: ActiveEvent | null = null;
+  /** Whether the pod last scooped came from a nebula. */
+  lastRich = false;
   private timer: number;
 
   constructor(
@@ -115,8 +122,10 @@ export class EventDirector {
     const active = this.active;
     if (!active) {
       if (!eligible(now)) return NONE;
-      this.timer -= dt;
+      // Ships that went into a nebula and did not come out left their cargo there.
+      this.timer -= dt * (now.cloud ? MURK.finds : 1);
       if (this.timer > 0) return NONE;
+      if (now.cloud) return this.begin('salvage', true);
       return this.begin(this.rng.next() < 0.45 ? 'distress' : 'salvage');
     }
     // The pilot died, docked or went back to the title screen: nothing to resolve.
@@ -147,8 +156,8 @@ export class EventDirector {
   }
 
   /** Starts an event now, whatever the timer says. */
-  begin(kind: EventKind): Outcome {
-    this.active = { kind, age: 0, stage: 'call', fought: 0, pods: kind === 'salvage' ? PODS : 0 };
+  begin(kind: EventKind, rich = false): Outcome {
+    this.active = { kind, age: 0, stage: 'call', fought: 0, pods: kind === 'salvage' ? PODS : 0, rich: rich && kind === 'salvage' };
     this.timer = this.rng.range(80, 150);
     return { type: 'start', kind };
   }
@@ -157,6 +166,7 @@ export class EventDirector {
   scoop(): number {
     const active = this.active;
     if (!active || active.kind !== 'salvage' || active.pods <= 0) return 0;
+    this.lastRich = active.rich;
     active.pods--;
     if (active.pods === 0) this.active = null;
     return active.pods;

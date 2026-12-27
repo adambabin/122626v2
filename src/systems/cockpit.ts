@@ -58,6 +58,8 @@ export interface DashData {
   warning: string | null;
   blips: readonly RadarBlip[];
   blipCount: number;
+  /** Static on the scope, 0 to 1. */
+  noise: number;
 }
 
 // --- Panel geometry ---------------------------------------------------------
@@ -334,7 +336,7 @@ export class Cockpit {
 
   private drawScope(ctx: CanvasRenderingContext2D, data: DashData): void {
     const { x, w } = SCREENS.left;
-    paintScope(ctx, x + w / 2, ATLAS_H / 2 - 4, 100, data.blips, data.blipCount, 1.7);
+    paintScope(ctx, x + w / 2, ATLAS_H / 2 - 4, 100, data.blips, data.blipCount, 1.7, data.noise);
   }
 
   private drawFlight(ctx: CanvasRenderingContext2D, data: DashData): void {

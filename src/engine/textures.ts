@@ -4,6 +4,7 @@ import {
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
+  NoColorSpace,
   RepeatWrapping,
   RGBAFormat,
   SRGBColorSpace,
@@ -50,6 +51,59 @@ export function glowTexture(size = 128, power = 2): Texture {
   }
   ctx.putImageData(image, 0, 0);
   return finish(canvas);
+}
+
+/**
+ * Soft, tileable cloud: a few octaves of smooth noise, grey on grey. Used to
+ * give the inside of a nebula some structure. Also returns its average
+ * brightness (0 to 1), so fog can be matched to it.
+ */
+export function cloudTexture(width = 256, height = 128, seed = 53): { texture: Texture; mean: number } {
+  const [canvas, ctx] = canvas2d(width, height);
+  const image = ctx.createImageData(width, height);
+  const rng = new Rng(seed);
+  // Each octave is a small grid of random values, wrapped at the edges so the texture repeats.
+  const octaves = [4, 8, 16, 32].map((cells) => ({ cells, grid: Float32Array.from({ length: cells * cells }, () => rng.next()) }));
+  const smooth = (t: number) => t * t * (3 - 2 * t);
+  const sample = (grid: Float32Array, cells: number, u: number, v: number): number => {
+    const x = u * cells;
+    const y = v * cells;
+    const x0 = Math.floor(x);
+    const y0 = Math.floor(y);
+    const fx = smooth(x - x0);
+    const fy = smooth(y - y0);
+    const at = (ix: number, iy: number) => grid[(((iy % cells) + cells) % cells) * cells + (((ix % cells) + cells) % cells)]!;
+    const top = at(x0, y0) + (at(x0 + 1, y0) - at(x0, y0)) * fx;
+    const bottom = at(x0, y0 + 1) + (at(x0 + 1, y0 + 1) - at(x0, y0 + 1)) * fx;
+    return top + (bottom - top) * fy;
+  };
+  let total = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      let value = 0;
+      let weight = 0;
+      let amplitude = 1;
+      for (const octave of octaves) {
+        value += sample(octave.grid, octave.cells, x / width, y / height) * amplitude;
+        weight += amplitude;
+        amplitude *= 0.5;
+      }
+      // From a little under half brightness to full.
+      const v = 0.42 + 0.58 * smooth(Math.min(1, Math.max(0, (value / weight - 0.25) / 0.5)));
+      total += v;
+      const i = (y * width + x) * 4;
+      const c = Math.round(255 * v);
+      image.data[i] = c;
+      image.data[i + 1] = c;
+      image.data[i + 2] = c;
+      image.data[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  const texture = finish(canvas, true);
+  // Grey levels are a multiplier here, not a picture: keep them linear.
+  texture.colorSpace = NoColorSpace;
+  return { texture, mean: total / (width * height) };
 }
 
 /** Star glare with diffraction spikes, for the sun and bright distant suns. */

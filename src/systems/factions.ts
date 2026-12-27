@@ -290,6 +290,7 @@ export const TERRITORIES: readonly TerritoryDef[] = [
   { id: 'pirate-shards-b', faction: 'pirate', anchor: 'shards-b', radius: 8700, tier: 0 },
   { id: 'pirate-trojans', faction: 'pirate', anchor: 'trojans', radius: 7200, tier: 0 },
   { id: 'pirate-blackwake', faction: 'pirate', anchor: 'blackwake', radius: 4500, tier: 1 },
+  { id: 'pirate-emberveil', faction: 'pirate', anchor: 'emberveil', radius: 17_000, tier: 1 },
   { id: 'quillid-graveyard', faction: 'quillid', anchor: 'graveyard', radius: 7200, tier: 0 },
   { id: 'quillid-viridia', faction: 'quillid', anchor: 'viridia', radius: 24_000, tier: 1 },
   { id: 'dreth-cryon', faction: 'dreth', anchor: 'cryon', radius: 90_000, tier: 0 },

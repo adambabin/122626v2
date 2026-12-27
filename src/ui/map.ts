@@ -1,5 +1,5 @@
 import type { Vector3 } from 'three';
-import { BODIES, bodyById, bodyPosition, FIELDS, navPoints, type NavPoint } from '../world/data';
+import { BODIES, bodyById, bodyPosition, CLOUDS, FIELDS, navPoints, type NavPoint } from '../world/data';
 import { add, button, clear, clock, distance, el, hex, iconButton, onPress } from './dom';
 
 /**
@@ -403,12 +403,28 @@ export class MapScreen {
         case 'field':
           label = this.scale < 1500;
           break;
-        case 'poi':
+        case 'poi': {
+          // A nebula is drawn as the cloud it is, to scale.
+          const cloud = CLOUDS.find((c) => c.id === point.id);
+          if (cloud) {
+            // Never smaller than a thumbnail, so it reads as a cloud on the whole-system chart too.
+            const r = Math.max(16, cloud.radius / this.scale);
+            const gas = ctx.createRadialGradient(s.x, s.y, 0, s.x, s.y, r);
+            const tint = hex(cloud.tints[0]!);
+            gas.addColorStop(0, `${tint}dd`);
+            gas.addColorStop(0.55, `${tint}77`);
+            gas.addColorStop(1, `${tint}00`);
+            ctx.fillStyle = gas;
+            ctx.beginPath();
+            ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
           ctx.strokeStyle = '#c08aff';
           ctx.lineWidth = 1.5;
           ctx.strokeRect(s.x - 3.5, s.y - 3.5, 7, 7);
           label = this.scale < 1500;
           break;
+        }
         case 'race':
           ctx.strokeStyle = '#5affa0';
           ctx.lineWidth = 1.5;

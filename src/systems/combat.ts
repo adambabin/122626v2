@@ -22,6 +22,7 @@ import { loft, ring } from '../ship/shipgeo';
 import { ShipModel, type ShipAssets } from '../ship/shipmesh';
 import type { Asteroids, RockHit } from '../world/asteroids';
 import { canLaunch, carriesMissiles, FLARE, fooled, SEEKER } from './flares';
+import { MURK } from './nebula';
 import { SPHERES } from '../world/bodies';
 import type { Station } from '../world/stations';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './damage';
@@ -174,6 +175,9 @@ export class Enemy implements Target {
   readonly armed: boolean;
   /** Sent after the ward rather than the pilot. Ends the moment the pilot hurts it. */
   huntsWard = false;
+  /** Where its quarry was when it last had sight of it, and for how long it has had none. */
+  readonly lastSeen = new Vector3();
+  blind = 0;
   muzzle = 0;
   readonly wound = new DamageEmitter();
   readonly breakPoint = new Vector3();
@@ -346,6 +350,13 @@ export class Combat {
     return this.beamLit;
   }
 
+  /**
+   * How far anyone can see: the pilot's sensors and the enemy's eyes alike. Unlimited in
+   * open space; the game closes it in when the pilot is inside a nebula.
+   */
+  sight = Infinity;
+  /** Hunters that lost the pilot in the murk and gave up, since last asked. */
+  private shaken = 0;
   /** A ship under the pilot's protection. Raiders sent after it leave the pilot alone until the pilot hits them. */
   ward: PlayerCombatant | null = null;
   /** How much harder the player's lasers bite rock (Mining Cutters); set by the game. */
@@ -491,6 +502,9 @@ export class Combat {
     enemy.state.forward.copy(tmpA);
     enemy.state.velocity.copy(tmpA).multiplyScalar(enemy.stats.maxSpeed * 0.6);
     enemy.state.angular.set(0, 0, 0);
+    // It arrives knowing roughly where its quarry is, even if it cannot yet see it.
+    enemy.lastSeen.copy(toward);
+    enemy.blind = 0;
   }
 
   private removeEnemy(enemy: Enemy): void {
@@ -601,10 +615,23 @@ export class Combat {
       this.target = null;
       return null;
     }
-    const sorted = [...this.enemies].sort((a, b) => a.position.distanceToSquared(from) - b.position.distanceToSquared(from));
+    // Only what the sensors can make out can be locked.
+    const reach = this.sight * this.sight;
+    const sorted = this.enemies.filter((e) => e.position.distanceToSquared(from) <= reach).sort((a, b) => a.position.distanceToSquared(from) - b.position.distanceToSquared(from));
+    if (sorted.length === 0) {
+      this.target = null;
+      return null;
+    }
     const index = this.target ? sorted.indexOf(this.target as Enemy) : -1;
     this.target = sorted[(index + 1) % sorted.length]!;
     return this.target;
+  }
+
+  /** How many hunters have lost the pilot and given up since this was last called. */
+  takeShaken(): number {
+    const count = this.shaken;
+    this.shaken = 0;
+    return count;
   }
 
   // -------------------------------------------------------------------------
@@ -797,6 +824,7 @@ export class Combat {
   private nearestInCone(state: ShipState, halfAngle: number, range: number): Target | null {
     let best: Target | null = null;
     let bestDot = Math.cos(halfAngle);
+    range = Math.min(range, this.sight);
     for (const enemy of this.enemies) {
       const to = tmpA.subVectors(enemy.position, state.position);
       const distance = to.length();
@@ -984,6 +1012,14 @@ export class Combat {
     const input = enemy.input;
     const toPlayer = tmpA.subVectors(player.state.position, state.position);
     const distance = toPlayer.length();
+    // In a nebula nobody sees far. Out of sight, it knows only where its quarry was.
+    const seen = distance <= this.sight;
+    if (seen) {
+      enemy.lastSeen.copy(player.state.position);
+      enemy.blind = 0;
+    } else {
+      enemy.blind += dt;
+    }
     // Is the player sitting on its tail?
     const exposed = distance < 900 && toPlayer.dot(state.forward) < -0.3 * distance;
     enemy.timer -= dt;
@@ -1009,7 +1045,7 @@ export class Combat {
     const launcher = def.abilities.missiles;
     if (launcher && enemy.armed && !enemy.huntsWard) {
       enemy.missileTimer -= dt;
-      if (enemy.missileTimer <= 0 && player.alive && distance > 1) {
+      if (seen && enemy.missileTimer <= 0 && player.alive && distance > 1) {
         const offNose = Math.acos(Math.max(-1, Math.min(1, toPlayer.dot(state.forward) / distance)));
         if (canLaunch(launcher, distance, offNose)) {
           const from = tmpC.copy(state.position).addScaledVector(state.forward, enemy.radius + 4);
@@ -1025,6 +1061,12 @@ export class Combat {
       steerToward(state, enemy.breakPoint, steer);
       input.boost = true;
       if (enemy.timer <= 0) enemy.mode = 'approach';
+    } else if (!seen) {
+      // Lost it: make for where it was last seen, then cast about from there.
+      if (state.position.distanceToSquared(enemy.lastSeen) < 450 * 450) enemy.lastSeen.add(tmpC.set(this.rng.gauss(), this.rng.gauss() * 0.5, this.rng.gauss()).multiplyScalar(900));
+      steerToward(state, enemy.lastSeen, steer, 2.6);
+      input.boost = false;
+      enemy.mode = 'approach';
     } else {
       const aim = weapon.speed > 0 ? this.leadPoint(state, playerAsTarget(player), tmpC, weapon.speed) : tmpC.copy(player.state.position);
       aimAngle = steerToward(state, aim, steer, 2.6);
@@ -1082,7 +1124,7 @@ export class Combat {
 
     // Gunnery. Shots are laid on the player's lead point with some scatter,
     // so range and jinking both matter.
-    const inArc = enemy.mode !== 'break' && player.alive && distance < weapon.range && aimAngle < weapon.cone;
+    const inArc = seen && enemy.mode !== 'break' && player.alive && distance < weapon.range && aimAngle < weapon.cone;
     if (weapon.type === 'drain') {
       if (inArc) {
         if (enemy.beamTime === 0 || Math.floor(enemy.beamTime * 3) !== Math.floor((enemy.beamTime + dt) * 3)) this.events.onAbility('drain', state.position, enemy);
@@ -1162,6 +1204,8 @@ export class Combat {
     this.tracking = true;
     for (let k = 0; k < this.beamsUsed; k++) this.beams[k]!.visible = false;
     this.beamsUsed = 0;
+    // A lock does not hold on something the sensors can no longer make out.
+    if (this.target && this.sight < Infinity && this.target.position.distanceTo(player.state.position) > this.sight * 1.1) this.target = null;
 
     // --- Enemies -----------------------------------------------------------
     const ward = this.ward;
@@ -1172,6 +1216,11 @@ export class Combat {
       if (enemy.huntsWard && !(ward && ward.alive)) enemy.huntsWard = false;
       this.updateEnemy(enemy, enemy.huntsWard ? ward! : player, dt);
       if (enemy.farTime > 8) this.removeEnemy(enemy);
+      // A hunter with nothing to go on gives up in the end. A mark with a price on its head stays put.
+      else if (enemy.blind > MURK.lostAfter && !enemy.bounty && !enemy.boss) {
+        this.removeEnemy(enemy);
+        this.shaken++;
+      }
     }
 
     // --- Bolts -------------------------------------------------------------
@@ -1342,8 +1391,11 @@ export class Combat {
         const to = tmpA.subVectors(player.state.position, seeker.position);
         const distance = to.length();
         if (distance < player.radius + SEEKER.blast * 0.5) detonate = true;
-        to.multiplyScalar(SEEKER.speed / Math.max(distance, 1)).addScaledVector(player.state.velocity, 0.5);
-        seeker.velocity.lerp(to, Math.min(1, dt * SEEKER.turn));
+        // It homes on what it can see. In the murk that is not far, and it flies on straight until it can.
+        if (distance <= this.sight) {
+          to.multiplyScalar(SEEKER.speed / Math.max(distance, 1)).addScaledVector(player.state.velocity, 0.5);
+          seeker.velocity.lerp(to, Math.min(1, dt * SEEKER.turn));
+        }
       }
       seeker.position.addScaledVector(seeker.velocity, dt);
       if (!detonate && this.asteroids.overlap(seeker.position, 3)) detonate = true;

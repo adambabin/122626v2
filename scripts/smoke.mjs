@@ -698,6 +698,93 @@ try {
     await until((s) => !s.shipView && !s.paused, 'ship screen did not close the second time');
   });
 
+  await step('flies into a nebula: the view closes in, pursuers lose the ship, and there is rich cargo adrift', async () => {
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.save.cargo = {};
+      game.debugTeleport('emberveil', 60000);
+    });
+    await until((s) => s.murk === null && s.sight === null && s.fog === 0, 'open space should be clear, with no limit on sight');
+
+    // Into the heart of it.
+    await page.evaluate(() => window.vg18.debugTeleport('emberveil', 0));
+    await until((s) => s.murk?.cloud === 'emberveil' && s.murk.depth === 1, 'the ship should be deep in the Emberveil');
+    const inside = await state();
+    expect(inside.sight === 1000, `sensors should reach one kilometre in the thick of it, not ${inside.sight}`);
+    expect(inside.fog > 0, 'nearby things should fade into the gas');
+    await until(async () => (await page.locator('.toast').allInnerTexts()).some((text) => /Entering The Emberveil/i.test(text)), 'the pilot should be told on the way in');
+    expect(await page.evaluate(() => window.vg18.save.discovered.includes('emberveil')), 'flying into it should chart it');
+    await page.screenshot({ path: `${shots}smoke-nebula.png` });
+
+    // Lightning lights the cloud and whites out the scope.
+    await page.evaluate(() => {
+      window.vg18.lightning.timer = 0;
+    });
+    await until((s) => s.flash > 0.05, 'lightning never struck');
+    await until((s) => s.flash === 0, 'the flash should die away', 10_000);
+
+    // Raiders three kilometres off cannot be seen, marked or locked, and cannot see the ship.
+    await page.evaluate(() => window.vg18.debugSpawn(2, 'pirate', 1, 3000));
+    await until((s) => s.hostiles === 2, 'no raiders turned up');
+    await wait(600);
+    expect((await page.locator('.marker.hostile:visible, .marker.locked:visible').count()) === 0, 'ships out of sight in the gas should not be marked');
+    await page.keyboard.press('KeyT');
+    await wait(200);
+    expect(await page.evaluate(() => window.vg18.combat.target === null), 'ships out of sight should not be lockable');
+    const kills = await page.evaluate(() => window.vg18.save.kills);
+    // Slip away to one side, and they give up looking.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.player.state.position.x += 4500;
+      for (const enemy of game.combat.enemies) enemy.blind = 13;
+    });
+    await until((s) => s.hostiles === 0, 'the raiders should lose the ship and give up', 20_000);
+    expect((await page.evaluate(() => window.vg18.save.kills)) === kills, 'shaking off a pursuit is not a kill');
+    await until(async () => (await page.locator('.toast').allInnerTexts()).some((text) => /lost you in the cloud/i.test(text)), 'the pilot should be told the pursuit is off');
+
+    // What is adrift in here is worth having. Contract cargo is set aside so there is room for it.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      window.__kept = game.save.missions;
+      game.save.missions = [];
+      game.save.cargo = {};
+      game.debugEvent('salvage', 700, true);
+    });
+    await until((s) => s.event === 'salvage:call:3', 'the cargo pods never appeared');
+    await page.evaluate(() => {
+      const game = window.vg18;
+      window.__seek = setInterval(() => {
+        const ship = game.player.state;
+        const Vec = ship.position.constructor;
+        const at = game.eventProps.nearestPod(ship.position, new Vec());
+        if (!at) return;
+        const way = at.clone().sub(ship.position).normalize();
+        ship.quaternion.setFromUnitVectors(new Vec(0, 0, -1), way);
+        ship.forward.copy(way);
+        ship.velocity.copy(way).multiplyScalar(220);
+        ship.speed = 220;
+      }, 30);
+    });
+    await until((s) => s.event === null, 'the pods were never all scooped', 40_000);
+    await page.evaluate(() => clearInterval(window.__seek));
+    const hold = await page.evaluate(() => ({ ...window.vg18.save.cargo }));
+    const rich = ['medicine', 'platinum', 'electronics', 'luxuries'];
+    expect(Object.keys(hold).length > 0 && Object.keys(hold).every((id) => rich.includes(id)), `pods from a nebula should hold dear things: ${JSON.stringify(hold)}`);
+    // Each pod holds two or three units; how much of it fits depends on the hold.
+    expect(Object.values(hold).reduce((sum, n) => sum + n, 0) >= 2, `a rich pod should hold at least two units: ${JSON.stringify(hold)}`);
+
+    // And out again.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.missions = window.__kept;
+      game.save.cargo = {};
+      game.debugTeleport('emberveil', 60000);
+    });
+    await until((s) => s.murk === null && s.sight === null && s.fog === 0, 'leaving the cloud should clear the view');
+    await until(async () => (await page.locator('.toast').allInnerTexts()).some((text) => /Clear of the cloud/i.test(text)), 'the pilot should be told on the way out');
+  });
+
   await step('takes a missile, then fools the next one with a flare', async () => {
     await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
     await wait(300);

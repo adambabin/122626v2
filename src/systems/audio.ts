@@ -476,6 +476,13 @@ export class Audio {
     else this.tone('sawtooth', 820, 160, 0.16, volume, 0, true);
   }
 
+  /** Lightning in a nebula: a crack, then a long low roll. */
+  thunder(): void {
+    this.burst(0.18, 0.3, 5200, 900, 'highpass');
+    this.burst(2.2, 0.42, 420, 50, 'lowpass', 0.08);
+    this.tone('sine', 70, 38, 1.8, 0.3, 0.1, true);
+  }
+
   /** What an enemy's ability sounds like from `distance` away. */
   ability(cue: 'blink' | 'charge' | 'deflect' | 'spawn' | 'drain', distance = 0): void {
     const ctx = this.ctx;

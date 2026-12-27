@@ -375,12 +375,13 @@ export class Hud {
   }
 
   /** Top-down scope: ahead is up. Called a few times a second, not every frame. */
-  drawRadar(blips: readonly RadarBlip[], count: number): void {
+  /** @param noise static on the scope, 0 to 1: a nebula's interference */
+  drawRadar(blips: readonly RadarBlip[], count: number, noise = 0): void {
     const ctx = this.radarCtx;
     if (!ctx || !this.radarShown) return;
     const size = this.radar.width;
     ctx.clearRect(0, 0, size, size);
-    paintScope(ctx, size / 2, size / 2, size / 2 - 2, blips, count, 1);
+    paintScope(ctx, size / 2, size / 2, size / 2 - 2, blips, count, 1, noise);
   }
 }
 
@@ -388,7 +389,7 @@ export class Hud {
  * Paints the scope: a top-down view with ahead at the top. Shared by the
  * on-screen HUD and the dashboard display in the cockpit.
  */
-export function paintScope(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number, blips: readonly RadarBlip[], count: number, scale: number): void {
+export function paintScope(ctx: CanvasRenderingContext2D, cx: number, cy: number, radius: number, blips: readonly RadarBlip[], count: number, scale: number, noise = 0): void {
   ctx.lineWidth = 1.5 * scale;
   ctx.strokeStyle = 'rgba(111,214,255,0.4)';
   ctx.fillStyle = 'rgba(6,14,24,0.55)';
@@ -420,6 +421,17 @@ export function paintScope(ctx: CanvasRenderingContext2D, cx: number, cy: number
     } else {
       ctx.strokeStyle = colors[blip.kind]!;
       ctx.strokeRect(px - s, py - s, s * 2, s * 2);
+    }
+  }
+  // Static: specks scattered over the scope, more of them the worse the interference.
+  if (noise > 0) {
+    const specks = Math.round(70 * Math.min(1, noise));
+    ctx.fillStyle = `rgba(190,225,255,${0.25 + 0.4 * Math.min(1, noise)})`;
+    for (let i = 0; i < specks; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.random()) * (radius - 2 * scale);
+      const s = (Math.random() < 0.15 ? 2.4 : 1.2) * scale;
+      ctx.fillRect(cx + Math.cos(angle) * r, cy + Math.sin(angle) * r, s, s);
     }
   }
   ctx.fillStyle = '#fff';

@@ -16,7 +16,7 @@ import {
 import { Rng } from '../engine/rng';
 import { Builder, box, DARK, loft, ring, STEEL } from '../ship/shipgeo';
 import type { ShipAssets } from '../ship/shipmesh';
-import { POIS, type PoiDef } from './data';
+import { CLOUDS, POIS, type PoiDef } from './data';
 
 /**
  * Points of interest: the hand-placed oddities that reward exploring off the
@@ -134,15 +134,19 @@ export class Poi {
       case 'nebula': {
         // Big, soft, overlapping sprites. Few of them: when the player flies
         // inside, each one fills the screen and overdraw is the real cost.
-        const tints = [0xff5aa0, 0x5ac8ff, 0x8a5aff, 0xffa05a, 0x5affc8];
+        // The cloud's own colours and size; a nebula with no body keeps the Lantern's.
+        const cloud = CLOUDS.find((c) => c.id === def.id);
+        const tints = cloud ? cloud.tints : [0xff5aa0, 0x5ac8ff, 0x8a5aff, 0xffa05a, 0x5affc8];
+        const size = (cloud ? cloud.radius : 20_000) / 20_000;
         for (let i = 0; i < 9; i++) {
-          const s = sprite(tints[i % tints.length]!, rng.range(0.05, 0.11));
-          s.position.set(rng.gauss() * 9000, rng.gauss() * 4500, rng.gauss() * 9000);
-          s.scale.setScalar(rng.range(22_000, 44_000));
+          // Bright enough to be seen for what it is from well outside, where it is the thing to steer for.
+          const s = sprite(tints[i % tints.length]!, rng.range(0.1, 0.19));
+          s.position.set(rng.gauss() * 8000 * size, rng.gauss() * 4200 * size, rng.gauss() * 8000 * size);
+          s.scale.setScalar(rng.range(20_000, 38_000) * size);
           this.farGroup.add(s);
         }
-        const core = sprite(0xfff0e0, 0.5);
-        core.scale.setScalar(5000);
+        const core = sprite(cloud ? cloud.flash : 0xfff0e0, 0.5);
+        core.scale.setScalar(5000 * size);
         this.farGroup.add(core);
         break;
       }

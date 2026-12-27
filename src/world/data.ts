@@ -109,6 +109,23 @@ export interface PoiDef {
   blurb: string;
 }
 
+/**
+ * A nebula a ship can fly into: gas thick enough to hide in. Each belongs to
+ * the point of interest at its heart.
+ */
+export interface CloudDef {
+  /** The nebula point of interest this is the body of. */
+  id: string;
+  /** A ship nearer the heart than this is in the cloud. */
+  radius: number;
+  /** The colours of the gas, seen from outside. */
+  tints: readonly number[];
+  /** What everything fades into inside. */
+  haze: number;
+  /** The colour its lightning lights it. */
+  flash: number;
+}
+
 export interface RaceDef {
   id: string;
   name: string;
@@ -335,6 +352,10 @@ export const POIS: readonly PoiDef[] = [
     blurb: 'A knot of glowing gas lit from inside by newborn dust. Sensors struggle here.',
   },
   {
+    id: 'emberveil', name: 'The Emberveil', kind: 'nebula', pos: [-175_000, 14_000, 360_000], scanRange: 13_000, reward: 1000,
+    blurb: 'A red cloud of dust off the lane to Tempest. Nothing inside it shows on a scope, which suits the people who wait there.',
+  },
+  {
     id: 'vagabond', name: 'Comet Vagabond', kind: 'comet', pos: [-238_000, 34_000, -102_000], scanRange: 5000, reward: 900,
     blurb: 'A long-period comet on its first pass through the inner system in ten thousand years.',
   },
@@ -346,6 +367,11 @@ export const POIS: readonly PoiDef[] = [
     id: 'blackwake', name: 'Blackwake Hideout', kind: 'hideout', pos: [-604_100, -6100, -215_300], scanRange: 4500, reward: 2000,
     blurb: 'A hollowed-out asteroid flying no flag. Pirates launch from here.',
   },
+];
+
+export const CLOUDS: readonly CloudDef[] = [
+  { id: 'lantern', radius: 20_000, tints: [0xff5aa0, 0x5ac8ff, 0x8a5aff, 0xffa05a, 0x5affc8], haze: 0x3b2f6a, flash: 0xc8d8ff },
+  { id: 'emberveil', radius: 16_000, tints: [0xff6a3a, 0xff3a4a, 0xffa860, 0xb8407a, 0xff7a50], haze: 0x6a2c22, flash: 0xffd0a0 },
 ];
 
 export const RACES: readonly RaceDef[] = [
