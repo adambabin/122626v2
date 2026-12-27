@@ -1,1 +1,131 @@
-# 122626v2
+# VG18
+
+A spaceflight game for iPhone, played in landscape straight from Safari (or from
+the Home Screen as a full-screen app). Fly a customisable ship around the Helion
+system: ten planets and seven moons, six stations, five asteroid fields, shuttle
+traffic, pirates, race courses and a handful of stranger things to find.
+
+Everything you see and hear is generated in code at load time — there are no
+image, model or audio files — so the whole game is a download of a few hundred
+kilobytes and works offline once opened.
+
+## Play
+
+Once deployed (see below): open `https://adambabin.github.io/122626v2/` in
+Safari on the iPhone, turn the phone sideways, and tap **Launch**.
+For full screen, tap **Share → Add to Home Screen** and start it from the icon.
+
+| Control | What it does |
+| --- | --- |
+| Left thumb (drag anywhere on the left) | Steer. Pull down to climb; "Invert pitch" in Settings flips it. |
+| THR strip (far left) | Set speed |
+| FIRE / MSL | Lasers / homing missile at the locked target |
+| BOOST / BRAKE | Afterburner (uses power) / retro-thrust |
+| CRUISE | Cruise drive for crossing the system. Set a course on the MAP and it steers itself and drops out on arrival. |
+| DOCK | Appears when you are slow and close to a station |
+| TGT / FA / CAM / MAP / II | Cycle targets, toggle flight assist (off = Newtonian drift), change camera (chase, wide, cockpit), system map, pause |
+
+Settings also offers **tilt steering** (hold the phone like a wheel), steering
+sensitivity, optional roll buttons, graphics quality and volume.
+A keyboard works too, for testing on a computer: WASD/arrows steer, R/F
+throttle, Shift boost, X brake, Space fire, B missile, J cruise, T target,
+C camera, M map, G dock, V flight assist, Esc pause.
+
+What there is to do:
+
+- **Explore** — every planet, moon, station, field and landmark pays a discovery bonus the first time you reach it.
+- **Trade and take contracts** — each station has its own market and a contract board (freight, timed courier runs, bounties, surveys).
+- **Fight** — pirates ambush you in open space; named pirate lords are hunted through bounty contracts.
+- **Race** — three gate courses with bronze, silver and gold times.
+- **Build your ship** — five slots (cockpit, fuselage, wings, engines, tail) with 21 parts between them, hull paint, accent and engine-glow colours, and six upgrade tracks.
+
+## Develop
+
+Requires Node 22 or newer.
+
+```sh
+npm install
+npm run dev        # dev server; open the printed URL (add ?debug for the test hooks)
+npm run typecheck  # strict TypeScript
+npm test           # unit tests (Vitest)
+npm run build      # production build into dist/
+npm run test:e2e   # boots the built game in headless Chromium and plays through it
+npm run icons      # re-render the app icons from scripts/make-icons.mjs
+```
+
+`npm run test:e2e` needs a Chromium for Playwright: `npx playwright install chromium`.
+
+## Deploy (GitHub Pages)
+
+1. In the repository on GitHub: **Settings → Pages → Build and deployment → Source: GitHub Actions**. This is a one-time switch.
+2. Merge to `main`. The **Deploy to GitHub Pages** workflow typechecks, tests, builds and publishes `dist/`.
+3. The game is then live at `https://adambabin.github.io/122626v2/`.
+
+Pull requests run the **CI** workflow: typecheck, unit tests, build, and the end-to-end smoke test.
+
+## How it is put together
+
+```
+src/
+  main.ts            entry: loading screen, page behaviour, service worker
+  game.ts            the game loop and state machine (title, flight, docked, dead)
+  engine/            renderer (three depth-separated passes), GPU texture baking,
+                     quality profiles + dynamic resolution, seeded RNG
+  world/             data.ts (the whole star system as plain data), planets, sun,
+                     sky, asteroid fields, stations, traffic, landmarks
+  ship/              parts and stats, flight model, procedural ship geometry
+  systems/           input, camera, combat, racing, audio, effects, economy,
+                     missions, progress (all buying/selling/reward rules), save
+  ui/                HUD, menus, system map, station screens (plain DOM + CSS)
+tests/               unit tests for the rule and simulation modules
+scripts/smoke.mjs    end-to-end test
+public/              manifest, icons, service worker
+```
+
+Design choices worth knowing:
+
+- **Rules are separate from rendering.** The flight model, economy, missions,
+  progress rules, racing and save handling are plain functions with no DOM or
+  WebGL, which is what the unit tests exercise. This is also the seam where a
+  network layer would attach for multiplayer: `ShipState` is small and
+  serialisable, and the flight step is deterministic for a given input.
+- **Scale without jitter.** World positions are JavaScript doubles; anything
+  sent to the GPU is rebased near the camera. Distant bodies, near objects and
+  the cockpit render in three passes with their own depth ranges.
+- **Performance.** Planet, sky and rock textures are baked once on the GPU at
+  load. Asteroids, bolts and gates are instanced. A typical frame is 20–60 draw
+  calls. Resolution scales down automatically if frames run long and back up
+  when there is headroom; Low Power Mode (30 Hz) is detected and respected.
+- **Saves** live in `localStorage` behind a small `KeyValueStore` interface and
+  are validated field by field on load, so a damaged or old save can never
+  crash the game.
+- **Offline.** `public/sw.js` caches the page and its build assets after the
+  first visit.
+
+Loading the page with `?debug` exposes the game as `window.vg18` with a few
+`debug…` helpers (teleport, spawn pirates, set a course) used by the smoke test.
+
+## Taking it to the App Store
+
+The build uses only relative paths and no server, so it can be wrapped in a
+native shell without changes. The usual route is [Capacitor](https://capacitorjs.com):
+
+```sh
+npm install @capacitor/core @capacitor/cli @capacitor/ios
+npx cap init VG18 <your.bundle.id> --web-dir dist
+npx cap add ios
+npm run build && npx cap sync ios
+npx cap open ios      # continue in Xcode
+```
+
+Then, in Xcode: restrict orientations to Landscape Left/Right, hide the status
+bar, set "Defer system gestures" on the bottom edge, and use
+`store-assets/icon-1024.png` for the app icon. Before submitting:
+
+- Add `NSMotionUsageDescription` to `Info.plist` (tilt steering reads the motion sensors).
+- Consider swapping the save store for Capacitor Preferences so progress is
+  included in device backups — it is a one-file change behind `KeyValueStore`.
+- The service worker is skipped automatically inside the app (not needed there).
+- The game collects no data and makes no network requests, which keeps the
+  privacy questionnaire short.
+- An Apple Developer Program membership and a Mac with Xcode are required.
