@@ -17,6 +17,7 @@ import {
   type KeyValueStore,
   type SaveData,
 } from '../src/systems/save';
+import { FACTION_IDS } from '../src/systems/factions';
 
 class MemoryStore implements KeyValueStore {
   readonly data = new Map<string, string>();
@@ -99,6 +100,13 @@ function expectValid(save: SaveData): void {
   expect(save.taken.every((id) => typeof id === 'string')).toBe(true);
   expect(save.missionsDone).toBeGreaterThanOrEqual(0);
   expect(save.kills).toBeGreaterThanOrEqual(0);
+  expect(Object.keys(save.killsBy).sort()).toEqual([...FACTION_IDS].sort());
+  for (const faction of FACTION_IDS) {
+    expect(Number.isInteger(save.killsBy[faction]), faction).toBe(true);
+    expect(save.killsBy[faction], faction).toBeGreaterThanOrEqual(0);
+  }
+  expect(save.met.every((id) => FACTION_IDS.includes(id))).toBe(true);
+  expect(new Set(save.met).size).toBe(save.met.length);
   expect(save.playTime).toBeGreaterThanOrEqual(0);
   expect(Number.isFinite(save.playTime)).toBe(true);
   for (const time of Object.values(save.raceBest)) {
@@ -144,6 +152,8 @@ function richSave(): SaveData {
   save.missionsDone = 12;
   save.raceBest = { 'meridia-circuit': 41.25 };
   save.kills = 9;
+  save.killsBy = { pirate: 4, quillid: 3, dreth: 1, nacre: 1 };
+  save.met = ['pirate', 'quillid', 'nacre'];
   save.playTime = 5432.1;
   save.tutorial = true;
   save.settings = { control: 'tilt', invertY: true, sensitivity: 1.3, assist: false, rollButtons: true, quality: 'high', sfx: 0.4, music: 0, camera: 2, hud: 'full', muted: true };
@@ -225,10 +235,21 @@ describe('sanitizeSave', () => {
       { version: 999, extra: { deeply: { nested: [1, 2, 3] } }, credits: -1e30, hull: -5, missiles: 1e9, playTime: -1, kills: -4, missionsDone: 2.7 },
       { credits: Infinity, hull: Infinity, missiles: -Infinity, playTime: NaN, kills: NaN, settings: { sensitivity: NaN, sfx: Infinity, music: -3, camera: 99, quality: 'ultra', control: 'mind' } },
       { cargo: { ore: -4, water: 2.9, food: 1e9, unobtainium: 5, fuel: 'x', alloys: NaN } },
+      { killsBy: 'many', met: 'everyone' },
+      { killsBy: { pirate: -3, quillid: 2.6, dreth: NaN, nacre: '9', vogons: 4 }, met: ['nacre', 'nacre', 'vogons', 7, null, 'pirate'] },
       { upgrades: { engine: 99, shield: -3, hull: 2.6, weapon: 'max', cargo: NaN, cruise: Infinity, warp: 5 } },
       { raceBest: { 'meridia-circuit': 0.001, 'shard-slalom': 'fast', 'ringfall-run': NaN, 'made-up': 30, constructor: 12 } },
     ];
     for (const raw of garbage) expectValid(sanitizeSave(raw));
+  });
+
+  it('counts every kill in an older save as a pirate, since that is all there was', () => {
+    const old = sanitizeSave({ kills: 14 });
+    expect(old.killsBy).toEqual({ pirate: 14, quillid: 0, dreth: 0, nacre: 0 });
+    expect(old.met).toEqual([]);
+    const current = sanitizeSave({ kills: 14, killsBy: { pirate: 2, nacre: 5 }, met: ['nacre', 'nacre', 'dreth', 'nobody'] });
+    expect(current.killsBy).toEqual({ pirate: 2, quillid: 0, dreth: 0, nacre: 5 });
+    expect(current.met).toEqual(['nacre', 'dreth']);
   });
 
   it('clamps and rounds credits', () => {

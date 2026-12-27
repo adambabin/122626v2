@@ -3,7 +3,7 @@
 A spaceflight game for iPhone, played in landscape straight from Safari (or from
 the Home Screen as a full-screen app). Fly a customisable ship around the Helion
 system: ten planets and seven moons, six stations, five asteroid fields, shuttle
-traffic, pirates, race courses and a handful of stranger things to find.
+traffic, pirates, three alien factions, race courses and a handful of stranger things to find.
 
 Everything you see and hear is generated in code at load time — there are no
 image, model or audio files — so the whole game is a download of a few hundred
@@ -43,7 +43,13 @@ What there is to do:
 
 - **Explore** — every planet, moon, station, field and landmark pays a discovery bonus the first time you reach it.
 - **Trade and take contracts** — each station has its own market and a contract board (freight, timed courier runs, bounties, surveys).
-- **Fight** — pirates ambush you in open space; named pirate lords are hunted through bounty contracts.
+- **Fight** — four factions hold their own ground, each with its own ships and its own way of fighting:
+  - **Pirates** in the rock fields: human raiders in patched-up ships that make slashing passes.
+  - **Quillid** in the Graveyard and around Viridia: a hive. Needles are fast and fragile; a Broodmother keeps launching more until she is killed.
+  - **Dreth** around Cryon and Amberon: armoured warships. Their bow plating turns fire from ahead, a Lancer's charged shot is announced by a glow, and a Bulwark throws slow heavy shells.
+  - **Nacre** at Nyx, the Obelisk and the Lantern: living crystal. Shards jump when hit; a Prism drains weapon power and shields with a beam.
+
+  Each faction's leaders are hunted through bounty contracts. Nobody attacks near a station, or a ship passing through at cruise.
 - **Race** — three gate courses with bronze, silver and gold times.
 - **Build your ship** — five slots (cockpit, fuselage, wings, engines, tail) with 21 parts between them, hull paint, accent and engine-glow colours, and six upgrade tracks.
 
@@ -114,7 +120,7 @@ Design choices worth knowing:
   first visit.
 
 Loading the page with `?debug` exposes the game as `window.vg18` with a few
-`debug…` helpers (teleport, spawn pirates, set a course) used by the smoke test.
+`debug…` helpers (teleport, spawn hostiles of any faction, set a course) used by the smoke test.
 
 ## Taking it to the App Store
 

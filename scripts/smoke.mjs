@@ -252,6 +252,33 @@ try {
     expect(save.missions.length === 1, `expected 1 active contract, found ${save.missions.length}`);
   });
 
+  await step('meets each alien faction in its own ships, and they use their abilities', async () => {
+    const wings = { quillid: ['broodmother', 'needle'], dreth: ['bulwark', 'lancer'], nacre: ['prism', 'shard'] };
+    for (const [faction, kinds] of Object.entries(wings)) {
+      const count = await page.evaluate((f) => {
+        const game = window.vg18;
+        game.combat.clear();
+        // Keep the ship alive through all three fights; the next step is the one that loses it.
+        game.player.hull = game.player.stats.hull;
+        game.player.shield = game.player.stats.shield;
+        return game.debugSpawn(1, f, 2, 1200);
+      }, faction);
+      expect(count >= 2, `${faction}: only ${count} ship(s) arrived`);
+      const seen = new Set((await state()).enemies.map((entry) => entry.split(':')[0]));
+      for (const kind of kinds) expect(seen.has(kind), `${faction}: no ${kind} in the wing (${[...seen].join(', ')})`);
+      // Left alone, they close in and open up: a still pilot loses shields or power.
+      await until((s) => s.shield < 100 || s.energy < 100 || s.hull < 100, `${faction} never attacked`, 60_000);
+      if (faction === 'quillid') await until((s) => s.enemies.length > count, 'the Broodmother launched nothing', 60_000);
+      await page.screenshot({ path: `${shots}smoke-${faction}.png` });
+    }
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.player.hull = game.player.stats.hull;
+    });
+    expect((await state()).hostiles === 0, 'hostiles were left behind');
+  });
+
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {
     await page.evaluate(() => window.vg18.debugDamage(99_999));
     await until((s) => s.mode === 'dead', 'the ship survived');

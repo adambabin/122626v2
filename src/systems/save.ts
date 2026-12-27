@@ -3,6 +3,7 @@ import { DEFAULT_SHIP, MAX_UPGRADE, noUpgrades, PARTS, SLOTS, UPGRADES, validCon
 import { navPoints, STATIONS } from '../world/data';
 import { COMMODITIES } from './economy';
 import { sanitizeMission, type Mission } from './missions';
+import { FACTION_IDS, type FactionId } from './factions';
 
 /**
  * Persistent player progress. Everything is plain JSON in localStorage (which
@@ -51,6 +52,10 @@ export interface SaveData {
   missionsDone: number;
   raceBest: Record<string, number>;
   kills: number;
+  /** Kills by faction, for the record and for what comes of it later. */
+  killsBy: Record<FactionId, number>;
+  /** Factions already met, so each is introduced once. */
+  met: FactionId[];
   /** Seconds of flight time; drives market drift and mission refresh. */
   playTime: number;
   tutorial: boolean;
@@ -92,6 +97,8 @@ export function defaultSave(): SaveData {
     missionsDone: 0,
     raceBest: {},
     kills: 0,
+    killsBy: { pirate: 0, quillid: 0, dreth: 0, nacre: 0 },
+    met: [],
     playTime: 0,
     tutorial: false,
     settings: { ...DEFAULT_SETTINGS },
@@ -168,6 +175,11 @@ export function sanitizeSave(raw: unknown): SaveData {
   }
   save.raceBest = raceBest;
   save.kills = Math.round(num(r.kills, 0, 0, 1e6));
+  const rawKills = (r.killsBy ?? {}) as Record<string, unknown>;
+  for (const faction of FACTION_IDS) save.killsBy[faction] = Math.round(num(rawKills[faction], 0, 0, 1e6));
+  // Saves from before factions were tracked: every kill then was a pirate.
+  if (r.killsBy === undefined) save.killsBy.pirate = save.kills;
+  save.met = [...new Set(stringList(r.met, (id) => (FACTION_IDS as readonly string[]).includes(id)) as FactionId[])];
   save.playTime = num(r.playTime, 0, 0, 1e9);
   save.tutorial = bool(r.tutorial, false);
 

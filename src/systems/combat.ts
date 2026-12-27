@@ -14,15 +14,23 @@ import {
   type Scene,
 } from 'three';
 import { Rng } from '../engine/rng';
+import { alienGeometry } from '../ship/aliengeo';
 import { ShipState, steerToward, stepFlight, type FlightEnv, type FlightInput } from '../ship/flight';
-import { computeStats, noUpgrades, PARTS, type ShipConfig, type ShipStats } from '../ship/parts';
+import { computeStats, DEFAULT_SHIP, noUpgrades, PARTS, type ShipConfig, type ShipStats } from '../ship/parts';
 import { loft, ring } from '../ship/shipgeo';
 import { ShipModel, type ShipAssets } from '../ship/shipmesh';
 import type { Asteroids, RockHit } from '../world/asteroids';
+import { SPHERES } from '../world/bodies';
 import type { Station } from '../world/stations';
+import { armourFactor, blinkPoint, ENEMIES, FACTIONS, toughness, wingFor, type AbilityDef, type EnemyDef, type EnemyKind, type FactionId, type WeaponDef } from './factions';
 import type { Effects } from './fx';
 
-const MAX_BOLTS = 128;
+const MAX_BOLTS = 160;
+/** A broodmother's young included: more than this and the frame rate pays. */
+export const MAX_ENEMIES = 12;
+const MAX_BEAMS = 3;
+/** Share of a lance's charge-up left when its aim is fixed. */
+const LANCE_LOCK = 0.4;
 const BOLT_SPEED = 2600;
 const BOLT_LIFE = 1.5;
 const MAX_MISSILES = 4;
@@ -30,7 +38,6 @@ const MISSILE_SPEED = 1150;
 const MISSILE_DAMAGE = 150;
 const FORWARD = new Vector3(0, 0, -1);
 const PLAYER_BOLT = new Color(0.45, 1, 0.75);
-const PIRATE_BOLT = new Color(1, 0.3, 0.2);
 const ENV: FlightEnv = { cruiseLimit: 0, massLocked: true };
 
 /** Anything the player can lock on to. */
@@ -57,12 +64,19 @@ export interface PlayerCombatant {
   alive: boolean;
 }
 
+/** Things enemies do that the game may want to show, sound or explain. */
+export type AbilityCue = 'blink' | 'charge' | 'deflect' | 'spawn' | 'drain';
+
 export interface CombatEvents {
   onPlayerHit(damage: number, from: Vector3): void;
-  onPirateDestroyed(pirate: Pirate): void;
+  /** A drain beam is on the player: amounts for this frame. */
+  onPlayerDrain(energy: number, shield: number, from: Vector3): void;
+  onEnemyDestroyed(enemy: Enemy): void;
   onRockDestroyed(hit: RockHit): void;
-  onShot(byPlayer: boolean, at: Vector3): void;
+  /** @param sound 0 pulse, 1 heavy, 2 chime, 3 tick */
+  onShot(byPlayer: boolean, at: Vector3, sound: number): void;
   onExplosion(at: Vector3, big: boolean): void;
+  onAbility(cue: AbilityCue, at: Vector3, enemy: Enemy): void;
 }
 
 type AiMode = 'approach' | 'attack' | 'break';
@@ -86,10 +100,25 @@ function randomPirateConfig(rng: Rng): ShipConfig {
   };
 }
 
-export class Pirate implements Target {
+/** Stock handling with an alien class's own flight envelope laid over it. */
+function alienStats(def: EnemyDef): ShipStats {
+  const stats = computeStats(DEFAULT_SHIP, noUpgrades());
+  stats.maxSpeed = def.speed;
+  stats.boostSpeed = def.boost;
+  stats.accel = def.accel;
+  stats.pitchRate = def.pitch;
+  stats.yawRate = def.yaw;
+  stats.rollRate = def.pitch * 1.6;
+  return stats;
+}
+
+/** One hostile ship of any faction. */
+export class Enemy implements Target {
   readonly state = new ShipState();
   readonly model: ShipModel;
   readonly stats: ShipStats;
+  readonly def: EnemyDef;
+  readonly faction: FactionId;
   name: string;
   radius: number;
   hull: number;
@@ -97,10 +126,13 @@ export class Pirate implements Target {
   shield: number;
   shieldMax: number;
   alive = true;
+  /** A bounty mark's flagship. */
   boss: boolean;
   /** Hull colour, which its wreckage keeps. */
   readonly paint: number;
-  /** Mission id this pirate belongs to, if it is a bounty mark. */
+  /** Credits paid for destroying it. */
+  readonly reward: number;
+  /** Mission id this ship belongs to, if it is a bounty mark. */
   bounty = '';
   mode: AiMode = 'approach';
   timer = 0;
@@ -108,28 +140,68 @@ export class Pirate implements Target {
   burst = 0;
   sinceHit = 99;
   farTime = 0;
+  /** Seconds left on a lance's warning glow; 0 when not charging. */
+  charge = 0;
+  /** Where the lance will go: fixed a moment before it fires, which is the pilot's chance to move. */
+  readonly aim = new Vector3();
+  aimLocked = false;
+  blinkTimer = 0;
+  wantBlink = false;
+  spawnTimer = 0;
+  /** Young currently alive, and the mother they came from. */
+  children = 0;
+  mother: Enemy | null = null;
+  /** Seconds the drain beam has been held on the player. */
+  beamTime = 0;
+  muzzle = 0;
   readonly breakPoint = new Vector3();
   readonly input: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 1, boost: false, brake: false, assist: true, cruise: false };
+  /** The glow that warns a lance is about to fire. */
+  private readonly tell: Sprite | null = null;
 
-  constructor(assets: ShipAssets, rng: Rng, boss: boolean, name: string, tier: number) {
-    const config = randomPirateConfig(rng);
-    this.paint = config.primary;
-    this.model = new ShipModel(assets, config, { singleGlow: true });
-    const stats = computeStats(config, noUpgrades());
-    // Pirates fly a touch slower than a stock player ship so skill wins.
-    stats.maxSpeed *= 0.88;
-    stats.boostSpeed *= 0.8;
-    stats.pitchRate *= 0.85;
-    stats.yawRate *= 0.9;
-    this.stats = stats;
-    this.boss = boss;
+  constructor(assets: ShipAssets, rng: Rng, kind: EnemyKind, tier: number, flagship: boolean, name: string) {
+    const def = ENEMIES[kind];
+    this.def = def;
+    this.faction = def.faction;
+    this.boss = flagship;
     this.name = name;
-    this.radius = Math.max(9, this.model.geo.radius * 0.9);
-    this.hullMax = (boss ? 240 : 70) * (1 + tier * 0.25);
-    this.shieldMax = (boss ? 160 : 45) * (1 + tier * 0.25);
+    let scale = 1;
+    if (kind === 'raider') {
+      const config = randomPirateConfig(rng);
+      this.paint = config.primary;
+      this.model = new ShipModel(assets, config, { singleGlow: true });
+      const stats = computeStats(config, noUpgrades());
+      // Pirates fly a touch slower than a stock player ship so skill wins.
+      stats.maxSpeed *= 0.88;
+      stats.boostSpeed *= 0.8;
+      stats.pitchRate *= 0.85;
+      stats.yawRate *= 0.9;
+      this.stats = stats;
+      if (flagship) scale = 1.35;
+    } else {
+      this.paint = def.paint;
+      const hull = def.faction === 'quillid' ? assets.chitin : def.faction === 'nacre' ? assets.crystal : assets.hull;
+      this.model = new ShipModel(assets, { geo: alienGeometry(kind), glow: def.glow }, { singleGlow: true, shared: true, hull, plume: def.faction !== 'nacre' });
+      this.stats = alienStats(def);
+      if (flagship) scale = 1.2;
+    }
+    this.model.group.scale.setScalar(scale);
+    this.radius = Math.max(def.minRadius, this.model.geo.radius * 0.9 * scale);
+    const tough = toughness(tier, flagship, def.heavy);
+    this.hullMax = def.hull * tough;
+    this.shieldMax = def.shield * tough;
     this.hull = this.hullMax;
     this.shield = this.shieldMax;
-    if (boss) this.model.group.scale.setScalar(1.35);
+    this.reward = Math.round((def.bounty * (1 + Math.max(0, tier) * 0.25)) / 5) * 5;
+    this.spawnTimer = def.abilities.spawn ? def.abilities.spawn.every * 0.4 : 0;
+    this.blinkTimer = def.abilities.blink ? rng.range(1, def.abilities.blink.cooldown) : 0;
+    if (def.weapon.charge > 0) {
+      const material = new SpriteMaterial({ map: assets.glow, color: def.weapon.color, blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false });
+      this.tell = new Sprite(material);
+      this.tell.position.copy(this.model.geo.muzzles[0] ?? FORWARD);
+      this.tell.visible = false;
+      this.model.visual.add(this.tell);
+    }
   }
 
   get position(): Vector3 {
@@ -138,6 +210,18 @@ export class Pirate implements Target {
 
   get velocity(): Vector3 {
     return this.state.velocity;
+  }
+
+  /** Shows how far along the charge-up is: 0 hides the glow, 1 is the instant before firing. */
+  setTell(progress: number): void {
+    if (!this.tell) return;
+    this.tell.visible = progress > 0;
+    if (progress > 0) this.tell.scale.setScalar(2 + progress * progress * 16);
+  }
+
+  dispose(): void {
+    this.tell?.material.dispose();
+    this.model.dispose();
   }
 }
 
@@ -154,6 +238,9 @@ interface Missile {
 const tmpA = new Vector3();
 const tmpB = new Vector3();
 const tmpC = new Vector3();
+const tmpD = new Vector3();
+const tmpE = new Vector3();
+const tmpColor = new Color();
 const tmpQ = new Quaternion();
 const tmpM = new Matrix4();
 const tmpScale = new Vector3(1, 1, 1);
@@ -169,7 +256,7 @@ function segmentHitsSphere(p0: Vector3, p1: Vector3, center: Vector3, radius: nu
 }
 
 export class Combat {
-  readonly pirates: Pirate[] = [];
+  readonly enemies: Enemy[] = [];
   /** Currently locked target, if any. */
   target: Target | null = null;
 
@@ -180,10 +267,19 @@ export class Combat {
   private readonly boltLife = new Float32Array(MAX_BOLTS);
   private readonly boltDamage = new Float32Array(MAX_BOLTS);
   private readonly boltMine = new Uint8Array(MAX_BOLTS);
+  private readonly boltSize = new Float32Array(MAX_BOLTS);
+  private readonly boltColor = new Float32Array(MAX_BOLTS * 3);
   private boltCount = 0;
   private readonly boltMesh: InstancedMesh;
 
   private readonly missiles: Missile[] = [];
+  private readonly beams: Mesh<BoxGeometry, MeshBasicMaterial>[] = [];
+  private beamsUsed = 0;
+  private time = 0;
+  /** How the player's velocity is changing, smoothed: what predictive gunnery leads by. */
+  private readonly playerAccel = new Vector3();
+  private readonly playerLastVelocity = new Vector3();
+  private tracking = false;
   private readonly rng = new Rng(9001);
   private fireCooldown = 0;
   private muzzleIndex = 0;
@@ -222,6 +318,17 @@ export class Combat {
       scene.add(mesh);
       this.missiles.push({ mesh, glow, active: false, life: 0, position: new Vector3(), velocity: new Vector3(), target: null });
     }
+
+    // Drain beams: unit boxes stretched from the emitter to the ship.
+    const beamGeometry = new BoxGeometry(1, 1, 1);
+    const beamMaterial = new MeshBasicMaterial({ color: ENEMIES.prism.weapon.color, blending: AdditiveBlending, transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false });
+    for (let i = 0; i < MAX_BEAMS; i++) {
+      const beam = new Mesh(beamGeometry, beamMaterial);
+      beam.visible = false;
+      beam.frustumCulled = false;
+      scene.add(beam);
+      this.beams.push(beam);
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -229,39 +336,70 @@ export class Combat {
   // -------------------------------------------------------------------------
 
   /**
-   * Spawns a pirate wing around `center`, facing the player.
-   * @param mark name of a bounty flagship to include, or '' for none
+   * Spawns a wing of one faction around `center`, facing the player.
+   * @param options.count pirates only: how many raiders, instead of the usual wing
+   * @param options.mark name of a bounty flagship to lead the wing
    */
-  spawnWing(center: Vector3, count: number, tier: number, playerPosition: Vector3, mark = '', bountyId = ''): void {
+  spawnWing(
+    faction: FactionId,
+    center: Vector3,
+    tier: number,
+    playerPosition: Vector3,
+    options: { count?: number; mark?: string; bountyId?: string } = {},
+  ): Enemy[] {
     const rng = this.rng;
-    for (let i = 0; i < count; i++) {
-      const boss = mark !== '' && i === 0;
-      const pirate = new Pirate(this.assets, rng, boss, boss ? mark : `${rng.pick(PIRATE_NAMES)} ${rng.int(11, 99)}`, tier);
-      pirate.bounty = boss ? bountyId : '';
-      pirate.state.position.set(rng.gauss(), rng.gauss() * 0.4, rng.gauss()).normalize().multiplyScalar(rng.range(300, 900)).add(center);
-      tmpA.subVectors(playerPosition, pirate.state.position).normalize();
-      pirate.state.quaternion.setFromUnitVectors(FORWARD, tmpA);
-      pirate.state.velocity.copy(tmpA).multiplyScalar(pirate.stats.maxSpeed * 0.6);
-      pirate.cooldown = rng.range(0.5, 2);
-      this.scene.add(pirate.model.group);
-      this.pirates.push(pirate);
+    const mark = options.mark ?? '';
+    const kinds: EnemyKind[] = faction === 'pirate' && options.count ? Array.from({ length: options.count }, () => 'raider' as const) : wingFor(faction, tier, rng, mark !== '');
+    const wing: Enemy[] = [];
+    for (let i = 0; i < kinds.length && this.enemies.length < MAX_ENEMIES; i++) {
+      const flagship = mark !== '' && i === 0;
+      const enemy = this.addEnemy(kinds[i]!, tier, flagship, flagship ? mark : '');
+      enemy.bounty = flagship ? (options.bountyId ?? '') : '';
+      // Capital ships hang back; the rest scatter round them.
+      const spread = enemy.def.heavy ? rng.range(0, 250) : rng.range(300, 900);
+      enemy.state.position.set(rng.gauss(), rng.gauss() * 0.4, rng.gauss()).normalize().multiplyScalar(spread).add(center);
+      this.faceAndGo(enemy, playerPosition);
+      enemy.cooldown = rng.range(0.5, 2);
+      wing.push(enemy);
     }
+    return wing;
   }
 
-  private removePirate(pirate: Pirate): void {
-    const index = this.pirates.indexOf(pirate);
-    if (index >= 0) this.pirates.splice(index, 1);
-    this.scene.remove(pirate.model.group);
-    pirate.model.dispose();
-    pirate.alive = false;
-    if (this.target === pirate) this.target = null;
+  private addEnemy(kind: EnemyKind, tier: number, flagship: boolean, name: string): Enemy {
+    const def = ENEMIES[kind];
+    const label = kind === 'raider' ? `${this.rng.pick(PIRATE_NAMES)} ${this.rng.int(11, 99)}` : `${FACTIONS[def.faction].name} ${def.label}`;
+    const enemy = new Enemy(this.assets, this.rng, kind, tier, flagship, name || label);
+    this.scene.add(enemy.model.group);
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private faceAndGo(enemy: Enemy, toward: Vector3): void {
+    tmpA.subVectors(toward, enemy.state.position).normalize();
+    enemy.state.quaternion.setFromUnitVectors(FORWARD, tmpA);
+    enemy.state.forward.copy(tmpA);
+    enemy.state.velocity.copy(tmpA).multiplyScalar(enemy.stats.maxSpeed * 0.6);
+    enemy.state.angular.set(0, 0, 0);
+  }
+
+  private removeEnemy(enemy: Enemy): void {
+    const index = this.enemies.indexOf(enemy);
+    if (index >= 0) this.enemies.splice(index, 1);
+    this.scene.remove(enemy.model.group);
+    enemy.dispose();
+    enemy.alive = false;
+    if (enemy.mother) enemy.mother.children--;
+    if (this.target === enemy) this.target = null;
   }
 
   /** Remove every hostile (docking, respawn, leaving the area). */
   clear(): void {
-    for (const pirate of [...this.pirates]) this.removePirate(pirate);
+    for (const enemy of [...this.enemies]) this.removeEnemy(enemy);
     this.boltCount = 0;
     this.boltMesh.count = 0;
+    for (const beam of this.beams) beam.visible = false;
+    this.tracking = false;
+    this.playerAccel.set(0, 0, 0);
     for (const m of this.missiles) {
       m.active = false;
       m.mesh.visible = false;
@@ -270,17 +408,17 @@ export class Combat {
   }
 
   get hostileCount(): number {
-    return this.pirates.length;
+    return this.enemies.length;
   }
 
   /** Lock the next hostile, nearest first. Returns the new target. */
   cycleTarget(from: Vector3): Target | null {
-    if (this.pirates.length === 0) {
+    if (this.enemies.length === 0) {
       this.target = null;
       return null;
     }
-    const sorted = [...this.pirates].sort((a, b) => a.position.distanceToSquared(from) - b.position.distanceToSquared(from));
-    const index = this.target ? sorted.indexOf(this.target as Pirate) : -1;
+    const sorted = [...this.enemies].sort((a, b) => a.position.distanceToSquared(from) - b.position.distanceToSquared(from));
+    const index = this.target ? sorted.indexOf(this.target as Enemy) : -1;
     this.target = sorted[(index + 1) % sorted.length]!;
     return this.target;
   }
@@ -289,33 +427,39 @@ export class Combat {
   // Weapons
   // -------------------------------------------------------------------------
 
-  private addBolt(origin: Vector3, direction: Vector3, inherit: Vector3, damage: number, mine: boolean): void {
+  private addBolt(origin: Vector3, direction: Vector3, inherit: Vector3, damage: number, weapon: WeaponDef | null): void {
     if (this.boltCount >= MAX_BOLTS) return;
     const i = this.boltCount++;
+    const mine = weapon === null;
+    const speed = weapon ? weapon.speed : BOLT_SPEED;
     this.boltPos[i * 3] = origin.x;
     this.boltPos[i * 3 + 1] = origin.y;
     this.boltPos[i * 3 + 2] = origin.z;
-    this.boltVel[i * 3] = inherit.x + direction.x * BOLT_SPEED;
-    this.boltVel[i * 3 + 1] = inherit.y + direction.y * BOLT_SPEED;
-    this.boltVel[i * 3 + 2] = inherit.z + direction.z * BOLT_SPEED;
+    this.boltVel[i * 3] = inherit.x + direction.x * speed;
+    this.boltVel[i * 3 + 1] = inherit.y + direction.y * speed;
+    this.boltVel[i * 3 + 2] = inherit.z + direction.z * speed;
     tmpQ.setFromUnitVectors(FORWARD, direction);
     this.boltQuat[i * 4] = tmpQ.x;
     this.boltQuat[i * 4 + 1] = tmpQ.y;
     this.boltQuat[i * 4 + 2] = tmpQ.z;
     this.boltQuat[i * 4 + 3] = tmpQ.w;
-    this.boltLife[i] = BOLT_LIFE;
+    // Slow shells live long enough to cross the same distance.
+    this.boltLife[i] = weapon ? Math.min(3, (weapon.range * 1.3) / speed) : BOLT_LIFE;
     this.boltDamage[i] = damage;
     this.boltMine[i] = mine ? 1 : 0;
-    this.boltMesh.setColorAt(i, mine ? PLAYER_BOLT : PIRATE_BOLT);
+    this.boltSize[i] = weapon ? weapon.size : 1;
+    const color = weapon ? tmpColor.setHex(weapon.color) : PLAYER_BOLT;
+    color.toArray(this.boltColor, i * 3);
+    this.boltMesh.setColorAt(i, color);
     this.boltMesh.instanceColor!.needsUpdate = true;
   }
 
   /** Point to aim at so a bolt meets a moving target. */
-  leadPoint(shooter: ShipState, target: Target, out: Vector3): Vector3 {
+  leadPoint(shooter: ShipState, target: Target, out: Vector3, speed = BOLT_SPEED): Vector3 {
     const relVel = tmpA.subVectors(target.velocity, shooter.velocity);
-    let t = shooter.position.distanceTo(target.position) / BOLT_SPEED;
+    let t = shooter.position.distanceTo(target.position) / speed;
     out.copy(target.position).addScaledVector(relVel, t);
-    t = shooter.position.distanceTo(out) / BOLT_SPEED;
+    t = shooter.position.distanceTo(out) / speed;
     return out.copy(target.position).addScaledVector(relVel, t);
   }
 
@@ -349,23 +493,23 @@ export class Combat {
       const local = muzzles[(this.muzzleIndex + k) % muzzles.length]!;
       const origin = this.cur.copy(local).applyQuaternion(state.quaternion).add(state.position);
       const direction = this.prev.subVectors(aim, origin).normalize();
-      this.addBolt(origin, direction, state.velocity, player.stats.laserDamage, true);
+      this.addBolt(origin, direction, state.velocity, player.stats.laserDamage, null);
     }
     this.muzzleIndex = (this.muzzleIndex + 2) % muzzles.length;
-    this.events.onShot(true, state.position);
+    this.events.onShot(true, state.position, 0);
   }
 
   private nearestInCone(state: ShipState, halfAngle: number, range: number): Target | null {
     let best: Target | null = null;
     let bestDot = Math.cos(halfAngle);
-    for (const pirate of this.pirates) {
-      const to = tmpA.subVectors(pirate.position, state.position);
+    for (const enemy of this.enemies) {
+      const to = tmpA.subVectors(enemy.position, state.position);
       const distance = to.length();
       if (distance > range) continue;
       const dot = to.dot(state.forward) / Math.max(distance, 1);
       if (dot > bestDot) {
         bestDot = dot;
-        best = pirate;
+        best = enemy;
       }
     }
     return best;
@@ -384,7 +528,7 @@ export class Combat {
     missile.position.copy(state.position).addScaledVector(state.forward, 6).addScaledVector(tmpA.set(0, -1.5, 0).applyQuaternion(state.quaternion), 1);
     missile.velocity.copy(state.velocity).addScaledVector(state.forward, 300);
     missile.mesh.visible = true;
-    this.events.onShot(true, state.position);
+    this.events.onShot(true, state.position, 0);
     return true;
   }
 
@@ -392,46 +536,199 @@ export class Combat {
   // Simulation
   // -------------------------------------------------------------------------
 
-  private damageTarget(target: Target, amount: number): boolean {
-    const absorbed = Math.min(target.shield, amount);
-    target.shield -= absorbed;
-    target.hull -= amount - absorbed;
-    if (target instanceof Pirate) target.sinceHit = 0;
-    return target.hull <= 0;
+  /**
+   * @param shot unit direction the hit arrived along, for armour; null for hits with no direction
+   * @param at where to show the hit
+   */
+  private damageEnemy(enemy: Enemy, amount: number, shot: Vector3 | null, at: Vector3): boolean {
+    const through = shot ? armourFactor(enemy.def, shot, enemy.state.forward) : 1;
+    if (through < 1) {
+      this.fx.spark(at, 0xcfe8ff, 2.4);
+      this.events.onAbility('deflect', at, enemy);
+    } else {
+      this.fx.spark(at, enemy.shield > 0 ? 0x6ac8ff : 0xffb060, 1.4);
+    }
+    const damage = amount * through;
+    const absorbed = Math.min(enemy.shield, damage);
+    enemy.shield -= absorbed;
+    enemy.hull -= damage - absorbed;
+    enemy.sinceHit = 0;
+    const blink = enemy.def.abilities.blink;
+    if (blink && this.rng.chance(blink.onHit)) enemy.wantBlink = true;
+    return enemy.hull <= 0;
   }
 
-  private destroyPirate(pirate: Pirate): void {
-    this.fx.detonate(pirate.position, pirate.radius * (pirate.boss ? 1.3 : 0.8), pirate.velocity, pirate.boss ? 22 : 11, pirate.paint);
-    this.events.onExplosion(pirate.position, pirate.boss);
-    this.events.onPirateDestroyed(pirate);
-    this.removePirate(pirate);
+  private destroyEnemy(enemy: Enemy): void {
+    const big = enemy.boss || enemy.def.heavy;
+    const shards = big ? 22 : enemy.def.kind === 'needle' ? 5 : 11;
+    this.fx.detonate(enemy.position, enemy.radius * (big ? 1.3 : 0.8), enemy.velocity, shards, enemy.paint);
+    this.events.onExplosion(enemy.position, big);
+    this.events.onEnemyDestroyed(enemy);
+    this.removeEnemy(enemy);
   }
 
-  private updatePirate(pirate: Pirate, player: PlayerCombatant, dt: number): void {
-    const state = pirate.state;
-    const input = pirate.input;
+  /** Jumps a ship to the player's flank, with a flash at both ends. */
+  private blink(enemy: Enemy, player: PlayerCombatant, blink: NonNullable<AbilityDef['blink']>): void {
+    const state = enemy.state;
+    const glow = enemy.def.glow;
+    this.fx.puff(state.position, enemy.radius * 2.4, 0.5, glow);
+    this.fx.spark(state.position, glow, 2.2);
+    for (let tries = 0; tries < 4; tries++) {
+      blinkPoint(this.rng, player.state.position, player.state.forward, blink.min, blink.max, tmpD);
+      if (!this.asteroids.overlap(tmpD, enemy.radius + 20)) break;
+    }
+    state.position.copy(tmpD);
+    // It comes out of the jump already turning in.
+    this.faceAndGo(enemy, player.state.position);
+    enemy.mode = 'approach';
+    enemy.charge = 0;
+    enemy.blinkTimer = blink.cooldown;
+    enemy.cooldown = Math.max(enemy.cooldown, 0.7);
+    this.fx.puff(state.position, enemy.radius * 2.4, 0.5, glow);
+    this.fx.spark(state.position, glow, 2.2);
+    this.events.onAbility('blink', state.position, enemy);
+  }
+
+  private muzzlePoint(enemy: Enemy, out: Vector3, advance: boolean): Vector3 {
+    const state = enemy.state;
+    const muzzles = enemy.model.geo.muzzles;
+    if (muzzles.length === 0 || enemy.def.kind === 'raider') return out.copy(state.position).addScaledVector(state.forward, enemy.radius);
+    const muzzle = muzzles[enemy.muzzle % muzzles.length]!;
+    if (advance) enemy.muzzle++;
+    return out.copy(muzzle).multiplyScalar(enemy.model.group.scale.x).applyQuaternion(state.quaternion).add(state.position);
+  }
+
+  /**
+   * Unit direction from the next muzzle to where the player will be when the shot gets there.
+   * @param delay seconds from now until the shot is fired
+   */
+  private aimDirection(enemy: Enemy, player: PlayerCombatant, out: Vector3, delay = 0): Vector3 {
+    const weapon = enemy.def.weapon;
+    const origin = this.muzzlePoint(enemy, tmpE, false);
+    if (!weapon.predictive) return out.subVectors(this.leadPoint(enemy.state, playerAsTarget(player), tmpB, weapon.speed), origin).normalize();
+    // Worked in the shooter's own frame: the shot leaves `delay` from now and
+    // has to meet a target that carries on turning as it is turning now.
+    const offset = tmpA.subVectors(player.state.position, origin);
+    const drift = tmpB.subVectors(player.state.velocity, enemy.state.velocity);
+    let t = delay + offset.length() / weapon.speed;
+    for (let i = 0; i < 3; i++) {
+      out.copy(offset).addScaledVector(drift, t).addScaledVector(this.playerAccel, 0.5 * t * t);
+      t = delay + out.length() / weapon.speed;
+    }
+    return out.normalize();
+  }
+
+  /**
+   * One trigger pull: `shots` bolts fanned about the ship's own up axis.
+   * @param along fixed direction to fire in; omit to aim at the player's lead point
+   */
+  private fireEnemy(enemy: Enemy, player: PlayerCombatant, along?: Vector3): void {
+    const state = enemy.state;
+    const weapon = enemy.def.weapon;
+    const direction = tmpD;
+    if (along) direction.copy(along);
+    else this.aimDirection(enemy, player, direction);
+    const origin = this.muzzlePoint(enemy, tmpC, true);
+    const up = tmpE.set(0, 1, 0).applyQuaternion(state.quaternion);
+    const damage = weapon.damage * (enemy.boss ? 1.4 : 1);
+    for (let k = 0; k < weapon.shots; k++) {
+      const shot = tmpB.copy(direction);
+      if (weapon.shots > 1) shot.applyAxisAngle(up, (k - (weapon.shots - 1) / 2) * weapon.fan);
+      shot.x += this.rng.gauss() * weapon.spread;
+      shot.y += this.rng.gauss() * weapon.spread;
+      shot.z += this.rng.gauss() * weapon.spread;
+      this.addBolt(origin, shot.normalize(), state.velocity, damage, weapon);
+    }
+    this.events.onShot(false, state.position, weapon.sound);
+  }
+
+  /** A mother ship lets go another clutch, up to her limit and the scene's. */
+  private spawnYoung(mother: Enemy, player: PlayerCombatant, spawn: NonNullable<AbilityDef['spawn']>): void {
+    const room = Math.min(spawn.batch, spawn.max - mother.children, MAX_ENEMIES - this.enemies.length);
+    for (let i = 0; i < room; i++) {
+      const young = this.addEnemy(spawn.kind, 0, false, '');
+      young.mother = mother;
+      mother.children++;
+      const out = tmpD.set(this.rng.gauss(), -1 - Math.abs(this.rng.gauss()), this.rng.gauss()).normalize().applyQuaternion(mother.state.quaternion);
+      young.state.position.copy(mother.state.position).addScaledVector(out, mother.radius * 0.9);
+      this.faceAndGo(young, player.state.position);
+      young.state.velocity.copy(out).multiplyScalar(120).add(mother.state.velocity);
+      young.cooldown = this.rng.range(1, 2);
+      this.fx.puff(young.state.position, 9, 0.6, mother.def.glow, young.state.velocity);
+    }
+    if (room > 0) this.events.onAbility('spawn', mother.state.position, mother);
+  }
+
+  private showBeam(from: Vector3, to: Vector3): void {
+    if (this.beamsUsed >= MAX_BEAMS) return;
+    const beam = this.beams[this.beamsUsed++]!;
+    const span = tmpD.subVectors(to, from);
+    const length = span.length();
+    if (length < 1) return;
+    beam.position.copy(from).addScaledVector(span, 0.5);
+    beam.quaternion.setFromUnitVectors(FORWARD, span.multiplyScalar(1 / length));
+    const width = 1.1 + 0.5 * Math.sin(this.time * 47) + 0.3 * Math.sin(this.time * 113);
+    beam.scale.set(width, width, length);
+    beam.visible = true;
+  }
+
+  private updateEnemy(enemy: Enemy, player: PlayerCombatant, dt: number): void {
+    const def = enemy.def;
+    const ai = def.ai;
+    const weapon = def.weapon;
+    const state = enemy.state;
+    const input = enemy.input;
     const toPlayer = tmpA.subVectors(player.state.position, state.position);
     const distance = toPlayer.length();
-    pirate.timer -= dt;
-    pirate.cooldown -= dt;
-    pirate.sinceHit += dt;
-    if (pirate.sinceHit > 6) pirate.shield = Math.min(pirate.shieldMax, pirate.shield + pirate.shieldMax * 0.05 * dt);
+    // Is the player sitting on its tail?
+    const exposed = distance < 900 && toPlayer.dot(state.forward) < -0.3 * distance;
+    enemy.timer -= dt;
+    enemy.cooldown -= dt;
+    enemy.sinceHit += dt;
+    enemy.blinkTimer -= dt;
+    const regen = def.abilities.regen;
+    if (enemy.sinceHit > (regen ? regen.delay : 6)) enemy.shield = Math.min(enemy.shieldMax, enemy.shield + enemy.shieldMax * (regen ? regen.rate : 0.05) * dt);
+
+    const blink = def.abilities.blink;
+    if (blink && player.alive && enemy.blinkTimer <= 0 && (enemy.wantBlink || (exposed && enemy.blinkTimer < -1.5))) this.blink(enemy, player, blink);
+    enemy.wantBlink = false;
+
+    const spawn = def.abilities.spawn;
+    if (spawn && player.alive && distance < 6000) {
+      enemy.spawnTimer -= dt;
+      if (enemy.spawnTimer <= 0) {
+        enemy.spawnTimer = spawn.every;
+        this.spawnYoung(enemy, player, spawn);
+      }
+    }
 
     let aimAngle = Math.PI;
-    if (pirate.mode === 'break') {
-      steerToward(state, pirate.breakPoint, steer);
+    if (enemy.mode === 'break') {
+      steerToward(state, enemy.breakPoint, steer);
       input.boost = true;
-      if (pirate.timer <= 0) pirate.mode = 'approach';
+      if (enemy.timer <= 0) enemy.mode = 'approach';
     } else {
-      const aim = this.leadPoint(state, playerAsTarget(player), tmpC);
+      const aim = weapon.speed > 0 ? this.leadPoint(state, playerAsTarget(player), tmpC, weapon.speed) : tmpC.copy(player.state.position);
       aimAngle = steerToward(state, aim, steer, 2.6);
       input.boost = distance > 1500;
-      if (pirate.mode === 'approach' && distance < 2400 && aimAngle < 0.3) pirate.mode = 'attack';
-      if (distance < 260 || (pirate.mode === 'attack' && distance < 420 && aimAngle > 0.8)) {
+      if (enemy.mode === 'approach' && distance < ai.attackRange && aimAngle < 0.3) enemy.mode = 'attack';
+      if (ai.standoff > 0) {
+        if (distance < ai.standoff * 0.45 && enemy.charge <= 0) {
+          // Crowded: turn away and open the range again. Its stern is exposed while it does.
+          enemy.mode = 'break';
+          enemy.timer = this.rng.range(ai.breakTime[0], ai.breakTime[1]);
+          enemy.breakPoint
+            .subVectors(state.position, player.state.position)
+            .normalize()
+            .multiplyScalar(ai.standoff * 1.4)
+            .add(player.state.position)
+            .add(tmpB.set(this.rng.gauss(), this.rng.gauss(), this.rng.gauss()).multiplyScalar(300));
+        }
+      } else if (distance < ai.breakNear || (enemy.mode === 'attack' && distance < ai.breakNear * 1.6 && aimAngle > 0.8)) {
         // Fly-through: peel off to a point beyond and to the side of the player.
-        pirate.mode = 'break';
-        pirate.timer = this.rng.range(2, 3.4);
-        pirate.breakPoint
+        enemy.mode = 'break';
+        enemy.timer = this.rng.range(ai.breakTime[0], ai.breakTime[1]);
+        enemy.breakPoint
           .set(this.rng.gauss(), this.rng.gauss(), this.rng.gauss())
           .normalize()
           .multiplyScalar(1800)
@@ -442,54 +739,105 @@ export class Combat {
 
     // Don't fly into rocks: if one lies just ahead, turn hard away from it.
     const ahead = tmpB.copy(state.position).addScaledVector(state.forward, Math.max(120, state.speed * 0.7));
-    const rock = this.asteroids.overlap(ahead, pirate.radius + 30);
+    const rock = this.asteroids.overlap(ahead, enemy.radius + 30);
     if (rock) {
       const away = tmpC.subVectors(ahead, rock.center).normalize().multiplyScalar(600).add(state.position).addScaledVector(state.forward, 200);
       steerToward(state, away, steer, 4);
     }
+    // Nor into planets: climb away from any surface that gets close.
+    for (let i = 0; i < SPHERES.length; i++) {
+      const body = SPHERES[i]!;
+      const clearance = enemy.radius + 500 + state.speed;
+      const altitude = state.position.distanceTo(body.center) - body.radius;
+      if (altitude > clearance) continue;
+      const out = tmpC.subVectors(state.position, body.center).normalize();
+      if (altitude < enemy.radius) state.position.copy(body.center).addScaledVector(out, body.radius + enemy.radius);
+      steerToward(state, tmpB.copy(state.position).addScaledVector(out, 2000).addScaledVector(state.forward, 800), steer, 4);
+      break;
+    }
 
     input.pitch = steer.pitch;
     input.yaw = steer.yaw;
-    input.throttle = pirate.mode === 'attack' && distance < 700 ? 0.75 : 1;
-    stepFlight(state, input, pirate.stats, ENV, dt);
+    if (ai.standoff > 0) input.throttle = enemy.mode === 'break' || distance > ai.standoff ? 1 : 0.15;
+    else input.throttle = enemy.mode === 'attack' && distance < 700 ? 0.75 : 1;
+    stepFlight(state, input, enemy.stats, ENV, dt);
 
-    // Gunnery: short bursts when roughly lined up. Shots are laid on the
-    // player's lead point with some scatter, so range and jinking both matter.
-    if (pirate.mode === 'attack' && player.alive && distance < 2800 && aimAngle < 0.22 && pirate.cooldown <= 0) {
-      const spread = 0.011;
-      const origin = tmpC.copy(state.position).addScaledVector(state.forward, pirate.radius);
-      const lead = this.leadPoint(state, playerAsTarget(player), tmpB);
-      const direction = tmpA.subVectors(lead, origin).normalize();
-      direction.x += this.rng.gauss() * spread;
-      direction.y += this.rng.gauss() * spread;
-      direction.z += this.rng.gauss() * spread;
-      direction.normalize();
-      this.addBolt(origin, direction, state.velocity, pirate.boss ? 10 : 7, false);
-      this.events.onShot(false, state.position);
-      pirate.burst++;
-      if (pirate.burst >= (pirate.boss ? 6 : 4)) {
-        pirate.burst = 0;
-        pirate.cooldown = this.rng.range(1.1, 2);
+    // Gunnery. Shots are laid on the player's lead point with some scatter,
+    // so range and jinking both matter.
+    const inArc = enemy.mode !== 'break' && player.alive && distance < weapon.range && aimAngle < weapon.cone;
+    if (weapon.type === 'drain') {
+      if (inArc) {
+        if (enemy.beamTime === 0 || Math.floor(enemy.beamTime * 3) !== Math.floor((enemy.beamTime + dt) * 3)) this.events.onAbility('drain', state.position, enemy);
+        enemy.beamTime += dt;
+        const muzzle = enemy.model.geo.muzzles[0];
+        const from = muzzle ? tmpC.copy(muzzle).multiplyScalar(enemy.model.group.scale.x).applyQuaternion(state.quaternion).add(state.position) : tmpC.copy(state.position);
+        this.showBeam(from, player.state.position);
+        this.events.onPlayerDrain(weapon.energyDrain * dt, weapon.damage * dt, state.position);
       } else {
-        pirate.cooldown = 0.16;
+        enemy.beamTime = 0;
+      }
+    } else if (enemy.charge > 0) {
+      // Committed: the glow builds, the aim is fixed a moment before the end,
+      // and the lance goes where the pilot was heading when it was.
+      enemy.charge -= dt;
+      enemy.setTell(1 - Math.max(0, enemy.charge) / weapon.charge);
+      if (!enemy.aimLocked && enemy.charge <= weapon.charge * LANCE_LOCK) {
+        enemy.aimLocked = true;
+        this.aimDirection(enemy, player, enemy.aim, enemy.charge);
+        // The lance is fixed to the hull: it cannot shoot far off the nose.
+        if (enemy.aim.dot(state.forward) < Math.cos(weapon.cone * 2)) enemy.aim.copy(state.forward);
+      }
+      if (enemy.charge <= 0) {
+        enemy.charge = 0;
+        enemy.setTell(0);
+        if (player.alive) this.fireEnemy(enemy, player, enemy.aim);
+        enemy.cooldown = this.rng.range(weapon.cooldown[0], weapon.cooldown[1]);
+      }
+    } else if (inArc && enemy.mode === 'attack' && enemy.cooldown <= 0) {
+      if (weapon.charge > 0) {
+        enemy.charge = weapon.charge;
+        enemy.aimLocked = false;
+        this.events.onAbility('charge', state.position, enemy);
+      } else {
+        this.fireEnemy(enemy, player);
+        enemy.burst++;
+        if (enemy.burst >= weapon.burst + (enemy.boss && !def.heavy ? 2 : 0)) {
+          enemy.burst = 0;
+          enemy.cooldown = this.rng.range(weapon.cooldown[0], weapon.cooldown[1]);
+        } else {
+          enemy.cooldown = weapon.gap;
+        }
       }
     }
 
-    pirate.model.group.position.copy(state.position);
-    pirate.model.group.quaternion.copy(state.quaternion);
-    pirate.model.visual.rotation.z = -state.angular.y * 0.5;
-    pirate.model.setThrust(state.boosting ? 1.6 : 0.9, performance.now() / 1000);
+    enemy.model.group.position.copy(state.position);
+    enemy.model.group.quaternion.copy(state.quaternion);
+    enemy.model.visual.rotation.z = -state.angular.y * 0.5;
+    enemy.model.setThrust(state.boosting ? 1.6 : 0.9, this.time);
 
     // Lose interest if the player has left the area.
-    pirate.farTime = distance > 32_000 ? pirate.farTime + dt : 0;
+    enemy.farTime = distance > 32_000 ? enemy.farTime + dt : 0;
   }
 
   update(dt: number, player: PlayerCombatant): void {
-    // --- Pirates -----------------------------------------------------------
-    for (let i = this.pirates.length - 1; i >= 0; i--) {
-      const pirate = this.pirates[i]!;
-      this.updatePirate(pirate, player, dt);
-      if (pirate.farTime > 8) this.removePirate(pirate);
+    this.time += dt;
+    if (this.tracking && dt > 0) {
+      const change = tmpA.subVectors(player.state.velocity, this.playerLastVelocity).multiplyScalar(1 / dt);
+      // A cruise drop-out or a collision is not a manoeuvre to predict from.
+      if (change.lengthSq() > 800 * 800) change.set(0, 0, 0);
+      this.playerAccel.lerp(change, 1 - Math.exp(-dt * 7));
+    }
+    this.playerLastVelocity.copy(player.state.velocity);
+    this.tracking = true;
+    for (let k = 0; k < this.beamsUsed; k++) this.beams[k]!.visible = false;
+    this.beamsUsed = 0;
+
+    // --- Enemies -----------------------------------------------------------
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const enemy = this.enemies[i];
+      if (!enemy) continue;
+      this.updateEnemy(enemy, player, dt);
+      if (enemy.farTime > 8) this.removeEnemy(enemy);
     }
 
     // --- Bolts -------------------------------------------------------------
@@ -504,15 +852,15 @@ export class Combat {
       let spent = (this.boltLife[i]! -= dt) <= 0;
 
       if (!spent && mine) {
-        for (const pirate of this.pirates) {
-          if (segmentHitsSphere(prev, cur, pirate.position, pirate.radius * 1.25)) {
-            this.fx.spark(cur, pirate.shield > 0 ? 0x6ac8ff : 0xffb060, 1.4);
-            if (this.damageTarget(pirate, damage)) this.destroyPirate(pirate);
+        for (const enemy of this.enemies) {
+          if (segmentHitsSphere(prev, cur, enemy.position, enemy.radius * 1.25)) {
+            const shot = tmpD.subVectors(cur, prev).normalize();
+            if (this.damageEnemy(enemy, damage, shot, cur)) this.destroyEnemy(enemy);
             spent = true;
             break;
           }
         }
-      } else if (!spent && player.alive && segmentHitsSphere(prev, cur, player.state.position, player.radius * 1.3)) {
+      } else if (!spent && player.alive && segmentHitsSphere(prev, cur, player.state.position, player.radius * 1.3 + this.boltSize[i]!)) {
         this.fx.spark(cur, 0xff7040, 1.2);
         this.events.onPlayerHit(damage, prev);
         spent = true;
@@ -548,7 +896,9 @@ export class Combat {
           this.boltLife[i] = this.boltLife[last]!;
           this.boltDamage[i] = this.boltDamage[last]!;
           this.boltMine[i] = this.boltMine[last]!;
-          this.boltMesh.setColorAt(i, this.boltMine[i] ? PLAYER_BOLT : PIRATE_BOLT);
+          this.boltSize[i] = this.boltSize[last]!;
+          this.boltColor.copyWithin(i * 3, last * 3, last * 3 + 3);
+          this.boltMesh.setColorAt(i, tmpColor.fromArray(this.boltColor, i * 3));
           this.boltMesh.instanceColor!.needsUpdate = true;
         }
         continue;
@@ -565,6 +915,8 @@ export class Combat {
     for (let k = 0; k < this.boltCount; k++) {
       tmpA.set(this.boltPos[k * 3]! - origin.x, this.boltPos[k * 3 + 1]! - origin.y, this.boltPos[k * 3 + 2]! - origin.z);
       tmpQ.set(this.boltQuat[k * 4]!, this.boltQuat[k * 4 + 1]!, this.boltQuat[k * 4 + 2]!, this.boltQuat[k * 4 + 3]!);
+      const size = this.boltSize[k]!;
+      tmpScale.set(size, size, 0.6 + 0.4 * size);
       this.boltMesh.setMatrixAt(k, tmpM.compose(tmpA, tmpQ, tmpScale));
     }
     this.boltMesh.count = this.boltCount;
@@ -589,8 +941,11 @@ export class Combat {
       if (detonate) {
         this.fx.explosion(missile.position, 9, undefined, 0xffc070);
         this.events.onExplosion(missile.position, false);
-        for (const pirate of [...this.pirates]) {
-          if (pirate.position.distanceTo(missile.position) < pirate.radius + 45 && this.damageTarget(pirate, MISSILE_DAMAGE)) this.destroyPirate(pirate);
+        for (const enemy of [...this.enemies]) {
+          if (enemy.position.distanceTo(missile.position) > enemy.radius + 45) continue;
+          // The warhead's blast arrives from wherever the missile was.
+          const shot = tmpD.subVectors(enemy.position, missile.position).normalize();
+          if (this.damageEnemy(enemy, MISSILE_DAMAGE, shot, missile.position)) this.destroyEnemy(enemy);
         }
         missile.active = false;
         missile.mesh.visible = false;
@@ -606,6 +961,8 @@ export class Combat {
     this.clear();
     this.boltMesh.geometry.dispose();
     (this.boltMesh.material as MeshBasicMaterial).dispose();
+    this.beams[0]?.geometry.dispose();
+    this.beams[0]?.material.dispose();
   }
 }
 

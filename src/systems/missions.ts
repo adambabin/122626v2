@@ -1,5 +1,6 @@
 import { hashString, Rng } from '../engine/rng';
-import { FIELDS, navPointById, navPoints, POIS, stationPosition, STATIONS, type StationDef } from '../world/data';
+import { navPointById, navPoints, POIS, stationPosition, STATIONS, type StationDef } from '../world/data';
+import { markBrief, markName, TERRITORIES } from './factions';
 
 /**
  * Mission board. Offers are generated deterministically from the station and
@@ -31,8 +32,6 @@ export const MAX_ACTIVE_MISSIONS = 3;
 
 const FREIGHT = ['machine parts', 'seed stock', 'reactor shielding', 'medical scanners', 'survey drones', 'coolant', 'hull plating', 'water filters'];
 const PARCELS = ['an encrypted data core', 'a diplomatic pouch', 'a transplant organ', 'prototype firmware', 'a sealed evidence case', 'a rare vintage'];
-const FIRST = ['Red', 'Mad', 'Silent', 'Lucky', 'One-Eye', 'Iron', 'Pale', 'Old', 'Captain', 'Doc'];
-const LAST = ['Vasko', 'Marrow', 'Okonkwo', 'Sable', 'Draven', 'Quill', 'Hask', 'Brandt', 'Voss', 'Kessler'];
 
 function distanceBetween(station: StationDef, targetId: string): number {
   const target = navPointById(targetId);
@@ -84,17 +83,18 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
   }
 
   {
-    const zones = [...FIELDS.filter((f) => !f.ice).map((f) => f.id), 'blackwake'];
-    const zone = rng.pick(zones);
+    // Wherever a faction holds ground, someone wants its leader gone.
+    const territory = rng.pick(TERRITORIES);
+    const zone = territory.anchor;
     const where = navPointById(zone)!;
-    const mark = `${rng.pick(FIRST)} ${rng.pick(LAST)}`;
+    const mark = markName(territory.faction, rng);
     const tier = rng.int(1, 3);
     add({
       kind: 'bounty',
       title: `Bounty: ${mark}`,
-      text: `${mark} and crew are raiding shipping near ${where.name}. Destroy the flagship. Expect escorts.`,
+      text: markBrief(territory.faction, mark, where.name),
       target: zone,
-      reward: round50(900 + tier * 700 + distanceBetween(station, zone) * 0.0006),
+      reward: round50(900 + tier * 700 + distanceBetween(station, zone) * 0.0006 + (territory.faction === 'pirate' ? 0 : 600)),
       cargo: 0,
       timeLeft: 0,
       mark,

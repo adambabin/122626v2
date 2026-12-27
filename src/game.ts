@@ -11,8 +11,9 @@ import { ShipAssets, ShipModel } from './ship/shipmesh';
 import { Audio } from './systems/audio';
 import { CAMERA_MODES, CameraRig } from './systems/camera';
 import type { DashData } from './systems/cockpit';
-import { Combat, type Pirate, type PlayerCombatant } from './systems/combat';
+import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { marketDay } from './systems/economy';
+import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
 import { Input } from './systems/input';
 import { addCargo, applyDeath, completeDeliveries, completeMission, discover, discoveryReward, tickMissions } from './systems/progress';
@@ -161,6 +162,8 @@ export class Game {
   private hudTimer = 0;
   private saveTimer = 0;
   private encounterTimer = 20;
+  /** Seconds since a drain beam last touched the ship. */
+  private sinceDrain = 99;
   private deathTimer = 0;
   /** Seconds since the hull failed; drives the break-up sequence. */
   private deathClock = 0;
@@ -263,13 +266,15 @@ export class Game {
     await nextFrame();
     this.combat = new Combat(r.nearScene, this.assets, this.fx, this.asteroids, this.stations.list, {
       onPlayerHit: (damage, from) => this.damagePlayer(damage, from),
-      onPirateDestroyed: (pirate) => this.pirateDestroyed(pirate),
+      onPlayerDrain: (energy, shield) => this.drainPlayer(energy, shield),
+      onEnemyDestroyed: (enemy) => this.enemyDestroyed(enemy),
+      onAbility: (cue, at) => this.audio.ability(cue, at.distanceTo(this.player.state.position)),
       onRockDestroyed: (hit) => {
         const ore = addCargo(this.save, 'ore', hit.radius > 24 ? 2 : 1, this.player.stats);
         if (ore > 0) this.hud.toast(`+${ore} Raw Ore`, 'good');
         else this.hud.toast('Hold full');
       },
-      onShot: (byPlayer, at) => this.audio.laser(byPlayer, at.distanceTo(this.player.state.position)),
+      onShot: (byPlayer, at, sound) => this.audio.laser(byPlayer, at.distanceTo(this.player.state.position), sound),
       onExplosion: (at, big) => {
         const d = at.distanceTo(this.player.state.position);
         this.audio.explosion(big, d);
@@ -938,7 +943,7 @@ export class Game {
   private nearestHostile(): number {
     let best = Infinity;
     const pos = this.player.state.position;
-    for (const pirate of this.combat.pirates) best = Math.min(best, pirate.position.distanceTo(pos));
+    for (const enemy of this.combat.enemies) best = Math.min(best, enemy.position.distanceTo(pos));
     return best;
   }
 
@@ -1008,6 +1013,7 @@ export class Game {
     if (state.boosting) p.energy = Math.max(0, p.energy - BOOST_DRAIN * dt);
     p.energy = Math.min(p.stats.energy, p.energy + p.stats.energyRegen * dt);
     p.sinceHit += dt;
+    this.sinceDrain += dt;
     if (p.sinceHit > SHIELD_DELAY) p.shield = Math.min(p.stats.shield, p.shield + p.stats.shield * 0.12 * dt);
     if (state.cruising !== this.wasCruising) {
       this.wasCruising = state.cruising;
@@ -1221,26 +1227,63 @@ export class Game {
     this.menus.showDeath(lines);
   }
 
-  private pirateDestroyed(pirate: Pirate): void {
+  /** A drain beam takes weapon power and shields, but never touches the hull. */
+  private drainPlayer(energy: number, shield: number): void {
+    const p = this.player;
+    if (!p.alive || this.mode !== 'flight') return;
+    p.energy = Math.max(0, p.energy - energy);
+    p.shield = Math.max(0, p.shield - shield);
+    // Shields don't start recharging while the beam is on.
+    p.sinceHit = Math.min(p.sinceHit, 1.5);
+    this.sinceDrain = 0;
+  }
+
+  private enemyDestroyed(enemy: Enemy): void {
     const save = this.save;
     save.kills++;
-    const bounty = pirate.boss ? 0 : 80 + Math.round(pirate.hullMax * 0.6);
+    save.killsBy[enemy.faction]++;
+    // A bounty mark pays through its contract; a mother's young pay nothing, or she would be a mint.
+    const bounty = enemy.boss || enemy.mother ? 0 : enemy.reward;
     if (bounty > 0) {
       save.credits += bounty;
-      this.hud.toast(`${pirate.name} destroyed · +${credits(bounty)}`, 'good');
+      this.hud.toast(`${enemy.name} destroyed · +${credits(bounty)}`, 'good');
     }
-    if (pirate.bounty) {
-      const mission = completeMission(save, pirate.bounty);
+    if (enemy.bounty) {
+      const mission = completeMission(save, enemy.bounty);
       if (mission) {
-        this.hud.toast(`Bounty collected: ${pirate.name} · +${credits(mission.reward)}`, 'good');
+        this.hud.toast(`Bounty collected: ${enemy.name} · +${credits(mission.reward)}`, 'good');
         this.audio.chime();
       }
     }
     // Occasional salvage.
-    if (this.rng.chance(0.35)) {
+    if (this.rng.chance(enemy.def.kind === 'needle' ? 0.06 : 0.35)) {
       const item = this.rng.pick(['alloys', 'electronics', 'fuel'] as const);
       if (addCargo(save, item, 1, this.player.stats) > 0) this.hud.toast(`Salvaged 1 ${item}`);
     }
+  }
+
+  /** Tells the pilot who has turned up, and the first time, how to fight them. */
+  private announce(faction: FactionId, text: string): void {
+    const def = FACTIONS[faction];
+    this.hud.toast(text, 'bad');
+    this.audio.warning();
+    if (this.save.met.includes(faction)) return;
+    this.save.met.push(faction);
+    this.hud.toast(faction === 'pirate' ? def.tip : `First contact: ${def.name}. ${def.tip}`, 'info', 9000);
+  }
+
+  /** A point ahead of the ship that is clear of any planet, for hostiles to arrive at. */
+  private arrivalPoint(distance: number, out: Vector3): Vector3 {
+    const state = this.player.state;
+    out.copy(state.position).addScaledVector(state.forward, distance);
+    const near = nearestSphere(out);
+    if (near.altitude < 900) {
+      const body = near.sphere;
+      const up = tmpB.subVectors(out, body.center);
+      if (up.lengthSq() < 1) up.subVectors(state.position, body.center);
+      out.copy(body.center).addScaledVector(up.normalize(), body.radius + 900);
+    }
+    return out;
   }
 
   private discover(id: string): void {
@@ -1303,14 +1346,13 @@ export class Game {
       if (!target) continue;
       const d = pos.distanceTo(target.pos);
       if (mission.kind === 'bounty') {
-        const present = this.combat.pirates.some((pirate) => pirate.bounty === mission.id);
-        if (!present && d < target.radius + 6000 && !this.bountyCooldown.has(mission.id) && this.combat.hostileCount === 0) {
-          const center = tmpA.copy(pos).addScaledVector(p.state.forward, 3500);
+        const present = this.combat.enemies.some((enemy) => enemy.bounty === mission.id);
+        if (!present && d < target.radius + 6000 && !this.bountyCooldown.has(mission.id) && this.combat.hostileCount === 0 && !p.state.cruising) {
           const tier = Math.min(3, 1 + Math.floor(save.kills / 8));
-          this.combat.spawnWing(center, 2 + Math.min(2, tier), tier, pos, mission.mark, mission.id);
+          const faction = factionAt(mission.target) ?? 'pirate';
+          this.combat.spawnWing(faction, this.arrivalPoint(3500, tmpA), tier, pos, { count: 2 + Math.min(2, tier), mark: mission.mark, bountyId: mission.id });
           this.bountyCooldown.set(mission.id, 45);
-          this.hud.toast(`${mission.mark} has found you`, 'bad');
-          this.audio.warning();
+          this.announce(faction, `${mission.mark} has found you`);
         }
       } else if (mission.kind === 'survey') {
         const range = target.type === 'planet' || target.type === 'moon' ? target.radius * 3.2 : Math.max(target.radius * 2, 2000);
@@ -1329,21 +1371,18 @@ export class Game {
       }
     }
 
-    // Pirate encounters in the belt and around the hideout.
-    if (this.combat.hostileCount === 0 && !this.racing.active) {
-      const field = this.asteroids.fieldAt(pos, 1200);
-      const hideout = this.pois.byId('blackwake');
-      const nearHideout = hideout !== undefined && pos.distanceTo(hideout.position) < 9000;
-      if ((field && !field.def.ice) || nearHideout) {
+    // Encounters: each faction holds its own ground, and none of them come
+    // close to a station or catch a ship that is only passing through at cruise.
+    if (this.combat.hostileCount === 0 && !this.racing.active && !p.state.cruising) {
+      const territory = territoryAt(pos);
+      if (territory && !nearStation(pos)) {
         this.encounterTimer -= dt;
         if (this.encounterTimer <= 0) {
-          this.encounterTimer = this.rng.range(50, 95);
-          const tier = Math.min(3, Math.floor(save.kills / 8) + (nearHideout ? 1 : 0));
-          const count = nearHideout ? 3 : this.rng.int(1, 2 + Math.min(1, tier));
-          const center = tmpA.copy(pos).addScaledVector(p.state.forward, 3200);
-          this.combat.spawnWing(center, count, tier, pos);
-          this.hud.toast(count > 1 ? 'Pirates inbound' : 'Pirate inbound', 'bad');
-          this.audio.warning();
+          this.encounterTimer = this.rng.range(55, 100);
+          const tier = Math.min(3, Math.floor(save.kills / 8) + territory.tier);
+          const wing = this.combat.spawnWing(territory.faction, this.arrivalPoint(3200, tmpA), tier, pos);
+          const def = FACTIONS[territory.faction];
+          this.announce(territory.faction, territory.faction === 'pirate' && wing.length === 1 ? 'Pirate inbound' : def.inbound);
         }
       }
     }
@@ -1393,8 +1432,8 @@ export class Game {
     hud.beginMarkers();
     const gate = this.racing.nextGate();
     if (gate) hud.marker(camera, gate.position, 'gate', '', pos.distanceTo(gate.position), true);
-    for (const pirate of combat.pirates) {
-      hud.marker(camera, pirate.position, pirate === target ? 'locked' : 'hostile', pirate === target ? pirate.name : '', pos.distanceTo(pirate.position), true);
+    for (const enemy of combat.enemies) {
+      hud.marker(camera, enemy.position, enemy === target ? 'locked' : 'hostile', enemy === target ? enemy.name : '', pos.distanceTo(enemy.position), true);
     }
     const nav = this.nav;
     if (nav && !gate) hud.marker(camera, nav.pos, 'nav', nav.name, Math.max(0, pos.distanceTo(nav.pos) - nav.radius), true);
@@ -1468,10 +1507,11 @@ export class Game {
     if (p.hull < p.stats.hull * 0.25) warning = 'HULL CRITICAL';
     else if (this.heat > 0.05) warning = 'HEAT DAMAGE';
     else if (body && this.altitude < Math.max(400, state.speed * 2.5) && state.velocity.dot(tmpA.subVectors(body.center, pos).normalize()) > 60) warning = 'PULL UP';
+    else if (this.sinceDrain < 0.4) warning = 'POWER DRAIN';
     else if (p.sinceHit < 2 && combat.hostileCount > 0) warning = 'UNDER FIRE';
     hud.setWarning(warning);
     dash.warning = warning;
-    if (warning && warning !== 'UNDER FIRE') {
+    if (warning && warning !== 'UNDER FIRE' && warning !== 'POWER DRAIN') {
       this.warnTimer -= 0.1;
       if (this.warnTimer <= 0) {
         this.warnTimer = 1.2;
@@ -1516,7 +1556,7 @@ export class Game {
     if (nav) push(nav.pos, 3);
     for (const station of this.stations.list) if (station.group.visible) push(station.position, 2);
     for (const craft of this.traffic.craft) if (craft.visible) push(craft.position, 1);
-    for (const pirate of combat.pirates) push(pirate.position, 0);
+    for (const enemy of combat.enemies) push(enemy.position, 0);
     hud.drawRadar(this.blips, count);
     if (inCockpit) {
       dash.blipCount = count;
@@ -1571,15 +1611,17 @@ export class Game {
       shipView: this.shipView,
       map: this.map?.open ?? false,
       menu: this.menus?.open ?? false,
-      pirates: this.combat?.pirates.map((x) => `${x.mode}:${Math.round(x.position.distanceTo(p.state.position))}:${Math.round(x.hull)}`) ?? [],
+      enemies: this.combat?.enemies.map((x) => `${x.def.kind}:${x.mode}:${Math.round(x.position.distanceTo(p.state.position))}:${Math.round(x.hull)}:${Math.round(x.shield)}`) ?? [],
+      territory: territoryAt(p.state.position)?.id ?? null,
       energy: p.energy,
       sunlight: this.sunlight,
     };
   }
 
-  debugSpawn(count: number): void {
+  /** Spawns hostiles ahead: `count` raiders for pirates, or that faction's wing for the tier. */
+  debugSpawn(count: number, faction: FactionId = 'pirate', tier = 1, distance = 1500): number {
     const p = this.player;
-    this.combat.spawnWing(tmpA.copy(p.state.position).addScaledVector(p.state.forward, 1500), count, 1, p.state.position);
+    return this.combat.spawnWing(faction, this.arrivalPoint(distance, tmpA), tier, p.state.position, faction === 'pirate' ? { count } : {}).length;
   }
 
   /** Points the nose at the locked target's lead point (lets tests exercise gunnery). */

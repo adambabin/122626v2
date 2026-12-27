@@ -92,6 +92,7 @@ export class Audio {
   // Music
   private musicTimer = 0;
   private chordIndex = 0;
+  private lastCue = 0;
   private lastShot = 0;
 
   /** True when sound is actually coming out. */
@@ -392,7 +393,10 @@ export class Audio {
     source.stop(t + duration + 0.02);
   }
 
-  laser(own: boolean, distance = 0): void {
+  /**
+   * @param kind for hostile fire: 0 pulse, 1 heavy shell, 2 crystal chime, 3 swarm tick
+   */
+  laser(own: boolean, distance = 0, kind = 0): void {
     const ctx = this.ctx;
     if (!ctx) return;
     // Rate-limit: a wing of pirates firing at once shouldn't stack 20 voices.
@@ -400,7 +404,44 @@ export class Audio {
     this.lastShot = ctx.currentTime;
     const volume = own ? 0.13 : 0.1 / (1 + distance / 900);
     if (own) this.tone('square', 1500, 240, 0.13, volume, 0, true);
+    else if (kind === 1) {
+      this.tone('sawtooth', 300, 70, 0.34, volume * 1.5, 0, true);
+      this.burst(0.2, volume, 900, 200, 'lowpass');
+    } else if (kind === 2) this.tone('triangle', 2100, 900, 0.2, volume, 0, true);
+    else if (kind === 3) this.tone('square', 1900, 1200, 0.05, volume * 0.6, 0, true);
     else this.tone('sawtooth', 820, 160, 0.16, volume, 0, true);
+  }
+
+  /** What an enemy's ability sounds like from `distance` away. */
+  ability(cue: 'blink' | 'charge' | 'deflect' | 'spawn' | 'drain', distance = 0): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    if (cue === 'deflect' || cue === 'drain') {
+      if (ctx.currentTime - this.lastCue < 0.12) return;
+      this.lastCue = ctx.currentTime;
+    }
+    const volume = 0.16 / (1 + distance / 1400);
+    switch (cue) {
+      case 'blink':
+        this.tone('sine', 2600, 500, 0.22, volume, 0, true);
+        this.tone('sine', 700, 3200, 0.18, volume * 0.7, 0.05, true);
+        break;
+      case 'charge':
+        this.tone('sawtooth', 180, 1400, 0.85, volume * 1.1, 0, true);
+        break;
+      case 'deflect':
+        this.tone('triangle', 3100, 2300, 0.07, volume, 0, true);
+        this.tone('square', 4700, 3900, 0.04, volume * 0.5, 0.01, true);
+        break;
+      case 'spawn':
+        this.burst(0.35, volume * 1.4, 500, 1800, 'bandpass');
+        this.tone('sine', 140, 320, 0.3, volume, 0, true);
+        break;
+      case 'drain':
+        this.tone('sawtooth', 96, 88, 0.4, volume * 1.2, 0, true);
+        this.tone('sine', 1250, 1180, 0.4, volume * 0.5, 0, true);
+        break;
+    }
   }
 
   missile(): void {

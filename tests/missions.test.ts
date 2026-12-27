@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { FIELDS, navPointById, POIS, stationPosition, STATIONS, stationById } from '../src/world/data';
+import { navPointById, POIS, stationPosition, STATIONS, stationById } from '../src/world/data';
+import { FACTION_IDS, factionAt } from '../src/systems/factions';
 import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, sanitizeMission, type Mission } from '../src/systems/missions';
 import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 
@@ -73,16 +74,22 @@ describe('generateBoard', () => {
     });
   });
 
-  it('points bounties at pirate country and surveys at real places', () => {
-    const rockFields = new Set(FIELDS.filter((f) => !f.ice).map((f) => f.id));
+  it('points bounties at ground a faction holds and surveys at real places', () => {
     const hideouts = new Set(POIS.filter((p) => p.kind === 'hideout').map((p) => p.id));
+    const marked = new Set<string>();
     everyBoard((mission) => {
       const target = navPointById(mission.target);
       expect(target, mission.target).toBeDefined();
       if (mission.kind === 'bounty') {
-        expect(rockFields.has(mission.target) || hideouts.has(mission.target)).toBe(true);
+        const faction = factionAt(mission.target);
+        expect(faction, mission.target).not.toBeNull();
+        marked.add(faction!);
         expect(mission.mark.length).toBeGreaterThan(2);
         expect(mission.title).toContain(mission.mark);
+        expect(mission.text).toContain(mission.mark);
+        expect(mission.text).toContain(target!.name);
+        // Aliens are not given pirate names, nor pirates alien ones.
+        expect(/^(Broodmother|Warden|The) /.test(mission.mark)).toBe(faction !== 'pirate');
       } else {
         expect(mission.mark).toBe('');
       }
@@ -91,6 +98,8 @@ describe('generateBoard', () => {
         expect(hideouts.has(mission.target)).toBe(false);
       }
     });
+    // Over two months of boards, every faction gets a price on its head.
+    expect([...marked].sort()).toEqual([...FACTION_IDS].sort());
   });
 
   it('pays a sensible, positive reward rounded to 50 credits', () => {

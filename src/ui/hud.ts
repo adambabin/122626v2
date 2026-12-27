@@ -274,12 +274,13 @@ export class Hud {
     );
   }
 
-  toast(text: string, kind: 'info' | 'good' | 'bad' = 'info'): void {
+  /** @param hold milliseconds on screen; longer for text that has to be read, not glanced at */
+  toast(text: string, kind: 'info' | 'good' | 'bad' = 'info', hold = 3200): void {
     const node = el('div', `toast ${kind === 'info' ? '' : kind}`, text);
     this.toasts.appendChild(node);
     while (this.toasts.childElementCount > (this.mode === 'full' ? 3 : 2)) this.toasts.firstElementChild?.remove();
-    window.setTimeout(() => node.classList.add('out'), 3200);
-    window.setTimeout(() => node.remove(), 3700);
+    window.setTimeout(() => node.classList.add('out'), hold);
+    window.setTimeout(() => node.remove(), hold + 500);
   }
 
   flashDamage(): void {

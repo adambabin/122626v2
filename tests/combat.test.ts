@@ -1,0 +1,292 @@
+import { DataTexture, Scene, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import { ShipState, stepFlight, type FlightEnv, type FlightInput } from '../src/ship/flight';
+import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
+import { ShipAssets, ShipModel } from '../src/ship/shipmesh';
+import { Combat, MAX_ENEMIES, type AbilityCue, type CombatEvents, type Enemy, type PlayerCombatant } from '../src/systems/combat';
+import { ENEMIES, FACTION_IDS, wingFor, type FactionId } from '../src/systems/factions';
+import { Effects } from '../src/systems/fx';
+import { Rng } from '../src/engine/rng';
+import type { Asteroids } from '../src/world/asteroids';
+
+/**
+ * Whole battles, flown without a screen. The world here is empty space a
+ * long way from any planet, so what is measured is the ships and nothing else.
+ */
+
+const DT = 1 / 60;
+const FAR = new Vector3(0, 400_000, 0);
+const ENV: FlightEnv = { cruiseLimit: 0, massLocked: true };
+
+interface Tally {
+  shots: number;
+  playerShots: number;
+  hits: number;
+  damage: number;
+  drained: number;
+  kills: Enemy[];
+  cues: Record<AbilityCue, number>;
+}
+
+function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene: Scene } {
+  const texture = new DataTexture(new Uint8Array(4), 1, 1);
+  const scene = new Scene();
+  const assets = new ShipAssets(texture, null, texture);
+  const fx = new Effects(scene, texture, 16, 1);
+  const tally: Tally = { shots: 0, playerShots: 0, hits: 0, damage: 0, drained: 0, kills: [], cues: { blink: 0, charge: 0, deflect: 0, spawn: 0, drain: 0 } };
+  const events: CombatEvents = {
+    onPlayerHit: (damage) => {
+      tally.hits++;
+      tally.damage += damage;
+    },
+    onPlayerDrain: (energy) => {
+      tally.drained += energy;
+    },
+    onEnemyDestroyed: (enemy) => tally.kills.push(enemy),
+    onRockDestroyed: () => undefined,
+    onShot: (byPlayer) => {
+      if (byPlayer) tally.playerShots++;
+      else tally.shots++;
+    },
+    onExplosion: () => undefined,
+    onAbility: (cue) => {
+      tally.cues[cue]++;
+    },
+  };
+  const rocks = { overlap: () => null } as unknown as Asteroids;
+  const combat = new Combat(scene, assets, fx, rocks, [], events);
+  const stats = computeStats(DEFAULT_SHIP, noUpgrades());
+  const state = new ShipState();
+  state.position.copy(FAR);
+  const player: PlayerCombatant = { state, stats, model: new ShipModel(assets, DEFAULT_SHIP), radius: 8, energy: stats.energy, alive: true };
+  return { combat, player, tally, scene };
+}
+
+const idle = (): FlightInput => ({ pitch: 0, yaw: 0, roll: 0, throttle: 0, boost: false, brake: false, assist: true, cruise: false });
+
+function ahead(player: PlayerCombatant, distance: number): Vector3 {
+  return player.state.position.clone().addScaledVector(player.state.forward, distance);
+}
+
+/** Flies the battle for `seconds`. `fly` may steer the player each step. */
+function run(a: ReturnType<typeof arena>, seconds: number, fly?: (input: FlightInput, time: number) => void): void {
+  const input = idle();
+  for (let t = 0; t < seconds; t += DT) {
+    if (fly) {
+      fly(input, t);
+      stepFlight(a.player.state, input, a.player.stats, ENV, DT);
+    }
+    a.combat.update(DT, a.player);
+  }
+}
+
+function finite(v: Vector3): boolean {
+  return Number.isFinite(v.x) && Number.isFinite(v.y) && Number.isFinite(v.z);
+}
+
+describe('wings in battle', () => {
+  for (const faction of FACTION_IDS) {
+    for (const tier of [0, 1, 2, 3]) {
+      it(`${faction} tier ${tier} arrives, fights and stays sane`, () => {
+        const a = arena();
+        const wing = a.combat.spawnWing(faction, ahead(a.player, 2500), tier, a.player.state.position);
+        expect(wing.length).toBeGreaterThan(0);
+        expect(wing.map((e) => e.def.kind).sort()).toEqual(wingFor(faction, tier, new Rng(9001)).sort().slice(0, wing.length));
+        for (const enemy of wing) {
+          expect(enemy.faction).toBe(faction);
+          expect(enemy.hull).toBeGreaterThan(0);
+          expect(enemy.radius).toBeGreaterThanOrEqual(enemy.def.minRadius);
+          expect(enemy.reward).toBeGreaterThan(0);
+          expect(enemy.model.group.parent).toBe(a.scene);
+        }
+        run(a, 40);
+        expect(a.combat.hostileCount).toBeLessThanOrEqual(MAX_ENEMIES);
+        for (const enemy of a.combat.enemies) {
+          expect(finite(enemy.position), enemy.def.kind).toBe(true);
+          expect(finite(enemy.velocity), enemy.def.kind).toBe(true);
+          // Nobody wanders off: the fight stays round the player.
+          expect(enemy.position.distanceTo(a.player.state.position)).toBeLessThan(9000);
+        }
+        // A pilot who sits still gets shot at (or drained).
+        expect(a.tally.shots + a.tally.cues.drain).toBeGreaterThan(0);
+        expect(a.tally.damage + a.tally.drained).toBeGreaterThan(0);
+      });
+    }
+  }
+
+  it('never fields more ships than the scene allows, however long a Broodmother lives', () => {
+    const a = arena();
+    a.combat.spawnWing('quillid', ahead(a.player, 2000), 3, a.player.state.position);
+    a.combat.spawnWing('quillid', ahead(a.player, 2400), 3, a.player.state.position);
+    run(a, 90);
+    expect(a.combat.hostileCount).toBeLessThanOrEqual(MAX_ENEMIES);
+    expect(a.tally.cues.spawn).toBeGreaterThan(0);
+    const mothers = a.combat.enemies.filter((e) => e.def.kind === 'broodmother');
+    for (const mother of mothers) expect(mother.children).toBeLessThanOrEqual(ENEMIES.broodmother.abilities.spawn!.max);
+  });
+
+  it('clears the field completely', () => {
+    const a = arena();
+    for (const faction of FACTION_IDS) a.combat.spawnWing(faction, ahead(a.player, 2000), 2, a.player.state.position);
+    run(a, 5);
+    const groups = a.combat.enemies.map((e) => e.model.group);
+    a.combat.clear();
+    expect(a.combat.hostileCount).toBe(0);
+    expect(a.combat.target).toBeNull();
+    for (const group of groups) expect(group.parent).toBeNull();
+  });
+
+  it('gives a bounty mark its name and its contract, and makes it the flagship class', () => {
+    for (const faction of FACTION_IDS) {
+      const a = arena();
+      const wing = a.combat.spawnWing(faction, ahead(a.player, 2500), 1, a.player.state.position, { count: 3, mark: 'The Mark', bountyId: 'job-1' });
+      const marks = wing.filter((e) => e.boss);
+      expect(marks).toHaveLength(1);
+      const mark = marks[0]!;
+      expect(mark.name).toBe('The Mark');
+      expect(mark.bounty).toBe('job-1');
+      expect(wing.filter((e) => e.bounty !== '')).toHaveLength(1);
+      // Tougher than the same class in the rank and file.
+      expect(mark.hullMax).toBeGreaterThan(ENEMIES[mark.def.kind].hull * 1.5);
+      if (faction === 'pirate') expect(wing).toHaveLength(3);
+    }
+  });
+});
+
+describe('abilities', () => {
+  /** Parks one enemy dead ahead, nose to nose or tail on, and holds it there. */
+  function duel(faction: FactionId, kind: string, facing: 'head-on' | 'tail-on', distance = 600): { a: ReturnType<typeof arena>; enemy: Enemy } {
+    const a = arena();
+    let enemy: Enemy | undefined;
+    for (let tier = 0; tier < 4 && !enemy; tier++) {
+      a.combat.clear();
+      enemy = a.combat.spawnWing(faction, ahead(a.player, distance), tier, a.player.state.position).find((e) => e.def.kind === kind);
+    }
+    if (!enemy) throw new Error(`no ${kind}`);
+    // Escorts are sent far enough away to lose interest and leave.
+    for (const other of a.combat.enemies) if (other !== enemy) other.state.position.set(0, -500_000, 0);
+    enemy.state.position.copy(ahead(a.player, distance));
+    const forward = a.player.state.forward.clone().multiplyScalar(facing === 'head-on' ? -1 : 1);
+    enemy.state.quaternion.setFromUnitVectors(new Vector3(0, 0, -1), forward);
+    enemy.state.forward.copy(forward);
+    enemy.state.velocity.set(0, 0, 0);
+    return { a, enemy };
+  }
+
+  /** Damage done by one second of the player's guns against a held target. */
+  function volley(faction: FactionId, kind: string, facing: 'head-on' | 'tail-on'): { lost: number; deflects: number } {
+    const { a, enemy } = duel(faction, kind, facing);
+    const before = enemy.hull + enemy.shield;
+    const hold = enemy.state.position.clone();
+    const q = enemy.state.quaternion.clone();
+    const f = enemy.state.forward.clone();
+    for (let t = 0; t < 1; t += DT) {
+      a.combat.firePlayer(a.player, DT, true);
+      a.combat.update(DT, a.player);
+      if (!enemy.alive) break;
+      enemy.state.position.copy(hold);
+      enemy.state.quaternion.copy(q);
+      enemy.state.forward.copy(f);
+      enemy.state.velocity.set(0, 0, 0);
+      enemy.state.angular.set(0, 0, 0);
+      enemy.sinceHit = 0;
+    }
+    return { lost: before - Math.max(0, enemy.hull) - Math.max(0, enemy.shield), deflects: a.tally.cues.deflect };
+  }
+
+  it("turns most of a head-on volley off a Dreth bow, and none from behind", () => {
+    for (const kind of ['lancer', 'bulwark'] as const) {
+      const front = volley('dreth', kind, 'head-on');
+      const rear = volley('dreth', kind, 'tail-on');
+      expect(front.deflects, kind).toBeGreaterThan(0);
+      expect(rear.deflects, kind).toBe(0);
+      expect(rear.lost, kind).toBeGreaterThan(front.lost * 2);
+    }
+  });
+
+  it('has no armour on ships that should have none', () => {
+    const front = volley('pirate', 'raider', 'head-on');
+    const rear = volley('pirate', 'raider', 'tail-on');
+    expect(front.deflects).toBe(0);
+    expect(front.lost).toBeCloseTo(rear.lost, 0);
+  });
+
+  it('makes a Shard jump when it is hit, to somewhere near the player', () => {
+    const { a, enemy } = duel('nacre', 'shard', 'tail-on');
+    const start = enemy.position.clone();
+    for (let t = 0; t < 6 && a.tally.cues.blink === 0; t += DT) {
+      a.combat.firePlayer(a.player, DT, true);
+      a.combat.update(DT, a.player);
+    }
+    expect(a.tally.cues.blink).toBeGreaterThan(0);
+    expect(enemy.alive).toBe(true);
+    expect(enemy.position.distanceTo(start)).toBeGreaterThan(200);
+    const blink = ENEMIES.shard.abilities.blink!;
+    expect(enemy.position.distanceTo(a.player.state.position)).toBeLessThan(blink.max + 400);
+  });
+
+  it('warns before a lance fires; it finds a pilot flying straight and misses one turning hard', () => {
+    const fight = (fly?: (input: FlightInput, time: number) => void) => {
+      const a = arena();
+      a.combat.spawnWing('dreth', ahead(a.player, 2200), 0, a.player.state.position);
+      run(a, 40, fly);
+      return a.tally;
+    };
+    const still = fight();
+    expect(still.cues.charge).toBeGreaterThan(0);
+    // Each shot was announced first.
+    expect(still.shots).toBeLessThanOrEqual(still.cues.charge);
+    expect(still.hits).toBeGreaterThan(0);
+
+    const straight = fight((input) => {
+      input.throttle = 1;
+    });
+    expect(straight.shots).toBeGreaterThan(3);
+    expect(straight.hits / straight.shots).toBeGreaterThan(0.6);
+
+    const turning = fight((input, t) => {
+      input.throttle = 1;
+      input.pitch = Math.sin(t * 2.1) > 0 ? 1 : -1;
+      input.yaw = Math.sin(t * 1.3) > 0 ? 1 : -1;
+    });
+    expect(turning.shots).toBeGreaterThan(3);
+    expect(turning.hits / turning.shots).toBeLessThan(0.25);
+  });
+
+  it('drains power and shields with a Prism beam, but only inside its reach', () => {
+    const { a, enemy } = duel('nacre', 'prism', 'head-on', 900);
+    enemy.blinkTimer = 99;
+    run(a, 2);
+    expect(a.tally.cues.drain).toBeGreaterThan(0);
+    expect(a.tally.drained).toBeGreaterThan(ENEMIES.prism.weapon.energyDrain);
+    expect(a.tally.damage).toBe(0);
+
+    const far = duel('nacre', 'prism', 'head-on', ENEMIES.prism.weapon.range + 2500);
+    far.enemy.blinkTimer = 99;
+    run(far.a, 0.5);
+    expect(far.a.tally.drained).toBe(0);
+  });
+
+  it('lets a Broodmother launch young that belong to her and stop when she dies', () => {
+    const { a, enemy } = duel('quillid', 'broodmother', 'head-on', 1800);
+    run(a, 20);
+    const young = a.combat.enemies.filter((e) => e.mother === enemy);
+    expect(young.length).toBeGreaterThan(0);
+    expect(enemy.children).toBe(young.length);
+    for (const needle of young) expect(needle.def.kind).toBe('needle');
+    const spawned = a.tally.cues.spawn;
+    enemy.hull = 1;
+    enemy.shield = 0;
+    // Finish her with a missile from behind her guard.
+    a.combat.target = enemy;
+    for (let t = 0; t < 20 && enemy.alive; t += DT) {
+      if (Math.floor(t) !== Math.floor(t + DT)) a.combat.fireMissile(a.player);
+      a.combat.firePlayer(a.player, DT, true);
+      a.combat.update(DT, a.player);
+    }
+    expect(enemy.alive).toBe(false);
+    expect(a.tally.kills).toContain(enemy);
+    run(a, 20);
+    expect(a.tally.cues.spawn).toBe(spawned);
+  });
+});
