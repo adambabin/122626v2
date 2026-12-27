@@ -6,6 +6,7 @@ import { PadReader, pickPad, type PadFrame } from './gamepad';
 import { typing } from '../ui/dom';
 import type { FlareState } from './flares';
 import type { ControlId, ControlLayout } from './layout';
+import type { TourTarget } from './tour';
 
 /**
  * Player input: on-screen touch controls (the default on iPhone), optional
@@ -119,6 +120,10 @@ export class Input {
   private readonly movable = new Map<ControlId, HTMLElement>();
   private arranging = false;
   private readonly hiddenBefore = new Map<HTMLElement, boolean>();
+  /** What the controls tour can point at. */
+  private readonly shown = new Map<TourTarget, HTMLElement>();
+  private touring = false;
+  private dockHidden = true;
   private cruiseState = '';
   private missilesShown = -1;
 
@@ -202,10 +207,17 @@ export class Input {
     root.appendChild(top);
     this.assistButton = button(top, 'btn-small full-only', 'assist', 'Flight assist');
     this.tap(this.assistButton, 'assist');
-    this.tap(button(top, 'btn-small', 'ship', 'Ship and upgrades'), 'ship');
-    this.tap(button(top, 'btn-small', 'view', 'Change view'), 'camera');
-    this.tap(button(top, 'btn-small', 'map', 'System map'), 'map');
-    this.tap(button(top, 'btn-small btn-pause', 'pause', 'Pause'), 'pause');
+    const corner: [TourTarget, IconName, string, Action, string][] = [
+      ['ship', 'ship', 'Ship and upgrades', 'ship', ''],
+      ['view', 'view', 'Change view', 'camera', ''],
+      ['map', 'map', 'System map', 'map', ''],
+      ['pause', 'pause', 'Pause', 'pause', ' btn-pause'],
+    ];
+    for (const [target, glyph, name, action, extra] of corner) {
+      const el = button(top, `btn-small${extra}`, glyph, name);
+      this.tap(el, action);
+      this.shown.set(target, el);
+    }
 
     const rollLeft = button(root, 'btn-roll btn-roll-left', 'rollLeft', 'Roll left');
     const rollRight = button(root, 'btn-roll btn-roll-right', 'rollRight', 'Roll right');
@@ -218,6 +230,9 @@ export class Input {
       ['cruise', this.cruiseButton], ['dock', this.dockButton], ['rollLeft', rollLeft], ['rollRight', rollRight], ['throttle', this.throttleEl],
     ];
     for (const [id, el] of movable) this.movable.set(id, el);
+    // The stick rests, faint, where a thumb would fall: that is what the tour points at.
+    this.shown.set('stick', this.stickBase);
+    for (const id of ['throttle', 'fire', 'boost', 'brake', 'cruise', 'dock'] as const) this.shown.set(id, this.movable.get(id)!);
     // Shifts are kept as a share of the screen: work them out again when it changes shape.
     window.addEventListener('resize', () => this.applyLayout(this.settings.layout));
 
@@ -465,6 +480,29 @@ export class Input {
     if (!on) this.hiddenBefore.clear();
   }
 
+  /** The control the tour means by a name. */
+  tourElement(target: TourTarget): HTMLElement | null {
+    return this.shown.get(target) ?? null;
+  }
+
+  /**
+   * While the controls tour is up the dock button is on show with the rest,
+   * so it can be pointed at, and nothing changes under the pilot's eyes.
+   */
+  setTouring(on: boolean): void {
+    if (on === this.touring) return;
+    this.touring = on;
+    this.root.classList.toggle('touring', on);
+    for (const key of Object.keys(this.held) as (keyof Input['held'])[]) this.held[key] = false;
+    this.pending.clear();
+    if (on) {
+      this.dockHidden = Boolean(this.dockButton.hidden);
+      this.dockButton.hidden = false;
+    } else {
+      this.dockButton.hidden = this.dockHidden;
+    }
+  }
+
   /** True once, when the action was requested since the last call. */
   consume(action: Action): boolean {
     return this.pending.delete(action);
@@ -492,7 +530,7 @@ export class Input {
    * @param cockpit first-person view: keep the bottom-centre buttons clear of the dashboard
    */
   setContext(canDock: boolean, cruise: 'off' | 'charging' | 'on' | 'locked', assist: boolean, missiles: number, combat: boolean, cockpit: boolean): void {
-    if (this.arranging) return;
+    if (this.arranging || this.touring) return;
     if (this.dockButton.hidden === canDock) this.dockButton.hidden = !canDock;
     if (cruise !== this.cruiseState && !this.cruiseButton.classList.contains('down')) {
       this.cruiseState = cruise;

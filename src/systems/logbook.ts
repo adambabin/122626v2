@@ -103,7 +103,8 @@ export function buildLogbook(save: SaveData): Logbook {
       tip: met ? def.tip : '',
       ships: met
         ? Object.values(ENEMIES)
-            .filter((enemy) => enemy.faction === id)
+            // A faction's great ship goes in the book once the pilot has brought one down, not before.
+            .filter((enemy) => enemy.faction === id && (!enemy.great || (id !== 'pirate' && save.bossesDown[id] > 0)))
             .map((enemy) => enemy.label)
         : [],
       kills: save.killsBy[id] ?? 0,

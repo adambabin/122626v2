@@ -21,10 +21,14 @@ import { GhostShip } from './world/ghostship';
 import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
 import { briefFor, School, type Facts, type SchoolView } from './systems/school';
+import { pointerFor } from './systems/tour';
+import { Tour } from './ui/tour';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { CARRIER, carrierAt, carrierDue, CarrierFight, carrierIndex, carrierTag } from './systems/carrier';
+import { arrivalRadius, lairRange } from './systems/arrival';
+import { bossAt, bossCall, bossDue, bossesDue, BOSSES, BossFight, bossFromTag, bossName, bossTag, bossTitle, marksUntilBoss, type BossDef, type BossFaction } from './systems/bosses';
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
 import { weaponById } from './ship/weapons';
@@ -124,28 +128,6 @@ const steer = { pitch: 0, yaw: 0 };
 
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => requestAnimationFrame(() => resolve()));
-}
-
-/** How close the nav computer brings the ship before calling it "arrived". */
-function arrivalRadius(point: NavPoint): number {
-  switch (point.type) {
-    case 'star':
-      return point.radius * 2.8;
-    case 'planet':
-    case 'moon':
-      // Close enough that the body fills the view from top to bottom.
-      return point.radius * 1.7;
-    case 'station':
-      return 1000;
-    case 'field':
-      return point.radius + 700;
-    case 'race':
-      return 600;
-    case 'gate':
-      return JUMP.arrive;
-    default:
-      return Math.max(700, point.radius);
-  }
 }
 
 export class Game {
@@ -299,6 +281,8 @@ export class Game {
   private readonly moods = new Map<string, Mood>();
   /** Flight school: the lessons, what the pilot has done this session, and how long the brief has been up. */
   private school!: School;
+  /** The controls tour, and the arrow lessons keep on the control they ask for. */
+  private tour!: Tour;
   private readonly facts: Facts = { turned: 0, speed: 0, maxSpeed: 1, docked: null, cruising: false, bought: 0, contracts: 0, refits: 0, mined: 0, kills: 0, races: 0 };
   private readonly lastHeading = new Vector3(0, 0, -1);
   private briefShown = 0;
@@ -313,6 +297,10 @@ export class Game {
   private carrierFight: CarrierFight | null = null;
   /** Whether the pilot has been told, this meeting, where the carrier is weak. */
   private carrierHinted = false;
+  /** The meeting with one of the alien factions' great ships, while she is in the fight. */
+  private bossFight: BossFight | null = null;
+  /** News that a great ship has been sent out, kept until the fight that brought her is over: said in the middle of one it would be lost. */
+  private bossNews = '';
   private readonly rng = new Rng(Date.now() & 0xffff);
   private readonly blips: RadarBlip[] = Array.from({ length: 32 }, () => ({ x: 0, y: 0, z: 0, kind: 0 as const }));
   /** What the cockpit instruments show; refilled in place, never reallocated. */
@@ -583,6 +571,8 @@ export class Game {
         this.briefShown = 0;
         this.writeSave();
       },
+      canTour: () => this.mode === 'flight' && !this.departure,
+      showTour: () => this.openTour(),
       respawn: () => {
         this.menus.close();
         this.transition(() => {
@@ -604,6 +594,12 @@ export class Game {
       setCourse: (id) => this.setCourse(id),
       closeMap: () => this.closeMap(),
       sound,
+    });
+    this.tour = new Tour(this.ui, this.hud.root, {
+      element: (target) => this.input.tourElement(target),
+      leftHanded: () => this.save.settings.leftHanded,
+      sound: () => this.audio.click(),
+      finished: () => this.closeTour(),
     });
     this.arrange = new ArrangeScreen(this.ui, {
       layout: () => this.save.settings.layout,
@@ -1020,6 +1016,10 @@ export class Game {
    * to close, so the key can go on to mean "pause".
    */
   private closeTop(): boolean {
+    if (this.tour.open) {
+      this.tour.finish();
+      return true;
+    }
     if (this.arrange.open) {
       this.closeArrange();
       return true;
@@ -1056,6 +1056,7 @@ export class Game {
         ...this.save.missions.map((m) => m.target),
         ...wantedBoard(this.save.wantedTaken).map((w) => w.haunt),
         ...[carrierDue(this.save.wantedTaken.length, this.save.carriersDown)].flatMap((carrier) => (carrier ? [carrier.haunt] : [])),
+        ...bossesDue(this.save.marksDown, this.save.bossesDown).map((boss) => boss.haunt),
       ]),
       navTarget: this.nav?.id ?? null,
       raceBest: this.save.raceBest,
@@ -1092,6 +1093,35 @@ export class Game {
 
   /** Photo mode, from the pause sheet: everything holds still and the camera is free. */
   /** The controls, all on show over whatever is behind, for the pilot to move about. Nothing flies meanwhile. */
+  /**
+   * Stops the game and points at each control in turn. It comes by itself before the first
+   * lesson, and can be asked for again from the settings.
+   */
+  private openTour(): void {
+    if (this.mode !== 'flight' || this.departure || this.tour.open) return;
+    this.menus.close();
+    this.map.hide();
+    this.stationUi.hide();
+    this.shipView = false;
+    this.renderer.setViewShift(0);
+    this.paused = true;
+    this.hud.setVisible(true);
+    this.hud.setHint(null);
+    this.input.setVisible(true);
+    this.input.setTouring(true);
+    this.audio.engine(0, 0, 0, false);
+    // Nothing to point at (no touch controls on this screen): count it as seen.
+    if (!this.tour.show()) this.closeTour();
+  }
+
+  private closeTour(): void {
+    this.tour.hide();
+    this.input.setTouring(false);
+    this.save.school.toured = true;
+    this.writeSave();
+    this.resume();
+  }
+
   private openArrange(back: () => void): void {
     this.menus.close();
     this.arrangeBack = back;
@@ -1537,6 +1567,8 @@ export class Game {
     save.playTime += dt;
 
     if (this.departure) return this.updateDeparture(dt);
+    // A new pilot is shown round the controls before being asked to use them.
+    if (this.school.tourDue) return this.openTour();
     input.update(dt);
     this.handleActions();
     if (this.mode !== 'flight' || this.paused) return;
@@ -1937,7 +1969,23 @@ export class Game {
     }
     const wanted = wantedIndex(enemy.bounty);
     const carrier = carrierIndex(enemy.bounty);
-    if (carrier >= 0) {
+    const great = bossFromTag(enemy.bounty);
+    if (great) {
+      // One of the factions' great ships: paid on the spot, and every station in the system hears of it.
+      const def = bossAt(great.faction, great.index);
+      if (great.index === save.bossesDown[great.faction]) {
+        save.bossesDown[great.faction]++;
+        save.credits += def.prize;
+        const before = { ...save.standing };
+        for (const station of this.localStations()) gainStanding(save.standing, station.def.id, GAINS.carrier);
+        this.hud.toast(`${bossTitle(def)} is destroyed · +${credits(def.prize)}`, 'good', 7000);
+        this.toastPromotions(before);
+        this.audio.chime();
+        this.voice.say('contract');
+        this.cameraRig.shake(0.7);
+      }
+      this.bossFight = null;
+    } else if (carrier >= 0) {
       // The carrier: the biggest prize going, paid on the spot, and every station in the system hears of it.
       const def = carrierAt(carrier);
       if (carrier === save.carriersDown) {
@@ -1971,6 +2019,18 @@ export class Game {
         this.voice.say('contract');
         this.toastPromotions(before);
         this.audio.chime();
+        // Enough of one faction's leaders brought down, and the ship they answer to comes out.
+        save.marksDown[enemy.faction]++;
+        if (enemy.faction !== 'pirate') {
+          const boss = bossDue(enemy.faction, save.marksDown[enemy.faction], save.bossesDown[enemy.faction]);
+          const haunt = boss ? navPointById(boss.haunt) : undefined;
+          // Only said the once: when this bounty is the one that brings her out.
+          if (boss && marksUntilBoss(save.marksDown[enemy.faction] - 1, save.bossesDown[enemy.faction]) > 0) {
+            // Not on top of the fight just won, should her ground be this very place.
+            this.bountyCooldown.set(bossTag(boss.faction, boss.index), BOSSES.breather);
+            this.bossNews = `The ${FACTIONS[enemy.faction].name} have sent out ${bossName(boss)}${haunt ? `, off ${haunt.name}` : ''}. ${credits(boss.prize)} bounty.`;
+          }
+        }
       }
     }
     // Occasional salvage.
@@ -1993,6 +2053,39 @@ export class Game {
   /** One line per station where the pilot has just risen a rank. */
   private promotionLines(before: Readonly<Record<string, number>>): string[] {
     return promotions(before, this.save.standing).map(({ stationId, rank }) => `${this.stations.byId(stationId)?.def.name ?? 'A station'} now counts you as ${rank.name}: ${perks(rank)}.`);
+  }
+
+  /** One of the alien factions' great ships arrives, escort and all. */
+  private meetBoss(def: BossDef, distance: number): boolean {
+    const tag = bossTag(def.faction, def.index);
+    const boss = this.combat.spawnBoss(def.kind, this.arrivalPoint(distance, tmpA), def.tier, this.player.state.position, bossCall(def), tag, def.escorts);
+    this.bossFight = new BossFight(def);
+    this.bountyCooldown.set(tag, 60);
+    this.combat.target = boss;
+    this.voice.say('wanted');
+    this.announce(def.faction, `${bossTitle(def)} is here · ${credits(def.prize)} bounty`);
+    return true;
+  }
+
+  /** Runs a boss fight: it turns once, when she is half done for. */
+  private tendBoss(): void {
+    const fight = this.bossFight;
+    if (!fight) return;
+    const tag = bossTag(fight.def.faction, fight.def.index);
+    const boss = this.combat.enemies.find((enemy) => enemy.bounty === tag);
+    if (!boss) {
+      // Lost her: docked, died, or left her far behind. She will be back where she was.
+      this.bossFight = null;
+      this.bountyCooldown.set(tag, BOSSES.back);
+      return;
+    }
+    if (!fight.update(boss.hull / boss.hullMax)) return;
+    boss.extraYoung = fight.def.furyYoung;
+    boss.spawnTimer = 0;
+    // The Heart does not wait to be hit again before it moves.
+    if (boss.def.abilities.blink) boss.wantBlink = true;
+    this.hud.toast(`${bossTitle(fight.def)}: ${fight.def.fury.toLowerCase()}`, 'bad', 5000);
+    this.audio.warning();
   }
 
   /** The carrier arrives. @param anyway even if the pirates have not been stung enough yet (tests) */
@@ -2364,14 +2457,29 @@ export class Game {
     if (this.combat.hostileCount === 0 && !p.state.cruising && this.racing.active === null) {
       const carrier = carrierDue(save.wantedTaken.length, save.carriersDown);
       const haunt = carrier ? navPointById(carrier.haunt) : undefined;
-      if (carrier && haunt && !this.bountyCooldown.has(carrierTag(carrier.index)) && pos.distanceTo(haunt.pos) <= haunt.radius + CARRIER.range) this.meetCarrier(3200);
+      if (carrier && haunt && !this.bountyCooldown.has(carrierTag(carrier.index)) && pos.distanceTo(haunt.pos) <= lairRange(haunt, CARRIER.range)) this.meetCarrier(3200);
+    }
+    // So do the alien factions' great ships, each in its own ground.
+    this.tendBoss();
+    if (this.bossNews && this.combat.hostileCount === 0) {
+      this.hud.toast(this.bossNews, 'info', 9000);
+      this.audio.warning();
+      this.bossNews = '';
+    }
+    if (this.combat.hostileCount === 0 && !p.state.cruising && this.racing.active === null) {
+      for (const boss of bossesDue(save.marksDown, save.bossesDown)) {
+        const haunt = navPointById(boss.haunt);
+        if (!haunt || this.bountyCooldown.has(bossTag(boss.faction, boss.index)) || pos.distanceTo(haunt.pos) > lairRange(haunt, BOSSES.range)) continue;
+        this.meetBoss(boss, 3400);
+        break;
+      }
     }
     // Wanted pirates keep to their haunts; come near one and they come out.
     if (this.combat.hostileCount === 0 && !p.state.cruising && this.racing.active === null) {
       for (const wanted of wantedBoard(save.wantedTaken)) {
         const tag = wantedTag(wanted.index);
         const haunt = navPointById(wanted.haunt);
-        if (!haunt || this.bountyCooldown.has(tag) || pos.distanceTo(haunt.pos) > haunt.radius + 5000) continue;
+        if (!haunt || this.bountyCooldown.has(tag) || pos.distanceTo(haunt.pos) > lairRange(haunt, 5000)) continue;
         this.combat.spawnWing('pirate', this.arrivalPoint(3500, tmpA), wanted.tier, pos, { count: 2 + Math.min(2, wanted.tier), mark: wanted.name, bountyId: tag });
         this.bountyCooldown.set(tag, 60);
         this.voice.say('wanted');
@@ -2386,7 +2494,7 @@ export class Game {
       const d = pos.distanceTo(target.pos);
       if (mission.kind === 'bounty') {
         const present = this.combat.enemies.some((enemy) => enemy.bounty === mission.id);
-        if (!present && d < target.radius + 6000 && !this.bountyCooldown.has(mission.id) && this.combat.hostileCount === 0 && !p.state.cruising) {
+        if (!present && d < lairRange(target, 6000) && !this.bountyCooldown.has(mission.id) && this.combat.hostileCount === 0 && !p.state.cruising) {
           const tier = Math.min(3, 1 + Math.floor(save.kills / 8));
           const faction = factionAt(mission.target) ?? 'pirate';
           this.combat.spawnWing(faction, this.arrivalPoint(3500, tmpA), tier, pos, { count: 2 + Math.min(2, tier), mark: mission.mark, bountyId: mission.id });
@@ -2551,6 +2659,12 @@ export class Game {
     if (this.player.shield > this.player.stats.shield * 0.5) this.warnedShield = false;
     const cruiseState = state.cruising ? 'on' : this.cruiseOn ? 'charging' : this.env.massLocked ? 'locked' : 'off';
     this.input.setContext(this.dockable !== null, cruiseState, settings.assist, this.save.missiles, threat, inCockpit);
+    // The lesson in hand keeps an arrow on the control it is asking for.
+    const lesson = this.school.lesson;
+    const asked = lesson
+      ? pointerFor(lesson.id, { throttle: this.input.flight.throttle, canDock: this.dockable !== null, course: this.nav !== null, cruise: cruiseState, combat: threat, brief: this.briefShown < BRIEF_SECONDS, steering: this.input.steering })
+      : null;
+    this.tour.point(asked, 0.1);
     this.audio.setInterior(inCockpit);
     hud.setCockpit(inCockpit);
     // The scope comes up in a nebula too, if only to show how little it can see.
@@ -2670,6 +2784,13 @@ export class Game {
   // Debug / test hooks (used by the automated smoke test; harmless in play)
   // ===========================================================================
 
+  /** Brings a faction's great ship out ahead of the ship, as if enough of its leaders had been brought down. */
+  debugBoss(faction: BossFaction, distance = 3400): boolean {
+    this.combat.clear();
+    this.bossFight = null;
+    return this.meetBoss(bossAt(faction, this.save.bossesDown[faction]), distance);
+  }
+
   /** Brings the carrier out ahead of the ship, as if the pirates had been stung often enough. */
   debugCarrier(distance = 3200): boolean {
     this.combat.clear();
@@ -2773,6 +2894,8 @@ export class Game {
       weapon: this.save.weapon,
       beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
+      tour: this.tour.progress,
+      pointing: this.tour.pointing,
       escort: this.escort ? { stage: this.escort.stage, hull: this.escort.hullLeft, progress: this.escort.progress, name: this.escort.name, hunters: this.combat.enemies.filter((enemy) => enemy.huntsWard).length } : null,
       comfort: this.save.missions.filter((m) => m.kind === 'passenger').map((m) => m.comfort),
       ghost: this.ghost.showing,
@@ -2793,6 +2916,9 @@ export class Game {
       wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),
       wantedTaken: this.save.wantedTaken.length,
       carriersDown: this.save.carriersDown,
+      bossesDown: { ...this.save.bossesDown },
+      marksDown: { ...this.save.marksDown },
+      boss: this.bossFight ? `${this.bossFight.def.faction}:${this.bossFight.furious ? 'fury' : 'fight'}` : '',
       glow: this.renderer.glow.enabled,
       station: this.save.station,
       carrier: this.carrierFight ? `${this.carrierFight.stage}:${Math.ceil(this.carrierFight.jumpIn)}` : '',

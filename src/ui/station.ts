@@ -25,6 +25,8 @@ import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from '
 import { nextRank, perks, rankFor, standingAt, tradeEdge, withStanding } from '../systems/standing';
 import { wantedBoard } from '../systems/wanted';
 import { carrierDue, wantedUntilCarrier } from '../systems/carrier';
+import { BOSS_FACTIONS, bossDue, BOSSES, bossTitle, marksUntilBoss } from '../systems/bosses';
+import { FACTIONS } from '../systems/factions';
 import {
   abandonMission,
   acceptMission,
@@ -460,6 +462,28 @@ export class StationScreen {
     if (!carrier) {
       const left = wantedUntilCarrier(save.wantedTaken.length, save.carriersDown);
       body.appendChild(el('p', 'muted', `Bring down ${left} more and the pirates will send their carrier out after you.`));
+    }
+
+    // The alien factions' great ships: each comes out once enough of its leaders have been collected on.
+    body.appendChild(el('h3', '', 'Great ships'));
+    body.appendChild(el('p', 'muted', `Each alien faction answers to one great ship. Collect ${BOSSES.every} bounty contracts on a faction's leaders and theirs comes out, with a bounty on her that needs no contract.`));
+    for (const faction of BOSS_FACTIONS) {
+      const boss = bossDue(faction, save.marksDown[faction], save.bossesDown[faction]);
+      const name = FACTIONS[faction].name;
+      if (!boss) {
+        const left = marksUntilBoss(save.marksDown[faction], save.bossesDown[faction]);
+        const beaten = save.bossesDown[faction];
+        body.appendChild(el('p', 'muted', `${name}: ${left} more ${left === 1 ? 'bounty' : 'bounties'} on their leaders${beaten > 0 ? ` (${beaten} great ${beaten === 1 ? 'ship' : 'ships'} destroyed so far)` : ''}.`));
+        continue;
+      }
+      const row = el('div', 'row wanted carrier');
+      const text = el('div', 'grow');
+      const haunt = navPointById(boss.haunt);
+      const title = el('div', 'name', bossTitle(boss));
+      add(title, ' ', el('span', 'tag on', name));
+      add(text, title, el('div', 'desc', `${boss.brief} · ${haunt ? `off ${haunt.name}` : 'in their own ground'}`), el('div', 'desc', boss.advice));
+      add(row, text, el('div', 'price', credits(boss.prize)));
+      body.appendChild(row);
     }
   }
 

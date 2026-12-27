@@ -116,10 +116,12 @@ export interface SchoolRecord {
   step: number;
   /** The first station docked at, so "a different station" means something. */
   home: string;
+  /** The controls tour has been seen, or skipped. */
+  toured: boolean;
 }
 
 export function freshSchool(): SchoolRecord {
-  return { step: 0, home: '' };
+  return { step: 0, home: '', toured: false };
 }
 
 export function cleanSchool(raw: unknown, stationIds: ReadonlySet<string>): SchoolRecord {
@@ -127,7 +129,9 @@ export function cleanSchool(raw: unknown, stationIds: ReadonlySet<string>): Scho
   const r = raw as Record<string, unknown>;
   const step = typeof r.step === 'number' && Number.isFinite(r.step) ? Math.max(0, Math.min(LESSONS.length, Math.floor(r.step))) : 0;
   const home = typeof r.home === 'string' && stationIds.has(r.home) ? r.home : '';
-  return { step, home };
+  // A pilot from before there was a tour, already past the first lesson, is not stopped for one now.
+  const toured = typeof r.toured === 'boolean' ? r.toured : step > 0;
+  return { step, home, toured };
 }
 
 export interface Passed {
@@ -189,10 +193,16 @@ export class School {
     this.record.step = LESSONS.length;
   }
 
-  /** Starts it again from the first lesson. */
+  /** Starts it again from the first lesson, controls tour and all. */
   restart(now: Facts): void {
     this.record.step = 0;
+    this.record.toured = false;
     this.rebase(now);
+  }
+
+  /** The controls tour comes once, before the first lesson. */
+  get tourDue(): boolean {
+    return !this.record.toured && this.record.step === 0;
   }
 }
 

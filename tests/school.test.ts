@@ -143,7 +143,7 @@ describe('School', () => {
       facts.turned = 0;
     });
     const saved = cleanSchool(JSON.parse(JSON.stringify(record)), new Set(STATIONS.map((s) => s.id)));
-    expect(saved).toEqual({ step: 4, home: HOME });
+    expect(saved).toEqual({ step: 4, home: HOME, toured: false });
     // The running totals start again from nothing in a new session.
     const again = base();
     again.docked = HOME;
@@ -174,21 +174,21 @@ describe('the school in the save', () => {
   const ids = new Set(STATIONS.map((s) => s.id));
 
   it('starts every pilot at the first lesson', () => {
-    expect(defaultSave().school).toEqual({ step: 0, home: '' });
+    expect(defaultSave().school).toEqual({ step: 0, home: '', toured: false });
     const old = JSON.parse(JSON.stringify(defaultSave()));
     delete old.school;
-    expect(sanitizeSave(old).school).toEqual({ step: 0, home: '' });
+    expect(sanitizeSave(old).school).toEqual({ step: 0, home: '', toured: false });
   });
 
   it('keeps a sensible record and repairs a broken one', () => {
-    expect(cleanSchool({ step: 5, home: HOME }, ids)).toEqual({ step: 5, home: HOME });
-    expect(cleanSchool({ step: 99, home: 'nowhere' }, ids)).toEqual({ step: LESSONS.length, home: '' });
-    expect(cleanSchool({ step: -2 }, ids)).toEqual({ step: 0, home: '' });
-    expect(cleanSchool({ step: 'two' }, ids)).toEqual({ step: 0, home: '' });
-    expect(cleanSchool('graduate', ids)).toEqual({ step: 0, home: '' });
-    expect(cleanSchool({ step: 3.7, home: AWAY }, ids)).toEqual({ step: 3, home: AWAY });
+    expect(cleanSchool({ step: 5, home: HOME }, ids)).toEqual({ step: 5, home: HOME, toured: true });
+    expect(cleanSchool({ step: 99, home: 'nowhere' }, ids)).toEqual({ step: LESSONS.length, home: '', toured: true });
+    expect(cleanSchool({ step: -2 }, ids)).toEqual({ step: 0, home: '', toured: false });
+    expect(cleanSchool({ step: 'two' }, ids)).toEqual({ step: 0, home: '', toured: false });
+    expect(cleanSchool('graduate', ids)).toEqual({ step: 0, home: '', toured: false });
+    expect(cleanSchool({ step: 3.7, home: AWAY }, ids)).toEqual({ step: 3, home: AWAY, toured: true });
     const save = defaultSave();
-    save.school = { step: 7, home: AWAY };
-    expect(sanitizeSave(JSON.parse(JSON.stringify(save))).school).toEqual({ step: 7, home: AWAY });
+    save.school = { step: 7, home: AWAY, toured: true };
+    expect(sanitizeSave(JSON.parse(JSON.stringify(save))).school).toEqual({ step: 7, home: AWAY, toured: true });
   });
 });

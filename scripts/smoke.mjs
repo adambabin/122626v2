@@ -21,6 +21,10 @@ const port = Number(process.env.PORT ?? 4173);
 const origin = `http://127.0.0.1:${port}`;
 const url = `${origin}/?debug`;
 const LOAD_TIMEOUT = 240_000; // software WebGL on CI runners is slow
+// A hosted build machine draws the game several times slower than a desk does. Waits are stretched
+// there, never shortened: a step still passes the moment the game gets to where it should be.
+const PATIENCE = Number(process.env.SMOKE_PATIENCE ?? (process.env.CI ? 4 : 1));
+const KEEP_GOING = (process.env.SMOKE_KEEP_GOING ?? (process.env.CI ? '1' : '0')) === '1';
 
 if (!existsSync(`${root}dist/index.html`)) {
   console.error('No build found. Run `npm run build` first.');
@@ -54,6 +58,9 @@ try {
   browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   const context = await browser.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
   const page = await context.newPage();
+  // SMOKE_SLOW=3 makes this machine about as slow as a hosted one, to find a wait that is too short before a hosted run does.
+  const slow = Number(process.env.SMOKE_SLOW ?? 1);
+  if (slow > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
@@ -69,22 +76,40 @@ try {
     const start = Date.now();
     for (;;) {
       if (await predicate(await state())) return;
-      if (Date.now() - start > timeout) throw new Error(message);
+      if (Date.now() - start > timeout * PATIENCE) throw new Error(message);
       await wait(250);
     }
   };
 
-  /** A finger tap, which is how the game is played. Fails if the control is hidden or covered. */
-  const tap = (selector) => page.locator(selector).first().tap({ timeout: 10_000 });
+  /**
+   * For what the screen shows. The screen follows the game's state a frame or several behind, and on a
+   * slow machine that is long enough to read the old text: so it is waited for, never read on the instant.
+   */
+  const eventually = async (check, message, timeout = 5_000) => {
+    const start = Date.now();
+    for (;;) {
+      if (await check()) return;
+      if (Date.now() - start > timeout * PATIENCE) throw new Error(message);
+      await wait(100);
+    }
+  };
 
+  /** A finger tap, which is how the game is played. Fails if the control is hidden or covered. */
+  const tap = (selector) => page.locator(selector).first().tap({ timeout: 10_000 * PATIENCE });
+
+  // On a hosted machine a run is slow to get, so one run reports every step that fails, not only the first.
+  // A step that fails can leave the game somewhere the next does not expect: read the first failure first.
+  const failures = [];
   const step = async (name, run) => {
     const start = Date.now();
     try {
       await run();
       console.log(`ok    ${name} (${((Date.now() - start) / 1000).toFixed(1)}s)`);
     } catch (error) {
-      await page.screenshot({ path: `${shots}smoke-failure.png` }).catch(() => undefined);
-      throw new Error(`${name}: ${error.message}`);
+      await page.screenshot({ path: `${shots}smoke-failure${failures.length ? `-${failures.length + 1}` : ''}.png` }).catch(() => undefined);
+      if (!KEEP_GOING || failures.length >= 4) throw new Error([...failures, `${name}: ${error.message}`].join('\n        '));
+      failures.push(`${name}: ${error.message}`);
+      console.log(`FAILED ${name}: ${error.message}`);
     }
   };
 
@@ -106,12 +131,85 @@ try {
     });
     expect(leaving.from < 420, `the ship should start at the port, not ${Math.round(leaving.from)} m off`);
     expect(leaving.eye > 25 && leaving.eye < 400, `the camera should be watching from beside the bay, not ${Math.round(leaving.eye)} m away`);
-    expect(await page.locator('.hud').isHidden(), 'the flight controls should be put away while the ship leaves');
+    await eventually(async () => await page.locator('.hud').isHidden(), 'the flight controls should be put away while the ship leaves');
     await page.screenshot({ path: `${shots}smoke-departure.png` });
     await until((s) => !s.departing, 'the departure never ended', 8_000);
-    expect(await page.locator('.hud').isVisible(), 'the flight controls should come up when the ship is clear');
+    await eventually(async () => await page.locator('.hud').isVisible(), 'the flight controls should come up when the ship is clear');
+  });
+
+  await step('is shown round the controls before being asked to use them', async () => {
+    const tour = async () => (await state()).tour;
+    await until((s) => s.tour === '1 / 6' && s.paused, 'a new pilot should be shown the controls first');
+    expect((await state()).pointing === '', 'the lessons\' arrow should wait until the tour is over');
+    // Every stop lights up something that is really on the screen, and its card stays clear of it.
+    const seen = [];
+    for (let stop = 1; stop <= 6; stop++) {
+      await until((s) => s.tour === `${stop} / 6`, `the tour should be at stop ${stop}`);
+      const shown = await page.evaluate(() => {
+        const box = (node) => {
+          const r = node.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        };
+        const rings = [...document.querySelectorAll('.tour-ring')].map(box);
+        const controls = [...document.querySelectorAll('.controls .btn, .controls .throttle, .controls .stick-base')].filter((n) => n.getClientRects().length > 0).map(box);
+        return {
+          title: document.querySelector('.tour-title').textContent,
+          card: box(document.querySelector('.tour-card')),
+          rings,
+          arrows: document.querySelectorAll('.tour-marks .tour-arrow').length,
+          labels: [...document.querySelectorAll('.tour-label')].map((n) => n.textContent),
+          // Each ring is drawn round one control: same middle, a little bigger.
+          onControls: rings.every((ring) => controls.some((c) => Math.abs((c.left + c.right) / 2 - (ring.left + ring.right) / 2) < 3 && Math.abs((c.top + c.bottom) / 2 - (ring.top + ring.bottom) / 2) < 3)),
+          width: window.innerWidth,
+          height: window.innerHeight,
+        };
+      });
+      seen.push(shown.title);
+      expect(shown.rings.length >= 1 && shown.arrows === shown.rings.length, `stop ${stop} (${shown.title}) should point at something with an arrow (${shown.rings.length} rings, ${shown.arrows} arrows)`);
+      expect(shown.onControls, `stop ${stop} (${shown.title}) should ring real controls`);
+      expect(shown.rings.length === 1 || shown.labels.length === shown.rings.length, `stop ${stop} points at several things and should name each (${shown.labels})`);
+      const card = shown.card;
+      expect(card.left >= 0 && card.top >= 0 && card.right <= shown.width && card.bottom <= shown.height, `the card for stop ${stop} should be on the screen (${JSON.stringify(card)})`);
+      for (const ring of shown.rings) {
+        const apart = card.left >= ring.right || ring.left >= card.right || card.top >= ring.bottom || ring.top >= card.bottom;
+        expect(apart, `the card for stop ${stop} (${shown.title}) should not cover what it is about`);
+      }
+      if (stop === 2) {
+        await page.screenshot({ path: `${shots}smoke-tour.png` });
+        // Back works, and the first stop has nowhere to go back to.
+        await tap('.tour-buttons .pill:has-text("Back")');
+        await until((s) => s.tour === '1 / 6', 'Back should return to the first stop');
+        await eventually(async () => await page.locator('.tour-buttons .pill:has-text("Back")').isDisabled(), 'there is nothing before the first stop');
+        await tap('.tour-buttons .pill.primary');
+        await until((s) => s.tour === '2 / 6', 'Next should come forward again');
+      }
+      if (stop === 3) {
+        // The controls under the tour do nothing: a tap on the pause button just moves the tour on.
+        await wait(500);
+        const pause = await page.locator('.btn-pause').boundingBox();
+        await page.touchscreen.tap(pause.x + pause.width / 2, pause.y + pause.height / 2);
+        await until((s) => s.tour === '4 / 6', 'a tap off the card should move the tour on');
+        expect(!(await state()).menu, 'the pause button should not work through the tour');
+        continue;
+      }
+      if (stop === 6) expect(/start flying/i.test(await page.locator('.tour-buttons .pill.primary').innerText()), 'the last stop should hand over the ship');
+      await tap('.tour-buttons .pill.primary');
+    }
+    expect(new Set(seen).size === 6, `each stop should be about something different (${seen.join(', ')})`);
+    await until((s) => s.tour === '' && !s.paused, 'the tour should end and hand over the ship');
+    expect(await page.evaluate(() => window.vg18.save.school.toured), 'the tour should be marked as seen');
+    await eventually(async () => await page.locator('.btn-dock').isHidden(), 'the dock button was only on show for the tour');
     await until((s) => s.mode === 'flight' && s.speed > 50, 'ship never got under way');
     await page.screenshot({ path: `${shots}smoke-flight.png` });
+
+    // It can be asked for again from the settings, and Escape or Skip ends it at once.
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await tap('.setting:has-text("Controls tour") .pill');
+    await until((s) => s.tour === '1 / 6' && s.paused && !s.menu, 'the tour should open from the settings');
+    await page.keyboard.press('Escape');
+    await until((s) => s.tour === '' && !s.paused, 'Escape should end the tour');
+    expect((await tour()) === '', 'the tour should be gone');
   });
 
   await step('plays sound from the first tap, and mutes', async () => {
@@ -137,18 +235,19 @@ try {
     await page.mouse.move(130, 250);
     await page.mouse.down();
     await page.mouse.move(190, 250, { steps: 4 });
-    await wait(1000);
+    // However slowly the machine draws, the nose comes round while the stick is held over.
+    const turn = (s) => before[0] * s.forward[0] + before[1] * s.forward[1] + before[2] * s.forward[2];
+    await until((s) => turn(s) < 0.98, 'heading did not change with the stick held over', 15_000);
     await page.mouse.up();
-    const after = (await state()).forward;
-    const dot = before[0] * after[0] + before[1] * after[1] + before[2] * after[2];
-    expect(dot < 0.98, `heading did not change (dot ${dot.toFixed(3)})`);
   });
 
   await step('is taught to fly by doing it: the first lessons of flight school', async () => {
     const brief = async () => ((await page.locator('.hint').isVisible()) ? (await page.locator('.hint').innerText()).replace(/\s+/g, ' ') : '');
     const start = await state();
     expect(start.school === '0:steer', `a new pilot should start at the first lesson, not ${start.school}`);
-    expect(/Drag the left side of the screen to steer/.test(await brief()), 'the first lesson should be on screen');
+    await eventually(async () => /Drag the left side of the screen to steer/.test(await brief()), 'the first lesson should be on screen');
+    await until((s) => s.pointing === 'stick', 'the first lesson should keep an arrow on the stick');
+    await eventually(async () => await page.locator('.hud .tour-pointer .tour-arrow').isVisible(), 'the arrow should be on screen');
     // Nothing is passed by waiting: only by doing.
     await page.mouse.move(130, 250);
     await page.mouse.down();
@@ -157,18 +256,30 @@ try {
     await page.mouse.up();
     const steered = await state();
     expect(steered.credits === start.credits + 50, 'the lesson should pay');
-    expect(/Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
-    expect((await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
+    await eventually(async () => /Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
+    await eventually(async () => (await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
+    // The arrow goes where the lesson is: the speed strip until it is at full, then the boost button.
+    await page.evaluate(() => window.vg18.input.setThrottle(0.5));
+    await until((s) => s.pointing === 'throttle', 'the speed lesson should point at the strip first');
+    const pointed = await page.evaluate(() => {
+      const tip = document.querySelector('.hud .tour-pointer .tour-arrow').getBoundingClientRect();
+      const strip = document.querySelector('.controls .throttle').getBoundingClientRect();
+      return { gap: Math.min(Math.abs(tip.left - strip.right), Math.abs(tip.right - strip.left), Math.abs(tip.top - strip.bottom), Math.abs(tip.bottom - strip.top)) };
+    });
+    expect(pointed.gap < 40, `the arrow should sit beside the strip, not ${Math.round(pointed.gap)} px from it`);
     await page.keyboard.down('KeyR');
+    await until((s) => s.pointing === 'boost' || s.school !== '1:boost', 'at full speed the arrow should move to the boost button');
     await page.keyboard.down('ShiftLeft');
     await until((s) => s.school === '2:dock', 'boosting did not pass the speed lesson', 20_000);
     await page.keyboard.up('ShiftLeft');
     await page.keyboard.up('KeyR');
+    // No station is in reach yet, so there is no dock button to point at.
+    await until((s) => s.pointing === (s.dockable ? 'dock' : ''), 'the docking lesson should point at the dock button only while there is one');
     await page.screenshot({ path: `${shots}smoke-school.png` });
     // The brief gets out of the way after a while. Pausing brings it back.
     await page.evaluate(() => (window.vg18.briefShown = 60));
     await wait(400);
-    expect((await brief()) === '', 'the lesson should not sit on the screen for good');
+    await eventually(async () => (await brief()) === '', 'the lesson should not sit on the screen for good');
   });
 
   await step('docks from a long way off on one tap, and can call it off', async () => {
@@ -216,11 +327,11 @@ try {
     await page.locator('.tab[data-tab="contracts"]').click();
     const board = await page.locator('.panel-body').innerText();
     expect(/Standing here: Stranger/i.test(board), 'the station should say how it regards the pilot');
-    expect((await page.locator('.panel-body .row.wanted').count()) === 3, 'the wanted board should post three pirates');
+    await eventually(async () => (await page.locator('.panel-body .row.wanted').count()) === 3, 'the wanted board should post three pirates');
     await page.locator('.panel-body .pill', { hasText: 'Accept' }).first().click();
     // Buying water and taking a contract were the next two lessons.
     expect((await state()).school === '5:cruise', `buying and taking a contract should pass their lessons, not leave ${(await state()).school}`);
-    expect(/Launch, then open the map/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'a flight lesson read at a station should start with launching');
+    await eventually(async () => /Launch, then open the map/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'a flight lesson read at a station should start with launching');
     await page.screenshot({ path: `${shots}smoke-station.png` });
     await page.locator('.panel-body .row.wanted').first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${shots}smoke-wanted.png` });
@@ -253,6 +364,81 @@ try {
     await until((s) => s.map, 'map did not open with M');
     await page.keyboard.press('KeyM');
     await closed('M');
+  });
+
+  await step('finds its way round a crowded chart: knots open on a tap, and the chart turns, leans and comes back', async () => {
+    const chart = () => page.evaluate(() => window.vg18.map.debugChart());
+    const settled = async (message) => {
+      const start = Date.now();
+      for (;;) {
+        const c = await chart();
+        if (!c.flying) return c;
+        if (Date.now() - start > 8000 * PATIENCE) throw new Error(message);
+        await wait(150);
+      }
+    };
+    await tap('.btn-small[aria-label="System map"]');
+    await until((s) => s.map && s.paused, 'map did not open');
+    await tap('.map-tools [aria-label="Whole system"]');
+    const whole = await settled('the chart never settled on the whole system');
+    const crowded = whole.knots.filter((k) => k.rest.length > 0);
+    expect(whole.depth && whole.view.tilt > 0.5, 'the chart should open leaned back, so heights show');
+    expect(crowded.length >= 4, `at this scale most places share a mark with others (${crowded.length} knots)`);
+    const canvas = await page.locator('.map-canvas').boundingBox();
+    // One tap on a knot flies in until its members stand apart, and picks its chief.
+    const knot = whole.knots.find((k) => k.lead === 'meridia');
+    expect(knot && knot.rest.length >= 2, `Meridia should be drawn with its moon and port (${JSON.stringify(knot)})`);
+    await page.touchscreen.tap(canvas.x + knot.x, canvas.y + knot.y);
+    const opened = await settled('the chart never settled after opening a knot');
+    expect(opened.view.scale < whole.view.scale / 10, `opening a knot should fly well in (${whole.view.scale} -> ${opened.view.scale})`);
+    expect(opened.selected === 'meridia', `the knot's chief should be picked, not ${opened.selected}`);
+    expect(opened.knots.some((k) => k.lead === 'luneth' && k.rest.length === 0), 'the moon should now stand on its own');
+    await eventually(async () => /MERIDIA/i.test(await page.locator('.map-info').innerText()), 'the panel should describe what was picked');
+    await eventually(async () => (await page.locator('.map-near .near').count()) >= 2, 'what lies close by should be offered');
+    await page.screenshot({ path: `${shots}smoke-map-knot.png` });
+    // The port and the race course beside it are still one mark: a second tap parts them.
+    const port = opened.knots.find((k) => k.lead === 'meridia-orbital');
+    expect(port && port.rest.length >= 1, `the port and its race course should still share a mark (${JSON.stringify(port)})`);
+    await page.touchscreen.tap(canvas.x + port.x, canvas.y + port.y);
+    const parted = await settled('the chart never settled after the second tap');
+    expect(parted.knots.some((k) => k.lead === 'meridia-orbital' && k.rest.length === 0) && parted.knots.some((k) => k.lead === 'meridia-circuit' && k.rest.length === 0), 'two taps should bring any place out on its own');
+    // A place close by is one tap from the panel.
+    await page.locator('.map-near .near', { hasText: 'Luneth' }).tap();
+    expect((await settled('the chart never settled on the moon')).selected === 'luneth', 'a "close by" place should be picked when tapped');
+    // The buttons on the chart: closer, further, flat and in depth, and back to everything.
+    const before = (await settled('')).view.scale;
+    await tap('.map-tools [aria-label="Zoom out"]');
+    const out = (await settled('zooming out never settled')).view.scale;
+    expect(out > before * 1.5, `zoom out should show more (${before} -> ${out})`);
+    await tap('.map-tools [aria-label="Zoom in"]');
+    expect(Math.abs((await settled('zooming in never settled')).view.scale - before) < before * 0.05, 'zoom in should undo zoom out');
+    await tap('.map-tools [aria-label="Flat chart"]');
+    const flat = await settled('the chart never lay flat');
+    expect(!flat.depth && flat.view.tilt < 0.01, 'the chart should lie flat when asked');
+    await tap('.map-tools [aria-label="Chart in depth"]');
+    expect((await settled('the chart never leaned back')).view.tilt > 0.5, 'and lean back again');
+    // Two fingers turn it; "Whole system" squares it up again.
+    const cdp = await context.newCDPSession(page);
+    const cx = canvas.x + canvas.width / 2;
+    const cy = canvas.y + canvas.height / 2;
+    const fingers = (angle, type) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: [
+          { x: cx + Math.cos(angle) * 70, y: cy + Math.sin(angle) * 70, id: 1 },
+          { x: cx - Math.cos(angle) * 70, y: cy - Math.sin(angle) * 70, id: 2 },
+        ],
+      });
+    await fingers(0, 'touchStart');
+    for (let i = 1; i <= 8; i++) await fingers(i * 0.1, 'touchMove');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const turned = await settled('the chart never settled after turning');
+    expect(Math.abs(turned.view.yaw) > 0.3, `two fingers should turn the chart (yaw ${turned.view.yaw})`);
+    await tap('.map-tools [aria-label="Whole system"]');
+    const again = await settled('the chart never came back to the whole system');
+    expect(Math.abs(again.view.yaw) < 0.01 && Math.abs(again.view.scale - whole.view.scale) < whole.view.scale * 0.02, 'Whole system should put everything back');
+    await tap('.close[aria-label="Close map"]');
+    await until((s) => !s.map && !s.paused, 'map did not close after looking round');
   });
 
   await step('sets a course from the map', async () => {
@@ -296,8 +482,8 @@ try {
     await fly(5, 5);
     const mid = await state();
     expect(mid.racing === 'meridia-circuit' && mid.ghost, 'the ghost should fly the second run');
-    expect((await page.locator('.race').getAttribute('data-split')) === 'behind', 'a slower run should show as behind at the gate');
-    expect(/\+\d+\.\d\d/.test(await page.locator('.race').innerText()), 'the gap to the best run should be shown in seconds');
+    await eventually(async () => (await page.locator('.race').getAttribute('data-split')) === 'behind', 'a slower run should show as behind at the gate');
+    await eventually(async () => /\+\d+\.\d\d/.test(await page.locator('.race').innerText()), 'the gap to the best run should be shown in seconds');
     // Finish it: slower than the best, so the record and its ghost stand.
     await fly(5);
     await until((s) => s.racing === null, 'the second run never finished');
@@ -323,10 +509,10 @@ try {
     await wait(150);
     const logText = await page.locator('.panel-body').innerText();
     expect(/Places found/i.test(logText) && /Who is out there/i.test(logText) && /Medals 3\/15/i.test(logText), 'the logbook should list places, factions and the medals won');
-    expect((await page.locator('.medal-discs i').count()) === 15 && (await page.locator('.medal-discs i.won').count()) === 3, 'the medals wall should show three discs a course, with the gold run lighting all three of its own');
+    await eventually(async () => (await page.locator('.medal-discs i').count()) === 15 && (await page.locator('.medal-discs i.won').count()) === 3, 'the medals wall should show three discs a course, with the gold run lighting all three of its own');
     await page.screenshot({ path: `${shots}smoke-log.png` });
     await tap('.tab[data-tab="overview"]');
-    expect(await page.locator('.tab[data-tab="market"]').isHidden(), 'the market should only be offered when docked');
+    await eventually(async () => await page.locator('.tab[data-tab="market"]').isHidden(), 'the market should only be offered when docked');
     await page.screenshot({ path: `${shots}smoke-ship.png` });
     await tap('.float-action:has-text("Back to flight")');
     await until((s) => !s.shipView && !s.paused && s.mode === 'flight', 'ship screen did not close');
@@ -352,7 +538,7 @@ try {
     await tap('.btn-small[aria-label="Change view"]');
     await until((s) => s.camera === 2, 'cockpit view was not reached');
     await wait(600);
-    expect(await page.locator('.hud-speed').isHidden(), 'in the cockpit the speed belongs on the dashboard, not on screen');
+    await eventually(async () => await page.locator('.hud-speed').isHidden(), 'in the cockpit the speed belongs on the dashboard, not on screen');
     await page.screenshot({ path: `${shots}smoke-cockpit.png` });
     await tap('.btn-small[aria-label="Change view"]');
     await until((s) => s.camera === 0, 'did not return to the chase view');
@@ -367,10 +553,10 @@ try {
     // The pause sheet says what the lesson in hand is, and lets a pilot who knows it all leave.
     const lesson = await state();
     expect(lesson.school !== 'done', 'the school should still be running');
-    expect(/Flight school \d+\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the lesson');
+    await eventually(async () => /Flight school \d+\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the lesson');
     await tap('.school.with-skip .pill');
     await until((s) => s.school === 'done', 'skipping did not end the school');
-    expect((await page.locator('.overlay:not([hidden]) .school').count()) === 0, 'the lesson card should go once the school is skipped');
+    await eventually(async () => (await page.locator('.overlay:not([hidden]) .school').count()) === 0, 'the lesson card should go once the school is skipped');
     expect((await state()).credits === lesson.credits, 'skipping should pay nothing');
     await tap('.overlay .pill:has-text("Resume")');
     await resumed('Resume');
@@ -410,7 +596,7 @@ try {
     await until((s) => s.school === '0:steer', 'flight school did not start again');
     await tap('.panel-head .tool[aria-label="Back"]');
     await page.locator('.overlay .pill', { hasText: 'Resume' }).waitFor();
-    expect(/Flight school 1\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the first lesson again');
+    await eventually(async () => /Flight school 1\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the first lesson again');
     await tap('.school.with-skip .pill');
     await until((s) => s.school === 'done', 'skipping did not end the school the second time');
     await tap('.tile:has-text("Help")');
@@ -446,7 +632,7 @@ try {
     await until((s) => s.arranging, 'the arranging screen did not open');
     // Everything is on show, even what the game would have put away.
     for (const name of ['fire', 'boost', 'brake', 'missile', 'flare', 'target', 'cruise', 'dock']) expect(await page.locator(`.controls .btn-${name}`).isVisible(), `the ${name} control should be on show while arranging`);
-    expect(await page.locator('.controls .throttle').isVisible(), 'the speed strip should be on show while arranging');
+    await eventually(async () => await page.locator('.controls .throttle').isVisible(), 'the speed strip should be on show while arranging');
     await page.screenshot({ path: `${shots}smoke-arrange.png` });
 
     // Drag the fire button up and toward the middle.
@@ -457,14 +643,14 @@ try {
     expect(Math.abs(saved.fire.x + 96 / view.width) < 0.01 && Math.abs(saved.fire.y + 80 / view.height) < 0.01, `the move should be kept as a share of the screen: ${JSON.stringify(saved.fire)}`);
     // Nothing fires while a control is being moved about.
     expect(!(await page.evaluate(() => window.vg18.input.held.fire)), 'the fire button should do nothing while arranging');
-    expect((await page.locator('.arrange-name').innerText()) === 'Fire', 'the bar should name the control picked');
+    await eventually(async () => (await page.locator('.arrange-name').innerText()) === 'Fire', 'the bar should name the control picked');
 
     // Bigger, twice.
     await tap('.arrange-bar button[aria-label="Make it bigger"]');
     await tap('.arrange-bar button[aria-label="Make it bigger"]');
     const bigger = await box('.controls .btn-fire');
     expect(Math.abs(bigger.width / moved.width - 1.2) < 0.03, `two steps bigger should be 120%, not ${Math.round((bigger.width / moved.width) * 100)}%`);
-    expect((await page.locator('.arrange-size').innerText()) === '120%', 'the bar should show the size');
+    await eventually(async () => (await page.locator('.arrange-size').innerText()) === '120%', 'the bar should show the size');
     // Its middle stays where it was put.
     expect(Math.abs(bigger.x + bigger.width / 2 - (moved.x + moved.width / 2)) < 2, 'a control should grow about its own middle');
 
@@ -472,7 +658,7 @@ try {
     const fireNow = await box('.controls .btn-fire');
     const boost = await box('.controls .btn-boost');
     await dragBy('.controls .btn-boost', fireNow.x + fireNow.width / 2 - (boost.x + boost.width / 2), fireNow.y + fireNow.height / 2 - (boost.y + boost.height / 2));
-    expect(/Fire and Boost/.test(await page.locator('.arrange-note').innerText()), 'overlapping controls should be called out');
+    await eventually(async () => /Fire and Boost/.test(await page.locator('.arrange-note').innerText()), 'overlapping controls should be called out');
     await tap('.arrange-bar button:has-text("Put back")');
     expect(!('boost' in (await layout())), 'Put back should send a control home');
 
@@ -484,7 +670,7 @@ try {
     // Done: back in settings, and it is in the save.
     await tap('.arrange-bar button:has-text("Done")');
     await until((s) => !s.arranging, 'Done did not close the arranging screen');
-    expect(/changed/i.test(await page.locator('.setting:has-text("Touch controls") button').innerText()), 'settings should say the controls have been changed');
+    await eventually(async () => /changed/i.test(await page.locator('.setting:has-text("Touch controls") button').innerText()), 'settings should say the controls have been changed');
     saved = await layout();
     const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save')).settings.layout);
     expect(stored.fire && Math.abs(stored.fire.scale - 1.2) < 0.001 && Math.abs(stored.fire.x - saved.fire.x) < 1e-6 && stored.throttle, `the arrangement should be in the save: ${JSON.stringify(stored)}`);
@@ -503,7 +689,7 @@ try {
     await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
     const flying = await box('.controls .btn-fire');
     expect(Math.abs(flying.x - bigger.x) < 3 && Math.abs(flying.y - bigger.y) < 3 && Math.abs(flying.width - bigger.width) < 2, `the fire button should be where it was put (${JSON.stringify(bigger)} vs ${JSON.stringify(flying)})`);
-    expect(await page.locator('.controls .btn-flare').isHidden(), 'the flare button should be put away again');
+    await eventually(async () => await page.locator('.controls .btn-flare').isHidden(), 'the flare button should be put away again');
     await finger('touchStart', flying.x + flying.width / 2, flying.y + flying.height / 2);
     await until(() => page.evaluate(() => window.vg18.input.held.fire), 'the moved fire button should still fire', 3_000);
     await finger('touchEnd', 0, 0);
@@ -591,7 +777,7 @@ try {
     await until((s) => s.shipName === 'camp Mop', 'the name was not kept, or not cleaned');
     const typed = await state();
     expect(!typed.map && typed.shipView, 'typing a name should not trigger flight keys');
-    expect((await page.locator('.overlay.clear:not([hidden]) .panel-head h2').first().innerText()).toLowerCase() === 'camp mop', 'the ship screen should carry the name');
+    await eventually(async () => (await page.locator('.overlay.clear:not([hidden]) .panel-head h2').first().innerText()).toLowerCase() === 'camp mop', 'the ship screen should carry the name');
     await page.locator('.naming .pill', { hasText: 'Suggest' }).click();
     await until((s) => s.shipName !== 'camp Mop' && s.shipName.length > 5, 'no name was suggested');
 
@@ -607,7 +793,7 @@ try {
     await page.locator('.btn-pause').tap();
     await page.locator('.tile', { hasText: 'Photo' }).tap();
     await until((s) => s.photo === 'camera' && s.paused, 'photo mode did not open');
-    expect(!(await page.locator('.hud').isVisible()) && !(await page.locator('.btn-fire').isVisible()), 'photo mode should clear the screen of controls');
+    await eventually(async () => !(await page.locator('.hud').isVisible()) && !(await page.locator('.btn-fire').isVisible()), 'photo mode should clear the screen of controls');
     const hint = await page.locator('.photo-hint').boundingBox();
     expect(hint && hint.height < 60 && hint.width < 500, `the hint should be a small label, not ${hint?.width}x${hint?.height}`);
 
@@ -662,7 +848,7 @@ try {
     await until((s) => s.photo === 'camera', 'Escape should go from the picture back to the camera');
     await page.keyboard.press('Escape');
     await until((s) => s.photo === null && !s.paused && s.shipShown, 'Escape should go from the camera back to flying');
-    expect(await page.locator('.btn-fire').isVisible(), 'the controls should be back after photo mode');
+    await eventually(async () => await page.locator('.btn-fire').isVisible(), 'the controls should be back after photo mode');
   });
 
   await step('scoops cargo adrift and answers a distress call', async () => {
@@ -672,7 +858,7 @@ try {
     const cargo = (await state()).cargo;
     await page.evaluate(() => window.vg18.debugEvent('salvage', 900));
     await until((s) => s.event === 'salvage:call:3', 'the cargo pods never appeared');
-    expect((await page.locator('.marker:visible').allInnerTexts()).some((text) => /Cargo adrift/i.test(text)), 'the pods should be marked');
+    await eventually(async () => (await page.locator('.marker:visible').allInnerTexts()).some((text) => /Cargo adrift/i.test(text)), 'the pods should be marked');
     // Fly at each pod in turn, as a pilot following the marker would.
     await page.evaluate(() => {
       const game = window.vg18;
@@ -975,7 +1161,7 @@ try {
     await page.evaluate(() => window.vg18.debugSpawn(2, 'pirate', 1, 3000));
     await until((s) => s.hostiles === 2, 'no raiders turned up');
     await wait(600);
-    expect((await page.locator('.marker.hostile:visible, .marker.locked:visible').count()) === 0, 'ships out of sight in the gas should not be marked');
+    await eventually(async () => (await page.locator('.marker.hostile:visible, .marker.locked:visible').count()) === 0, 'ships out of sight in the gas should not be marked');
     await page.keyboard.press('KeyT');
     await wait(200);
     expect(await page.evaluate(() => window.vg18.combat.target === null), 'ships out of sight should not be lockable');
@@ -1035,13 +1221,13 @@ try {
   await step('takes a missile, then fools the next one with a flare', async () => {
     await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
     await wait(300);
-    expect(await page.locator('.btn-flare').isHidden(), 'the flare button should stay off screen until a missile is in the air');
+    await eventually(async () => await page.locator('.btn-flare').isHidden(), 'the flare button should stay off screen until a missile is in the air');
     const health = () => page.evaluate(() => window.vg18.player.shield + window.vg18.player.hull);
     const before = await health();
     await page.evaluate(() => window.vg18.debugSeeker(1800));
     await until((s) => s.inbound === 1, 'the missile never launched');
-    expect(await page.locator('.btn-flare').isVisible(), 'the flare button should appear with a missile inbound');
-    expect((await page.locator('.marker.missile:visible').count()) === 1, 'the missile should be marked on screen');
+    await eventually(async () => await page.locator('.btn-flare').isVisible(), 'the flare button should appear with a missile inbound');
+    await eventually(async () => (await page.locator('.marker.missile:visible').count()) === 1, 'the missile should be marked on screen');
     await until((s) => s.inbound === 0, 'the missile never arrived', 15_000);
     const hurt = await health();
     expect(hurt < before - 20, `a missile left alone should hurt (${before} -> ${hurt})`);
@@ -1054,7 +1240,7 @@ try {
     await until((s) => s.fooled === 1, 'the flare did not draw the missile off', 10_000);
     await until((s) => s.inbound === 0, 'the fooled missile should stop hunting the ship');
     expect((await health()) >= hurt, 'a fooled missile should do no harm');
-    expect(await page.locator('.btn-flare').isHidden(), 'the flare button should go away with the missile');
+    await eventually(async () => await page.locator('.btn-flare').isHidden(), 'the flare button should go away with the missile');
     expect((await state()).voice.said.includes('missile'), 'the computer should have called the missile');
   });
 
@@ -1256,6 +1442,163 @@ try {
     });
   });
 
+  await step('brings out an alien great ship after two bounties on its leaders, fights her and is paid', async () => {
+    const bossNow = () =>
+      page.evaluate(() => {
+        const game = window.vg18;
+        const b = game.combat.enemies.find((enemy) => enemy.def.great);
+        if (!b) return null;
+        return { name: b.name, kind: b.def.kind, hull: b.hull, hullMax: b.hullMax, locked: game.combat.target === b, radius: b.radius, escorts: game.combat.enemies.filter((enemy) => enemy !== b && !enemy.mother).length, extra: b.extraYoung, gap: b.position.distanceTo(game.player.state.position) };
+      });
+    const killAll = () =>
+      page.evaluate(() => {
+        const game = window.vg18;
+        for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+      });
+    const before = await state();
+    expect(before.boss === '' && before.bossesDown.quillid === 0 && before.marksDown.quillid === 0, `no great ship should be out yet: ${JSON.stringify([before.boss, before.bossesDown, before.marksDown])}`);
+    // One Quillid leader already collected on, and a contract out on a second, in the Graveyard.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.bountyCooldown.clear();
+      game.save.marksDown.quillid = 1;
+      game.save.missions = [{ id: 'smoke-mark', kind: 'bounty', title: 'Bounty: Broodmother Skrix', text: '', from: 'meridia-orbital', target: 'graveyard', reward: 2000, cargo: 0, timeLeft: 0, mark: 'Broodmother Skrix', comfort: 1 }];
+      window.__heal = setInterval(() => {
+        game.player.hull = game.player.stats.hull;
+        game.player.shield = game.player.stats.shield;
+      }, 150);
+      game.debugTeleport('graveyard', 0);
+    });
+    await until((s) => s.enemies.some((entry) => entry.startsWith('broodmother')), 'the mark never showed in the Graveyard', 15_000);
+    expect((await state()).boss === '', 'her leader is a contract kill, not the great ship herself');
+    const creditsBefore = (await state()).credits;
+    await killAll();
+    await until((s) => s.marksDown.quillid === 2, 'the bounty on the second leader was not counted');
+    await page.locator('.toast', { hasText: /sent out the hive queen ixxa/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the pilot should be told the Hive Queen has come out'));
+    const paid = await state();
+    expect(paid.credits >= creditsBefore + 2000, `the contract should be paid (${creditsBefore} -> ${paid.credits})`);
+    // Her ground is this very place, and she does not arrive on top of the fight just won.
+    await wait(1500);
+    expect((await state()).boss === '', 'she should not turn up the moment she is sent out');
+
+    // After the breather, she is there with her escort, and she is the locked mark.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.bountyCooldown.clear();
+    });
+    await until((s) => s.boss === 'quillid:fight', 'the Hive Queen never showed in the Graveyard', 15_000);
+    const met = await bossNow();
+    expect(met.name === 'Hive Queen Ixxa' && met.kind === 'queen' && met.locked, `she should arrive as the locked mark: ${JSON.stringify(met)}`);
+    expect(met.escorts === 3 && met.radius > 60, `three needles should fly with a ship far bigger than they are: ${JSON.stringify(met)}`);
+    expect(met.gap > 2500, `she should arrive well out, not on top of the pilot: ${met.gap}`);
+    await page.screenshot({ path: `${shots}smoke-boss.png` });
+
+    // She cannot be flown through.
+    const through = await page.evaluate(async () => {
+      const game = window.vg18;
+      const b = game.combat.enemies.find((enemy) => enemy.def.great);
+      game.player.state.velocity.set(0, 0, 0);
+      game.player.state.position.copy(b.position);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return { gap: b.position.distanceTo(game.player.state.position), core: b.def.core };
+    });
+    expect(through.gap >= through.core, `the pilot should be put back outside her: ${JSON.stringify(through)}`);
+
+    // Half done for, and the whole brood wakes.
+    await page.evaluate(() => {
+      const b = window.vg18.combat.enemies.find((enemy) => enemy.def.great);
+      b.hull = b.hullMax * 0.45;
+    });
+    await until((s) => s.boss === 'quillid:fury', 'the fight did not turn at half her hull');
+    await page.locator('.toast', { hasText: /whole brood is waking/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the pilot should be told the fight has turned'));
+    await page
+      .waitForFunction(() => {
+        const b = window.vg18.combat.enemies.find((enemy) => enemy.def.great);
+        return b && b.children > b.def.abilities.spawn.max;
+      }, null, { timeout: 15_000 * PATIENCE })
+      .catch(() => expect(false, 'she never had more young out than her usual few'));
+    expect((await bossNow()).extra === 3, 'she should be allowed more young once the fight turns');
+    expect((await state()).enemies.length <= 12, 'never more ships than the scene allows');
+
+    // Her end: paid on the spot, and every station in the system hears of it.
+    const standingBefore = (await state()).standing;
+    const purse = (await state()).credits;
+    await page.evaluate(() => {
+      const game = window.vg18;
+      const b = game.combat.enemies.find((enemy) => enemy.def.great);
+      b.hull = 1;
+      b.shield = 0;
+      if (game.combat.damageEnemy(b, 50, null, b.position)) game.combat.destroyEnemy(b);
+    });
+    await until((s) => s.bossesDown.quillid === 1, 'her destruction was not recorded');
+    await wait(400);
+    await page.screenshot({ path: `${shots}smoke-boss-end.png` });
+    const after = await state();
+    expect(after.credits === purse + 9000, `her bounty should be paid on the spot (${purse} -> ${after.credits})`);
+    expect(after.boss === '', 'the fight should be over');
+    expect(Object.entries(after.standing).every(([id, value]) => value === Math.min(100, (standingBefore[id] ?? 0) + 8)), `every station should hear of it: ${JSON.stringify(after.standing)}`);
+
+    // The Dreth's turn. Their ground is a gas giant: arriving where the nav computer lets go is near enough.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.bountyCooldown.clear();
+      game.save.marksDown.dreth = 2;
+      game.debugTeleport('cryon', 0);
+    });
+    await until((s) => s.boss === 'dreth:fight', 'the Dreadnought never showed off Cryon', 15_000);
+    const dreadnought = await bossNow();
+    expect(dreadnought.name === "Dreadnought Korvath's Anvil" && dreadnought.escorts === 2, `she should come with two lancers: ${JSON.stringify(dreadnought)}`);
+    const armour = await page.evaluate(() => {
+      const game = window.vg18;
+      const b = game.combat.enemies.find((enemy) => enemy.def.great);
+      const total = () => b.hull + b.shield;
+      const forward = b.state.forward.clone();
+      let at = total();
+      game.combat.damageEnemy(b, 100, forward.clone().negate(), b.position);
+      const fromAhead = at - total();
+      at = total();
+      game.combat.damageEnemy(b, 100, forward, b.position);
+      return { fromAhead, fromAstern: at - total() };
+    });
+    expect(armour.fromAstern === 100 && armour.fromAhead > 0 && armour.fromAhead <= 25, `her bow should turn nearly everything: ${JSON.stringify(armour)}`);
+
+    // The board says who is out and where, and how far off the others are.
+    await page.evaluate(() => {
+      clearInterval(window.__heal);
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock to read the board', 60_000);
+    const panel = page.locator('.overlay:not([hidden]) .panel-body');
+    await tap('.tab[data-tab="contracts"]');
+    await panel.locator('h3', { hasText: 'Great ships' }).waitFor();
+    const board = await panel.innerText();
+    expect(/quillid: 2 more bounties on their leaders \(1 great ship destroyed so far\)/i.test(board), `the board should count towards the next Hive Queen: ${board.slice(-600)}`);
+    expect(/nacre: 2 more bounties on their leaders\./i.test(board), 'the board should say how far off the Nacre are');
+    const posted = panel.locator('.row.wanted.carrier', { hasText: 'Dreadnought' });
+    await posted.waitFor();
+    const text = await posted.innerText();
+    expect(/korvath's anvil/i.test(text) && /11,000/.test(text) && /off cryon/i.test(text) && /behind her/i.test(text), `the Dreadnought should be posted with her bounty, her ground and how to fight her: ${text}`);
+    await posted.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}smoke-boss-board.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'the departure did not end');
+    // Nobody out, for what follows.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.marksDown = { pirate: 0, quillid: 0, dreth: 0, nacre: 0 };
+      game.save.missions = [];
+    });
+  });
+
   await step('buys a second ship, flies it, has one brought over and sells one', async () => {
     await page.evaluate(() => {
       const game = window.vg18;
@@ -1401,7 +1744,7 @@ try {
     await until((s) => s.escort && s.escort.hunters >= 2, 'no raiders came for the shuttle', 30_000);
     await until((s) => s.escort && s.escort.hull < 1, 'the raiders never touched the shuttle', 40_000);
     await page.screenshot({ path: `${shots}smoke-escort.png` });
-    expect(/hull \d+%/.test(await page.locator('.missions').innerText()), 'the contract tracker should show the shuttle\'s hull');
+    await eventually(async () => /hull \d+%/.test(await page.locator('.missions').innerText()), 'the contract tracker should show the shuttle\'s hull');
 
     // The passenger feels a hit.
     expect((await state()).comfort[0] === 1, 'the passenger should start out content');
@@ -1454,8 +1797,8 @@ try {
       await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
       await wait(600);
     };
-    // Out in the open, standing still, looking at the sun.
-    await page.evaluate(() => {
+    // Out in the open, standing still with the engine idle, looking at the sun.
+    const throttleWas = await page.evaluate(() => {
       const game = window.vg18;
       game.combat.clear();
       game.debugTeleport('meridia', 60000);
@@ -1465,17 +1808,33 @@ try {
       p.forward.copy(to);
       p.velocity.set(0, 0, 0);
       game.cameraRig.reset(p);
+      const was = game.input.flight.throttle;
+      game.input.flight.throttle = 0;
+      return was;
     });
-    await wait(800);
+    // The picture takes a moment to come to rest: the eye stops down with the sun in view, and the view
+    // narrows as the ship slows. How long that takes depends on the machine, so wait for it, not for a clock.
+    const atRest = async () => {
+      let last = await mean();
+      let calm = 0;
+      for (let tries = 0; tries < 60 * PATIENCE; tries += 1) {
+        await wait(400);
+        const now = await mean();
+        calm = Math.abs(now - last) < 0.04 ? calm + 1 : 0;
+        last = now;
+        if (calm >= 3) return now;
+      }
+      throw new Error(`the view never came to rest, so there is nothing steady to compare (${last.toFixed(2)})`);
+    };
     expect((await state()).glow === false, 'glow should be off until High is chosen');
     await glError();
-    const off = await mean();
+    const off = await atRest();
     const offAgain = await mean();
     expect(Math.abs(off - offAgain) < 0.3, `the view should be steady enough to compare (${off} then ${offAgain})`);
 
     await setQuality('High');
     expect((await state()).glow === true, 'High should switch the glow on');
-    const on = await mean();
+    const on = await atRest();
     expect(on > off + 0.4, `the sun and the engine should glow: the frame should be a little brighter (${off.toFixed(2)} -> ${on.toFixed(2)})`);
     expect(on < off + 12, `the glow should be gentle, not a wash over everything (${off.toFixed(2)} -> ${on.toFixed(2)})`);
     expect((await glError()) === 0, 'drawing the glow raised a graphics error');
@@ -1486,17 +1845,19 @@ try {
     expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed size');
     await page.setViewportSize({ width: 844, height: 390 });
     await wait(500);
-    const resized = await mean();
+    const resized = await atRest();
     expect(Math.abs(resized - on) < 1.5, `the glow should look the same after the screen changed size and back (${on.toFixed(2)} -> ${resized.toFixed(2)})`);
     expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed back');
 
     await setQuality('Auto');
     expect((await state()).glow === false, 'leaving High should switch the glow off');
-    const back = await mean();
-    // (The view drifts a little over the seconds this takes: the planets turn and the dust moves.)
-    expect(Math.abs(back - off) < 1.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
+    const back = await atRest();
+    // (Nothing in view moves now, so the two pictures can be held to much less than the glow adds.)
+    expect(Math.abs(back - off) < 0.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
     expect(on > back + 0.4, `switching the glow off should take the glow away (${on.toFixed(2)} -> ${back.toFixed(2)})`);
     expect((await glError()) === 0, 'switching the glow off raised a graphics error');
+    console.log(`      glow: off ${off.toFixed(2)}, on ${on.toFixed(2)}, resized ${resized.toFixed(2)}, off again ${back.toFixed(2)}`);
+    await page.evaluate((was) => (window.vg18.input.flight.throttle = was), throttleWas);
   });
 
   await step('flies through the jump gate to Carrow, does business there, and comes home', async () => {
@@ -1549,7 +1910,7 @@ try {
     expect(there.voice.said.includes('jump'), `the computer should call the jump: ${there.voice.said}`);
     const toasts = await page.locator('.toast').allInnerTexts();
     expect(toasts.some((text) => /carrow system/i.test(text)), `arriving should say where: ${toasts}`);
-    expect((await page.locator('#ui > .jumpwhite').evaluate((node) => getComputedStyle(node).opacity)) === '0', 'the white of the jump should be gone');
+    await eventually(async () => (await page.locator('#ui > .jumpwhite').evaluate((node) => getComputedStyle(node).opacity)) === '0', 'the white of the jump should be gone');
     expect((await glError()) === 0, 'the jump raised a graphics error');
     await page.screenshot({ path: `${shots}smoke-carrow.png` });
 
@@ -1625,11 +1986,12 @@ try {
     await page.reload();
     await ready();
     expect((await state()).mode === 'title', 'expected title mode after offline reload');
-    expect((await page.locator('.title .pill.primary').textContent()) === 'Continue', 'save was not offered after reload');
+    await eventually(async () => (await page.locator('.title .pill.primary').textContent()) === 'Continue', 'save was not offered after reload');
   });
 
   const fatal = errors.filter((text, index) => index < onlineErrors || text.startsWith('uncaught'));
   if (fatal.length) throw new Error(`browser reported errors:\n  ${fatal.join('\n  ')}`);
+  if (failures.length) throw new Error(failures.join('\n        '));
   console.log('\nSmoke test passed.');
 } catch (error) {
   failed = true;

@@ -67,17 +67,24 @@ describe('enemy classes', () => {
 
   it('makes each faction fight in its own way', () => {
     // The ships met in ordinary wings. The pirates' carrier is a set piece with rules of her own (tests/carrier.test.ts).
-    const abilities = (faction: string) => KINDS.filter((k) => ENEMIES[k].faction === faction && !ENEMIES[k].keel).flatMap((k) => Object.keys(ENEMIES[k].abilities));
+    const abilities = (faction: string) => KINDS.filter((k) => ENEMIES[k].faction === faction && !ENEMIES[k].keel && !ENEMIES[k].great).flatMap((k) => Object.keys(ENEMIES[k].abilities));
     expect(abilities('pirate')).toEqual(['missiles']);
     expect([...new Set(KINDS.filter((k) => ENEMIES[k].abilities.missiles).map((k) => ENEMIES[k].faction))]).toEqual(['pirate']);
     expect(KINDS.filter((k) => ENEMIES[k].keel)).toEqual(['carrier']);
     // She never turns up in an ordinary wing.
     for (const id of FACTION_IDS) for (const tier of [0, 1, 2, 3]) for (const flagship of [false, true]) expect(wingFor(id, tier, new Rng(tier + 1), flagship)).not.toContain('carrier');
+    // Nor do the alien factions' great ships (tests/bosses.test.ts), and a bounty mark never flies one.
+    const great = KINDS.filter((k) => ENEMIES[k].great);
+    expect(great.map((k) => ENEMIES[k].faction).sort()).toEqual(['dreth', 'nacre', 'quillid']);
+    for (const id of FACTION_IDS) {
+      expect(ENEMIES[FACTIONS[id].flagship].great).toBeUndefined();
+      for (const tier of [0, 1, 2, 3]) for (const flagship of [false, true]) for (const kind of wingFor(id, tier, new Rng(tier + 7), flagship)) expect(ENEMIES[kind].great, kind).toBeUndefined();
+    }
     expect(abilities('quillid')).toContain('spawn');
     expect(new Set(abilities('dreth'))).toEqual(new Set(['frontArmour']));
     expect(abilities('nacre')).toContain('blink');
-    expect(KINDS.filter((k) => ENEMIES[k].weapon.type === 'drain').map((k) => ENEMIES[k].faction)).toEqual(['nacre']);
-    expect(KINDS.filter((k) => ENEMIES[k].weapon.type === 'lance').map((k) => ENEMIES[k].faction)).toEqual(['dreth']);
+    expect([...new Set(KINDS.filter((k) => ENEMIES[k].weapon.type === 'drain').map((k) => ENEMIES[k].faction))]).toEqual(['nacre']);
+    expect([...new Set(KINDS.filter((k) => ENEMIES[k].weapon.type === 'lance').map((k) => ENEMIES[k].faction))]).toEqual(['dreth']);
     const spawn = ENEMIES.broodmother.abilities.spawn!;
     expect(ENEMIES[spawn.kind].faction).toBe('quillid');
     expect(spawn.max).toBeLessThan(MAX_ENEMIES);
@@ -281,8 +288,11 @@ describe('alien hulls', () => {
       expect(geo.muzzles.length, kind).toBeGreaterThan(0);
       expect(geo.nozzles.length, kind).toBeGreaterThan(0);
       expect(geo.radius, kind).toBeGreaterThan(3);
-      // One ship is the size of a small station; nothing else comes near her.
-      expect(geo.radius, kind).toBeLessThan(ENEMIES[kind].keel ? 160 : 40);
+      // One ship is the size of a small station; the factions' great ships are big, and nothing else comes near either.
+      expect(geo.radius, kind).toBeLessThan(ENEMIES[kind].keel ? 160 : ENEMIES[kind].great ? 80 : 40);
+      if (ENEMIES[kind].great) expect(geo.radius, kind).toBeGreaterThan(45);
+      // What cannot be flown through is well inside what can be seen.
+      if (ENEMIES[kind].core) expect(ENEMIES[kind].core, kind).toBeLessThan(geo.radius * 0.5);
       // Guns point forward of the middle of the ship, unless they are turrets set all round her.
       if (!ENEMIES[kind].keel) for (const muzzle of geo.muzzles) expect(muzzle.z, kind).toBeLessThan(0);
       // Light enough to draw a dozen at once.

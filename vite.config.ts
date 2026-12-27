@@ -14,5 +14,9 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    // The heaviest tests play thousands of random moves. They take half a
+    // second on a desktop and ten times that on a small shared build machine,
+    // where the default five seconds is too close to call.
+    testTimeout: 30_000,
   },
 });
