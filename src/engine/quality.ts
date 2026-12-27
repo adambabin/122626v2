@@ -14,6 +14,8 @@ export interface QualityProfile {
   planetTexture: number;
   /** Cloud shadows, a second cloud deck and towns picked out at night: a few more texture reads per pixel of planet. */
   planetExtras: boolean;
+  /** A soft halo round anything bright (engine/glow.ts): a copy of the screen and one more full-screen draw each frame. */
+  glow: boolean;
 }
 
 export function qualityProfile(level: QualityLevel, devicePixelRatio: number): QualityProfile {
@@ -22,14 +24,15 @@ export function qualityProfile(level: QualityLevel, devicePixelRatio: number): Q
   const dpr = Math.max(1, devicePixelRatio);
   switch (level) {
     case 'low':
-      return { maxPixelRatio: Math.min(dpr, 1.25), minPixelRatio: 0.85, starCount: 2500, asteroidDensity: 0.5, dustCount: 140, planetTexture: 1024, planetExtras: false };
+      return { maxPixelRatio: Math.min(dpr, 1.25), minPixelRatio: 0.85, starCount: 2500, asteroidDensity: 0.5, dustCount: 140, planetTexture: 1024, planetExtras: false, glow: false };
     case 'medium':
-      return { maxPixelRatio: Math.min(dpr, 1.6), minPixelRatio: 0.9, starCount: 4200, asteroidDensity: 0.75, dustCount: 220, planetTexture: 1024, planetExtras: true };
+      return { maxPixelRatio: Math.min(dpr, 1.6), minPixelRatio: 0.9, starCount: 4200, asteroidDensity: 0.75, dustCount: 220, planetTexture: 1024, planetExtras: true, glow: false };
     case 'high':
-      return { maxPixelRatio: Math.min(dpr, 2), minPixelRatio: 1, starCount: 6500, asteroidDensity: 1, dustCount: 320, planetTexture: 2048, planetExtras: true };
+      return { maxPixelRatio: Math.min(dpr, 2), minPixelRatio: 1, starCount: 6500, asteroidDensity: 1, dustCount: 320, planetTexture: 2048, planetExtras: true, glow: true };
     case 'auto':
     default:
-      return { maxPixelRatio: Math.min(dpr, 2), minPixelRatio: 0.85, starCount: 5000, asteroidDensity: 0.85, dustCount: 260, planetTexture: 1024, planetExtras: true };
+      // No glow on Auto: its cost has not been measured on a phone, and Auto is what everyone starts with.
+      return { maxPixelRatio: Math.min(dpr, 2), minPixelRatio: 0.85, starCount: 5000, asteroidDensity: 0.85, dustCount: 260, planetTexture: 1024, planetExtras: true, glow: false };
   }
 }
 

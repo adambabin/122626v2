@@ -1,4 +1,5 @@
 import { ACESFilmicToneMapping, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three';
+import { Glow } from './glow';
 import { DynamicResolution, type QualityProfile } from './quality';
 
 /**
@@ -22,6 +23,8 @@ export class Renderer {
   readonly farCamera = new PerspectiveCamera(62, 1, 60, 8_000_000);
   readonly cockpitCamera = new PerspectiveCamera(62, 1, 0.05, 40);
   readonly drs: DynamicResolution;
+  /** The halo round bright things, laid over the finished frame at the highest quality. */
+  readonly glow = new Glow();
   cockpitVisible = false;
   private viewShift = 0;
   width = 1;
@@ -50,6 +53,7 @@ export class Renderer {
     this.gl.setClearColor(0x000000, 1);
     this.drs = new DynamicResolution(profile.minPixelRatio, profile.maxPixelRatio);
     this.gl.setPixelRatio(this.drs.ratio);
+    this.glow.enabled = profile.glow;
 
     canvas.addEventListener('webglcontextlost', (event) => {
       event.preventDefault();
@@ -63,6 +67,7 @@ export class Renderer {
   }
 
   applyProfile(profile: QualityProfile): void {
+    this.glow.enabled = profile.glow;
     this.drs.setBounds(profile.minPixelRatio, profile.maxPixelRatio);
     this.drs.ratio = profile.maxPixelRatio;
     this.gl.setPixelRatio(this.drs.ratio);
@@ -181,5 +186,6 @@ export class Renderer {
       gl.clearDepth();
       gl.render(this.cockpitScene, this.cockpitCamera);
     }
+    this.glow.apply(gl);
   }
 }

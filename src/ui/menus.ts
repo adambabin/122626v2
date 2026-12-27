@@ -395,7 +395,7 @@ export class Menus {
 
     body.appendChild(el('h3', '', 'Graphics'));
     seg<QualityLevel>('Quality', [['Auto', 'auto'], ['Low', 'low'], ['Med', 'medium'], ['High', 'high']], () => s.quality, (v) => void (s.quality = v));
-    body.appendChild(el('p', 'muted', 'Auto adjusts resolution to hold a smooth frame rate. Star and asteroid density change on next launch.'));
+    body.appendChild(el('p', 'muted', 'Auto adjusts resolution to hold a smooth frame rate. High adds a soft glow round the sun, engines and weapons fire. Star and asteroid density change on next launch.'));
     seg('Frame rate', [['Smooth', 'full'], ['Battery saver', 'saver']] as const, () => s.frameRate, (v) => void (s.frameRate = v));
     body.appendChild(el('p', 'muted', 'Battery saver draws 30 frames a second: the phone runs cooler and lasts longer, at some cost in smoothness.'));
 

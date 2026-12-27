@@ -758,7 +758,7 @@ export class Game {
     this.frameGap = s.frameRate === 'saver' ? frameGap(SAVER_FPS) : 0;
     if (live) {
       const profile = qualityProfile(s.quality, window.devicePixelRatio || 1);
-      if (profile.maxPixelRatio !== this.profile.maxPixelRatio || profile.minPixelRatio !== this.profile.minPixelRatio) {
+      if (profile.maxPixelRatio !== this.profile.maxPixelRatio || profile.minPixelRatio !== this.profile.minPixelRatio || profile.glow !== this.profile.glow) {
         this.renderer.applyProfile(profile);
       }
       this.profile = profile;
@@ -2605,6 +2605,7 @@ export class Game {
       wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),
       wantedTaken: this.save.wantedTaken.length,
       carriersDown: this.save.carriersDown,
+      glow: this.renderer.glow.enabled,
       carrier: this.carrierFight ? `${this.carrierFight.stage}:${Math.ceil(this.carrierFight.jumpIn)}` : '',
       standing: { ...this.save.standing },
       event: this.events?.active ? `${this.events.active.kind}:${this.events.active.stage}:${this.events.active.pods}` : null,

@@ -1438,6 +1438,66 @@ try {
     await until((s) => s.mode === 'flight' && !s.departing, 'did not launch again');
   });
 
+  await step('turns on High quality: bright things glow, and nothing else changes', async () => {
+    const mean = async () => {
+      const [cell] = await page.evaluate(() => window.vg18.debugSample(1, 1));
+      return (cell[0] + cell[1] + cell[2]) / 3;
+    };
+    const glError = () => page.evaluate(() => window.vg18.renderer.gl.getContext().getError());
+    const setQuality = async (label) => {
+      await tap('.btn-pause');
+      await tap('.tile:has-text("Settings")');
+      await tap(`.setting:has-text("Quality") button:has-text("${label}")`);
+      await page.keyboard.press('Escape');
+      await page.keyboard.press('Escape');
+      await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
+      await wait(600);
+    };
+    // Out in the open, standing still, looking at the sun.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia', 60000);
+      const p = game.player.state;
+      const to = p.position.clone().negate().normalize();
+      p.quaternion.setFromUnitVectors(to.clone().set(0, 0, -1), to);
+      p.forward.copy(to);
+      p.velocity.set(0, 0, 0);
+      game.cameraRig.reset(p);
+    });
+    await wait(800);
+    expect((await state()).glow === false, 'glow should be off until High is chosen');
+    await glError();
+    const off = await mean();
+    const offAgain = await mean();
+    expect(Math.abs(off - offAgain) < 0.3, `the view should be steady enough to compare (${off} then ${offAgain})`);
+
+    await setQuality('High');
+    expect((await state()).glow === true, 'High should switch the glow on');
+    const on = await mean();
+    expect(on > off + 0.4, `the sun and the engine should glow: the frame should be a little brighter (${off.toFixed(2)} -> ${on.toFixed(2)})`);
+    expect(on < off + 12, `the glow should be gentle, not a wash over everything (${off.toFixed(2)} -> ${on.toFixed(2)})`);
+    expect((await glError()) === 0, 'drawing the glow raised a graphics error');
+    await page.screenshot({ path: `${shots}smoke-glow.png` });
+    // Still right after the picture changes size, and in the cockpit.
+    await page.setViewportSize({ width: 740, height: 360 });
+    await wait(500);
+    expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed size');
+    await page.setViewportSize({ width: 844, height: 390 });
+    await wait(500);
+    const resized = await mean();
+    expect(Math.abs(resized - on) < 1.5, `the glow should look the same after the screen changed size and back (${on.toFixed(2)} -> ${resized.toFixed(2)})`);
+    expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed back');
+
+    await setQuality('Auto');
+    expect((await state()).glow === false, 'leaving High should switch the glow off');
+    const back = await mean();
+    // (The view drifts a little over the seconds this takes: the planets turn and the dust moves.)
+    expect(Math.abs(back - off) < 1.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
+    expect(on > back + 0.4, `switching the glow off should take the glow away (${on.toFixed(2)} -> ${back.toFixed(2)})`);
+    expect((await glError()) === 0, 'switching the glow off raised a graphics error');
+  });
+
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {
     await page.evaluate(() => window.vg18.debugDamage(99_999));
     await until((s) => s.mode === 'dead', 'the ship survived');
