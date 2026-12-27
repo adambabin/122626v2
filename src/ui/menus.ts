@@ -21,6 +21,7 @@ export interface MenuHost {
   quitToTitle(): void;
   openMap(): void;
   openShip(): void;
+  openPhoto(): void;
   respawn(): void;
   /** Must be called from a tap: iOS asks for motion permission here. */
   enableTilt(): Promise<boolean>;
@@ -194,8 +195,9 @@ export class Menus {
     const tile = (glyph: IconName, label: string, action: () => void) => tiles.appendChild(iconButton('tile', glyph, label, this.click(action), { text: true }));
     tile('map', 'Map', () => this.host.openMap());
     tile('ship', 'Ship', () => this.host.openShip());
+    tile('camera', 'Photo', () => this.host.openPhoto());
     tile('settings', 'Settings', () => this.showSettings(again, resume));
-    tile('help', 'How to fly', () => this.showHelp(again, resume));
+    tile('help', 'Help', () => this.showHelp(again, resume));
     body.appendChild(tiles);
 
     // The two switches players reach for mid-flight, without opening Settings.

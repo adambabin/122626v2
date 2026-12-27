@@ -569,6 +569,12 @@ export class Audio {
     this.tone('square', 300, 220, 0.16, 0.09);
   }
 
+  /** A camera shutter: two dry ticks. */
+  shutter(): void {
+    this.burst(0.03, 0.3, 5200, 2400, 'bandpass');
+    this.burst(0.05, 0.24, 3600, 1200, 'bandpass', 0.07);
+  }
+
   buy(): void {
     this.tone('sine', 660, 660, 0.07, 0.12);
     this.tone('sine', 990, 990, 0.12, 0.12, 0.07);

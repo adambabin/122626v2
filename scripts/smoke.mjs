@@ -283,7 +283,7 @@ try {
     await until((s) => s.settings.aimHelp === 'normal' && s.frameGap === 0, 'the settings did not go back');
     await tap('.panel-head .tool[aria-label="Back"]');
     await page.locator('.overlay .pill', { hasText: 'Resume' }).waitFor();
-    await tap('.tile:has-text("How to fly")');
+    await tap('.tile:has-text("Help")');
     await page.locator('.panel h2', { hasText: 'How to Fly' }).waitFor();
     await tap('.panel-head .close');
     await resumed('the close button in How to fly');
@@ -335,6 +335,68 @@ try {
     await until((s) => !s.map && !s.paused, 'Start did not close the map');
     while ((await state()).camera !== 0) await press(3);
     await page.evaluate(() => { delete navigator.getGamepads; });
+  });
+
+  await step('takes a photo: free camera, pinch to zoom, a real picture', async () => {
+    await page.locator('.btn-pause').tap();
+    await page.locator('.tile', { hasText: 'Photo' }).tap();
+    await until((s) => s.photo === 'camera' && s.paused, 'photo mode did not open');
+    expect(!(await page.locator('.hud').isVisible()) && !(await page.locator('.btn-fire').isVisible()), 'photo mode should clear the screen of controls');
+    const hint = await page.locator('.photo-hint').boundingBox();
+    expect(hint && hint.height < 60 && hint.width < 500, `the hint should be a small label, not ${hint?.width}x${hint?.height}`);
+
+    // One finger swings the camera round.
+    const yaw = await page.evaluate(() => window.vg18.cameraRig.orbitYaw);
+    const touch = await page.context().newCDPSession(page);
+    const fingers = (type, points) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    await fingers('touchStart', [[300, 150]]);
+    for (let i = 1; i <= 6; i++) await fingers('touchMove', [[300 + i * 30, 150]]);
+    await fingers('touchEnd', []);
+    await wait(200);
+    expect(Math.abs((await page.evaluate(() => window.vg18.cameraRig.orbitYaw)) - yaw) > 0.5, 'dragging should swing the camera');
+
+    // Two fingers moving apart bring it in; together, out.
+    const start = (await state()).photoDistance;
+    await fingers('touchStart', [[380, 180]]);
+    await fingers('touchStart', [[380, 180], [460, 180]]);
+    for (let i = 1; i <= 6; i++) await fingers('touchMove', [[380 - i * 12, 180], [460 + i * 12, 180]]);
+    await fingers('touchEnd', []);
+    await wait(200);
+    const pinched = (await state()).photoDistance;
+    expect(pinched < start * 0.6, `spreading two fingers should move the camera in (${start} -> ${pinched})`);
+    await page.locator('.photo-button[aria-label="Move the camera out"]').tap();
+    expect((await state()).photoDistance > pinched, 'the minus button should move the camera out');
+
+    await page.locator('.photo-button[aria-label="Hide the ship"]').tap();
+    expect((await state()).shipShown === false, 'the ship should be hidden on request');
+    await page.locator('.photo-button[aria-label="Show the ship"]').tap();
+    expect((await state()).shipShown === true, 'the ship should come back');
+
+    await page.locator('.photo-button.shutter').tap();
+    await until((s) => s.photo === 'review', 'no picture came back from the shutter');
+    const picture = await page.evaluate(async () => {
+      const img = document.querySelector('.photo-picture');
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 64;
+      canvas.height = 32;
+      const pen = canvas.getContext('2d');
+      pen.drawImage(img, 0, 0, 64, 32);
+      const pixels = pen.getImageData(0, 0, 64, 32).data;
+      let brightest = 0;
+      for (let i = 0; i < pixels.length; i += 4) brightest = Math.max(brightest, pixels[i] + pixels[i + 1] + pixels[i + 2]);
+      return { width: img.naturalWidth, height: img.naturalHeight, brightest };
+    });
+    expect(picture.width >= 800 && picture.height >= 380, `the picture should be full size, not ${picture.width}x${picture.height}`);
+    expect(picture.brightest > 200, 'the picture should show the scene, not an empty frame');
+    await page.screenshot({ path: `${shots}smoke-photo.png` });
+
+    // Escape steps back once at a time: picture, camera, flight.
+    await page.keyboard.press('Escape');
+    await until((s) => s.photo === 'camera', 'Escape should go from the picture back to the camera');
+    await page.keyboard.press('Escape');
+    await until((s) => s.photo === null && !s.paused && s.shipShown, 'Escape should go from the camera back to flying');
+    expect(await page.locator('.btn-fire').isVisible(), 'the controls should be back after photo mode');
   });
 
   await step('scoops cargo adrift and answers a distress call', async () => {

@@ -1180,7 +1180,7 @@ button {
 
 .tiles {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: calc(var(--u) * 1);
   margin-top: calc(var(--u) * 1.2);
 }
@@ -1629,4 +1629,154 @@ input[type='range']::-webkit-slider-thumb {
   font-weight: 800;
   letter-spacing: 0.2em;
   margin: 0;
+}
+
+/* --- Photo mode ------------------------------------------------------------ */
+
+.overlay.photo > * {
+  pointer-events: auto;
+}
+
+.photo-bar {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--u) * 1.8 + var(--sab));
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1.4);
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 1.2);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+
+.photo-button {
+  width: 46px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.photo-button .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.photo-button.on {
+  color: var(--accent);
+  border-color: rgba(111, 214, 255, 0.5);
+}
+
+.photo-button:active,
+.photo-button.down {
+  background: rgba(111, 214, 255, 0.3);
+}
+
+.photo-button.shutter {
+  width: 58px;
+  height: 58px;
+  margin-left: calc(var(--u) * 0.8);
+  background: #fff;
+  border: 3px solid rgba(255, 255, 255, 0.45);
+  background-clip: padding-box;
+  color: #021018;
+}
+
+.photo-button.shutter:active,
+.photo-button.shutter.down {
+  background-color: var(--accent);
+}
+
+.photo-hint {
+  position: absolute;
+  top: calc(var(--u) * 1.6 + var(--sat));
+  left: 50%;
+  transform: translateX(-50%);
+  padding: calc(var(--u) * 0.7) calc(var(--u) * 1.6);
+  border-radius: 999px;
+  background: rgba(4, 10, 18, 0.5);
+  color: var(--dim);
+  font-size: calc(var(--u) * 1.4);
+  white-space: nowrap;
+  pointer-events: none !important;
+}
+
+.photo-hint.showing {
+  animation: photo-hint 5s ease-in forwards;
+}
+
+@keyframes photo-hint {
+  0%,
+  70% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.photo-flash {
+  position: absolute;
+  inset: 0;
+  background: #fff;
+  opacity: 0;
+  pointer-events: none !important;
+}
+
+.photo-flash.go {
+  animation: photo-flash 0.35s ease-out;
+}
+
+@keyframes photo-flash {
+  0% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.photo-card {
+  margin: auto;
+  max-width: min(78vw, 720px);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(var(--u) * 1.2);
+  padding: calc(var(--u) * 1.4);
+  border-radius: calc(var(--u) * 1.8);
+  border: 1px solid var(--line);
+  background: rgba(6, 12, 22, 0.92);
+}
+
+.photo-picture {
+  min-height: 0;
+  max-width: 100%;
+  max-height: 58vh;
+  border-radius: calc(var(--u) * 1);
+  /* The one thing in the game that may be pressed and held: that is how a picture is saved. */
+  -webkit-touch-callout: default;
+  -webkit-user-select: auto;
+  user-select: auto;
+}
+
+.photo-actions {
+  display: flex;
+  gap: calc(var(--u) * 1.2);
+}
+
+.photo-card .fineprint {
+  text-align: center;
+}
+
+.photo-card .fineprint:empty {
+  display: none;
 }

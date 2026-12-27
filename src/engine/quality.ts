@@ -69,6 +69,13 @@ export class DynamicResolution {
     return this.ema;
   }
 
+  /** Jumps to full resolution. Returns true when that changed anything. Later frames adapt down again as usual. */
+  toMax(): boolean {
+    if (this.ratio >= this.max) return false;
+    this.ratio = this.max;
+    return true;
+  }
+
   /**
    * @param frameMs wall-clock duration of the last frame
    * @returns true when `ratio` changed and the renderer must be resized

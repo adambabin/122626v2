@@ -164,14 +164,15 @@ export class CameraRig {
   }
 
   /** Slow orbit around a parked ship (title screen, hangar, shipyard). */
-  orbit(dt: number, center: Vector3, radius: number, auto: boolean): void {
+  /** @param scale distance as a multiple of the usual one (photo mode moves in and out) */
+  orbit(dt: number, center: Vector3, radius: number, auto: boolean, scale = 1): void {
     const { camera } = this.renderer;
     this.renderer.cockpitVisible = false;
     this.wrecking = false;
     this.fov += (50 - this.fov) * damp(4, dt);
     this.renderer.setFov(this.fov);
     if (auto) this.orbitYaw += dt * 0.12;
-    const distance = radius * 3.1 + 8;
+    const distance = (radius * 3.1 + 8) * scale;
     const cp = Math.cos(this.orbitPitch);
     camera.position.set(Math.sin(this.orbitYaw) * cp, Math.sin(this.orbitPitch), Math.cos(this.orbitYaw) * cp).multiplyScalar(distance).add(center);
     camera.up.copy(UP);

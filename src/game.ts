@@ -14,8 +14,10 @@ import type { DashData } from './systems/cockpit';
 import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
+import { dragOrbit, photoName, pinchDistance, stepDistance } from './systems/photo';
 import { moodFor } from './systems/score';
 import { EventProps } from './world/eventprops';
+import { PhotoScreen } from './ui/photo';
 import { COMMODITIES, marketDay } from './systems/economy';
 import { EventDirector, EVENTS, POD_SCRAP, rescueReward, SCOOP_RANGE, type EventKind } from './systems/events';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
@@ -165,6 +167,13 @@ export class Game {
   private paused = false;
   /** Paused with the camera circling the ship (the in-flight ship screen). */
   private shipView = false;
+  /** Photo mode: the game holds, the controls go, and the camera is the player's to place. */
+  private photoView = false;
+  /** Camera distance in photo mode, as a multiple of the usual orbit. */
+  private photoDistance = 1;
+  /** Set by the shutter; the next frame drawn is the picture. */
+  private photoShot = false;
+  private photo!: PhotoScreen;
   private loaded = false;
   private last = 0;
   private time = 0;
@@ -404,6 +413,7 @@ export class Game {
       },
       openMap: () => this.openMap(),
       openShip: () => this.openShip(),
+      openPhoto: () => this.openPhoto(),
       soundReady: () => this.audio.ready,
       respawn: () => {
         this.menus.close();
@@ -425,6 +435,23 @@ export class Game {
       setCourse: (id) => this.setCourse(id),
       closeMap: () => this.closeMap(),
       sound,
+    });
+    this.photo = new PhotoScreen(this.ui, {
+      zoom: (direction) => {
+        this.photoDistance = stepDistance(this.photoDistance, direction);
+      },
+      toggleShip: () => {
+        const group = this.player.model.group;
+        group.visible = !group.visible;
+        return group.visible;
+      },
+      shoot: () => {
+        this.photoShot = true;
+        this.audio.shutter();
+        this.photo.blink();
+      },
+      close: () => this.resume(),
+      sound: (kind) => (kind === 'click' ? this.audio.click() : kind === 'deny' ? this.audio.deny() : this.audio.shutter()),
     });
     this.stationUi = new StationScreen(this.ui, {
       save: () => this.save,
@@ -486,26 +513,43 @@ export class Game {
     });
 
     // Drag on the 3D view to look around the ship while docked.
-    let dragging = -1;
-    let lastX = 0;
-    let lastY = 0;
+    // In photo mode the same drag places the camera, and two fingers move it in and out.
+    const fingers = new Map<number, { x: number; y: number }>();
+    const orbit = { yaw: 0, pitch: 0 };
     this.canvas.addEventListener('pointerdown', (event) => {
-      if (this.mode !== 'docked' && !this.shipView) return;
-      dragging = event.pointerId;
-      lastX = event.clientX;
-      lastY = event.clientY;
+      if (this.mode !== 'docked' && !this.shipView && !this.photoView) return;
+      fingers.set(event.pointerId, { x: event.clientX, y: event.clientY });
       this.canvas.setPointerCapture?.(event.pointerId);
     });
     this.canvas.addEventListener('pointermove', (event) => {
-      if (event.pointerId !== dragging) return;
-      this.cameraRig.orbitYaw -= (event.clientX - lastX) * 0.008;
-      this.cameraRig.orbitPitch = Math.min(1.2, Math.max(-0.9, this.cameraRig.orbitPitch + (event.clientY - lastY) * 0.006));
-      lastX = event.clientX;
-      lastY = event.clientY;
-      this.orbitDragged = 6;
+      const finger = fingers.get(event.pointerId);
+      if (!finger) return;
+      const rig = this.cameraRig;
+      if (this.photoView && fingers.size >= 2) {
+        // Pinch: how the gap to the other finger changed with this move.
+        for (const [id, other] of fingers) {
+          if (id === event.pointerId) continue;
+          const before = Math.hypot(finger.x - other.x, finger.y - other.y);
+          const after = Math.hypot(event.clientX - other.x, event.clientY - other.y);
+          this.photoDistance = pinchDistance(this.photoDistance, before, after);
+          break;
+        }
+      } else if (this.photoView) {
+        orbit.yaw = rig.orbitYaw;
+        orbit.pitch = rig.orbitPitch;
+        dragOrbit(orbit, event.clientX - finger.x, event.clientY - finger.y);
+        rig.orbitYaw = orbit.yaw;
+        rig.orbitPitch = orbit.pitch;
+      } else {
+        rig.orbitYaw -= (event.clientX - finger.x) * 0.008;
+        rig.orbitPitch = Math.min(1.2, Math.max(-0.9, rig.orbitPitch + (event.clientY - finger.y) * 0.006));
+        this.orbitDragged = 6;
+      }
+      finger.x = event.clientX;
+      finger.y = event.clientY;
     });
     const end = (event: PointerEvent) => {
-      if (event.pointerId === dragging) dragging = -1;
+      fingers.delete(event.pointerId);
     };
     this.canvas.addEventListener('pointerup', end);
     this.canvas.addEventListener('pointercancel', end);
@@ -722,9 +766,13 @@ export class Game {
 
   /** Back to flying, from the pause sheet, the map or the ship screen. */
   private resume(): void {
-    const wasShipView = this.shipView;
+    const wasShipView = this.shipView || this.photoView;
+    if (this.photoView) this.player.model.group.visible = true;
     this.paused = false;
     this.shipView = false;
+    this.photoView = false;
+    this.photoShot = false;
+    this.photo.hide();
     this.menus.close();
     this.map.hide();
     if (this.mode !== 'flight') return;
@@ -750,6 +798,11 @@ export class Game {
     }
     if (this.stationUi.inFlight) {
       this.closeShip();
+      return true;
+    }
+    if (this.photoView) {
+      // From the picture back to the camera, then from the camera back to flying.
+      if (!this.photo.back()) this.resume();
       return true;
     }
     return this.menus.back();
@@ -795,6 +848,27 @@ export class Game {
     this.cameraRig.orbitPitch = 0.24;
     this.orbitDragged = 0;
     this.stationUi.showShip();
+  }
+
+  /** Photo mode, from the pause sheet: everything holds still and the camera is free. */
+  private openPhoto(): void {
+    if (this.mode !== 'flight') return;
+    const p = this.player;
+    this.menus.close();
+    this.paused = true;
+    this.photoView = true;
+    this.photoDistance = 1;
+    this.photoShot = false;
+    this.input.setVisible(false);
+    this.hud.setVisible(false);
+    this.audio.engine(0, 0, 0, false);
+    p.model.setExteriorVisible(true);
+    // Nothing is moving, so there is frame time to spare: draw as sharp as the phone allows.
+    this.renderer.sharpest();
+    // Start on the rear quarter, near where the chase camera was.
+    this.cameraRig.orbitYaw = Math.atan2(-p.state.forward.x, -p.state.forward.z) + 0.5;
+    this.cameraRig.orbitPitch = 0.22;
+    this.photo.show();
   }
 
   private closeShip(): void {
@@ -848,13 +922,19 @@ export class Game {
     } else {
       // Paused. Start on a controller backs out one step, as Escape does on a keyboard.
       if (this.input.padStart()) this.closeTop();
-      if (this.shipView) {
+      if (this.shipView || this.photoView) {
         // The world holds still; only the camera moves.
         this.orbitDragged = Math.max(0, this.orbitDragged - dt);
         this.updateCameraAndWorld(dt, true);
       }
     }
     r.render();
+    if (this.photoShot) {
+      // Read the picture back in the same turn it was drawn, while it is still in the buffer.
+      this.photoShot = false;
+      const name = photoName(new Date());
+      this.canvas.toBlob((blob) => (blob ? this.photo.present(blob, name) : this.photo.failed()), 'image/jpeg', 0.92);
+    }
   };
 
   /** @param frozen move the camera only: the world's clocks stand still */
@@ -871,6 +951,8 @@ export class Game {
 
     if (this.mode === 'dead') {
       this.cameraRig.wreck(cameraDt, state, p.model.geo.radius, this.crashFloor);
+    } else if (this.photoView) {
+      this.cameraRig.orbit(cameraDt, state.position, p.model.geo.radius, false, this.photoDistance);
     } else if (this.mode === 'flight' && !this.shipView) {
       this.cameraRig.update(dt, state, p.model, cruise, this.sunlight, this.input.flight);
     } else {
@@ -1805,6 +1887,9 @@ export class Game {
       racing: this.racing?.active?.def.id ?? null,
       shipRadius: p.model?.geo.radius ?? 0,
       shipView: this.shipView,
+      photo: this.photoView ? (this.photo.reviewing ? 'review' : 'camera') : null,
+      photoDistance: this.photoDistance,
+      shipShown: this.player.model.group.visible,
       map: this.map?.open ?? false,
       throttle: this.input?.flight.throttle ?? 0,
       menu: this.menus?.open ?? false,

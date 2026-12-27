@@ -111,6 +111,14 @@ export class Renderer {
     this.farCamera.updateProjectionMatrix();
   }
 
+  /** Draws at the sharpest this device is allowed, whatever the frame rate has been (photo mode: nothing is moving). */
+  sharpest(): void {
+    if (!this.drs.toMax()) return;
+    this.gl.setPixelRatio(this.drs.ratio);
+    this.gl.setSize(this.width, this.height, false);
+    this.onPixelRatioChange?.(this.drs.ratio);
+  }
+
   /** Feed the frame time to dynamic resolution and apply any change. */
   adapt(frameMs: number): void {
     if (this.drs.update(frameMs)) {
