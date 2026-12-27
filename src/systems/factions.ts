@@ -12,7 +12,7 @@ import type { LauncherDef } from './flares';
  */
 
 export type FactionId = 'pirate' | 'quillid' | 'dreth' | 'nacre';
-export type EnemyKind = 'raider' | 'needle' | 'broodmother' | 'lancer' | 'bulwark' | 'shard' | 'prism';
+export type EnemyKind = 'raider' | 'carrier' | 'needle' | 'broodmother' | 'lancer' | 'bulwark' | 'shard' | 'prism';
 
 export const FACTION_IDS: readonly FactionId[] = ['pirate', 'quillid', 'dreth', 'nacre'];
 
@@ -67,6 +67,11 @@ export interface AiDef {
    * 0 for dogfighters.
    */
   standoff: number;
+  /**
+   * A capital ship proper: she holds her course instead of breaking away when
+   * crowded, and her guns are in turrets, so they bear without her turning.
+   */
+  capital?: boolean;
 }
 
 export interface AbilityDef {
@@ -102,6 +107,18 @@ export interface EnemyDef {
   minRadius: number;
   /** Capital-class: bigger blast, counts as the wing's centrepiece. */
   heavy: boolean;
+  /**
+   * For a ship far longer than she is wide. Shots are tested along the keel,
+   * and the pilot cannot fly through her.
+   */
+  keel?: {
+    /** Half the length of the line down her middle that the hull is measured from. */
+    half: number;
+    /** How far the hull reaches out from that line. */
+    beam: number;
+    /** Whatever stands proud of the hull, as balls in her own frame: x, y, z, radius. */
+    knobs: readonly (readonly [number, number, number, number])[];
+  };
   /** Credits paid for the kill at tier 0. */
   bounty: number;
   /** Hull colour, also used for its wreckage. */
@@ -126,6 +143,22 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
     weapon: PULSE, ai: DOGFIGHT,
     // Seasoned crews and wanted pilots carry missiles; a new pilot's first raiders do not.
     abilities: { missiles: { fromTier: 1, every: [11, 17], min: 700, max: 3200, cone: 0.5 } },
+  },
+
+  // The pirates' one capital ship, met only as a set piece (systems/carrier.ts).
+  carrier: {
+    kind: 'carrier', faction: 'pirate', label: 'Carrier', hull: 1800, shield: 500, speed: 70, boost: 150, accel: 22, pitch: 0.1, yaw: 0.1,
+    // The one knob is the island that stands on her flight deck.
+    minRadius: 30, heavy: true, keel: { half: 100, beam: 30, knobs: [[21, 28, 18, 15]] }, bounty: 2500, paint: 0x5c5559, trim: 0xa8261c, glow: 0xff5a3a,
+    // Turret flak: slow enough to slide out from under, and it comes from all round.
+    weapon: { ...PULSE, damage: 6, speed: 1900, burst: 5, gap: 0.2, cooldown: [1.3, 2.1], range: 3400, cone: Math.PI, spread: 0.016, size: 1.5, color: 0xff7a3a, sound: 1 },
+    ai: { attackRange: 3400, breakNear: 0, breakTime: [0, 0], standoff: 1500, capital: true },
+    abilities: {
+      // Plated everywhere but the stern: only fire from astern, into the engines, bites properly.
+      frontArmour: { through: 0.3, arc: 2.2 },
+      spawn: { kind: 'raider', every: 18, batch: 2, max: 3 },
+      missiles: { fromTier: 0, every: [10, 15], min: 900, max: 4200, cone: Math.PI },
+    },
   },
 
   // --- Quillid: numbers ----------------------------------------------------

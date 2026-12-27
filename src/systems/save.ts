@@ -90,6 +90,8 @@ export interface SaveData {
   standing: Record<string, number>;
   /** Wanted pirates brought down, by their place on the list. */
   wantedTaken: number[];
+  /** Pirate carriers destroyed. */
+  carriersDown: number;
   /** Prices the pilot's own trading has moved: net units sold lately, by station and commodity. */
   pressure: Record<string, number>;
   /** Seconds of flight time; drives market drift and mission refresh. */
@@ -149,6 +151,7 @@ export function defaultSave(): SaveData {
     met: [],
     standing: {},
     wantedTaken: [],
+    carriersDown: 0,
     pressure: {},
     playTime: 0,
     tutorial: false,
@@ -253,6 +256,7 @@ export function sanitizeSave(raw: unknown): SaveData {
     const value = num(rawStanding[station.id], 0, 0, 100);
     if (value > 0) save.standing[station.id] = value;
   }
+  save.carriersDown = Math.round(num(r.carriersDown, 0, 0, 10_000));
   if (Array.isArray(r.wantedTaken)) {
     const taken = r.wantedTaken.filter((n): n is number => Number.isInteger(n) && n >= 0 && n < 100_000);
     save.wantedTaken = [...new Set(taken)].slice(0, 2000);

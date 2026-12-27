@@ -24,6 +24,7 @@ import { briefFor, School, type Facts, type SchoolView } from './systems/school'
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
+import { CARRIER, carrierAt, carrierDue, CarrierFight, carrierIndex, carrierTag } from './systems/carrier';
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
 import { weaponById } from './ship/weapons';
@@ -286,6 +287,10 @@ export class Game {
   private contextLost = false;
   private readonly surveyProgress = new Map<string, number>();
   private readonly bountyCooldown = new Map<string, number>();
+  /** The meeting with the pirates' carrier, while she is in the fight. */
+  private carrierFight: CarrierFight | null = null;
+  /** Whether the pilot has been told, this meeting, where the carrier is weak. */
+  private carrierHinted = false;
   private readonly rng = new Rng(Date.now() & 0xffff);
   private readonly blips: RadarBlip[] = Array.from({ length: 32 }, () => ({ x: 0, y: 0, z: 0, kind: 0 as const }));
   /** What the cockpit instruments show; refilled in place, never reallocated. */
@@ -377,7 +382,14 @@ export class Game {
       onPlayerHit: (damage, from) => this.damagePlayer(damage, from),
       onPlayerDrain: (energy, shield) => this.drainPlayer(energy, shield),
       onEnemyDestroyed: (enemy) => this.enemyDestroyed(enemy),
-      onAbility: (cue, at) => this.audio.ability(cue, at.distanceTo(this.player.state.position)),
+      onAbility: (cue, at, enemy) => {
+        this.audio.ability(cue, at.distanceTo(this.player.state.position));
+        // The first shot her plating turns is the moment to say where she is weak.
+        if (cue === 'deflect' && enemy.def.kind === 'carrier' && !this.carrierHinted) {
+          this.carrierHinted = true;
+          this.hud.toast('Her plating turns your fire. Get astern and hit the engines.', 'info', 8000);
+        }
+      },
       onMissileInbound: () => this.missileInbound(),
       onWardHit: (damage) => this.wardHit(damage),
       onMissileFooled: () => {
@@ -1005,7 +1017,11 @@ export class Game {
       heading: p.state.forward,
       discovered: this.discoveredSet,
       // Contract targets and the haunts on the wanted board can be steered for before they are found.
-      revealed: new Set([...this.save.missions.map((m) => m.target), ...wantedBoard(this.save.wantedTaken).map((w) => w.haunt)]),
+      revealed: new Set([
+        ...this.save.missions.map((m) => m.target),
+        ...wantedBoard(this.save.wantedTaken).map((w) => w.haunt),
+        ...[carrierDue(this.save.wantedTaken.length, this.save.carriersDown)].flatMap((carrier) => (carrier ? [carrier.haunt] : [])),
+      ]),
       navTarget: this.nav?.id ?? null,
       raceBest: this.save.raceBest,
       sales: this.saleLines(),
@@ -1748,7 +1764,23 @@ export class Game {
       this.hud.toast(`${enemy.name} destroyed · +${credits(bounty)}`, 'good');
     }
     const wanted = wantedIndex(enemy.bounty);
-    if (wanted >= 0) {
+    const carrier = carrierIndex(enemy.bounty);
+    if (carrier >= 0) {
+      // The carrier: the biggest prize going, paid on the spot, and every station hears of it.
+      const def = carrierAt(carrier);
+      if (carrier === save.carriersDown) {
+        save.carriersDown++;
+        save.credits += def.prize;
+        const before = { ...save.standing };
+        for (const station of this.stations.list) gainStanding(save.standing, station.def.id, GAINS.carrier);
+        this.hud.toast(`The carrier ${def.name} is destroyed · +${credits(def.prize)}`, 'good', 7000);
+        this.toastPromotions(before);
+        this.audio.chime();
+        this.voice.say('contract');
+        this.cameraRig.shake(0.7);
+      }
+      this.carrierFight = null;
+    } else if (wanted >= 0) {
       // A wanted pirate: paid on the spot, and every station hears of it.
       const paid = collectWanted(save.wantedTaken, wanted);
       if (paid > 0) {
@@ -1788,6 +1820,54 @@ export class Game {
   /** One line per station where the pilot has just risen a rank. */
   private promotionLines(before: Readonly<Record<string, number>>): string[] {
     return promotions(before, this.save.standing).map(({ stationId, rank }) => `${this.stations.byId(stationId)?.def.name ?? 'A station'} now counts you as ${rank.name}: ${perks(rank)}.`);
+  }
+
+  /** The carrier arrives. @param anyway even if the pirates have not been stung enough yet (tests) */
+  private meetCarrier(distance: number, anyway = false): boolean {
+    const save = this.save;
+    const def = carrierDue(save.wantedTaken.length, save.carriersDown) ?? (anyway ? carrierAt(save.carriersDown) : null);
+    if (!def) return false;
+    const tag = carrierTag(def.index);
+    const carrier = this.combat.spawnCarrier(this.arrivalPoint(distance, tmpA), def.tier, this.player.state.position, def.name, tag, CARRIER.escorts);
+    this.carrierFight = new CarrierFight(def);
+    this.bountyCooldown.set(tag, 60);
+    this.combat.target = carrier;
+    this.voice.say('wanted');
+    this.carrierHinted = false;
+    this.announce('pirate', `The carrier ${def.name} is here · ${credits(def.prize)} for her`);
+    return true;
+  }
+
+  /** Runs the carrier fight: launches everything at one stage, runs for the jump at the next. */
+  private tendCarrier(dt: number): void {
+    const fight = this.carrierFight;
+    if (!fight) return;
+    const carrier = this.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+    if (!carrier) {
+      // Lost her: docked, died, or left her far behind. She will be back where she was.
+      this.carrierFight = null;
+      return;
+    }
+    for (const cue of fight.update(dt, carrier.hull / carrier.hullMax)) {
+      if (cue.kind === 'scramble') {
+        carrier.extraYoung = CARRIER.scrambleExtra;
+        carrier.spawnTimer = 0;
+        this.hud.toast(`${fight.def.name} is launching everything she has`, 'bad', 5000);
+        this.audio.warning();
+      } else if (cue.kind === 'run') {
+        carrier.fleeing = true;
+        this.hud.toast(`${fight.def.name} is running for the jump: ${cue.seconds} seconds`, 'bad', 6000);
+        this.audio.warning();
+      } else if (cue.kind === 'count') {
+        this.hud.toast(`${fight.def.name} jumps in ${cue.seconds} seconds`, 'bad', 3000);
+      } else {
+        this.combat.jumpAway(carrier);
+        this.carrierFight = null;
+        this.bountyCooldown.set(carrierTag(fight.def.index), CARRIER.back);
+        const haunt = navPointById(fight.def.haunt);
+        this.hud.toast(`${fight.def.name} got away. She will be back${haunt ? ` off ${haunt.name}` : ''}.`, 'info', 7000);
+      }
+    }
   }
 
   private toastPromotions(before: Readonly<Record<string, number>>): void {
@@ -2103,6 +2183,13 @@ export class Game {
       if (left <= dt) this.bountyCooldown.delete(id);
       else this.bountyCooldown.set(id, left - dt);
     }
+    // The carrier lies off her haunt once the pirates have been stung often enough.
+    this.tendCarrier(dt);
+    if (this.combat.hostileCount === 0 && !p.state.cruising && this.racing.active === null) {
+      const carrier = carrierDue(save.wantedTaken.length, save.carriersDown);
+      const haunt = carrier ? navPointById(carrier.haunt) : undefined;
+      if (carrier && haunt && !this.bountyCooldown.has(carrierTag(carrier.index)) && pos.distanceTo(haunt.pos) <= haunt.radius + CARRIER.range) this.meetCarrier(3200);
+    }
     // Wanted pirates keep to their haunts; come near one and they come out.
     if (this.combat.hostileCount === 0 && !p.state.cruising && this.racing.active === null) {
       for (const wanted of wantedBoard(save.wantedTaken)) {
@@ -2342,6 +2429,9 @@ export class Game {
 
     if (target && target.alive) {
       dash.targetName = `${target.name} · ${distance(pos.distanceTo(target.position))}`;
+      // While the carrier is running, the count to her jump stays in view beside her name.
+      const fight = this.carrierFight;
+      if (fight && fight.stage === 'run' && target.name === fight.def.name) dash.targetName += ` · jumps in ${Math.ceil(fight.jumpIn)}s`;
       dash.targetShield = target.shieldMax ? target.shield / target.shieldMax : 0;
       dash.targetHull = target.hull / target.hullMax;
       hud.setTarget(dash.targetName, dash.targetShield, dash.targetHull);
@@ -2395,6 +2485,13 @@ export class Game {
   // ===========================================================================
   // Debug / test hooks (used by the automated smoke test; harmless in play)
   // ===========================================================================
+
+  /** Brings the carrier out ahead of the ship, as if the pirates had been stung often enough. */
+  debugCarrier(distance = 3200): boolean {
+    this.combat.clear();
+    this.carrierFight = null;
+    return this.meetCarrier(distance, true);
+  }
 
   /** Moves the ship alongside the waiting shuttle of an escort contract. */
   debugEscort(gap = 900, above = 60): boolean {
@@ -2507,6 +2604,8 @@ export class Game {
       pressure: { ...this.save.pressure },
       wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),
       wantedTaken: this.save.wantedTaken.length,
+      carriersDown: this.save.carriersDown,
+      carrier: this.carrierFight ? `${this.carrierFight.stage}:${Math.ceil(this.carrierFight.jumpIn)}` : '',
       standing: { ...this.save.standing },
       event: this.events?.active ? `${this.events.active.kind}:${this.events.active.stage}:${this.events.active.pods}` : null,
       cargo: Object.values(this.save.cargo).reduce((sum, n) => sum + n, 0),

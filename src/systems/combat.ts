@@ -28,6 +28,7 @@ import type { Station } from '../world/stations';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './damage';
 import { armourFactor, blinkPoint, ENEMIES, FACTIONS, toughness, wingFor, type AbilityDef, type EnemyDef, type EnemyKind, type FactionId, type WeaponDef } from './factions';
 import type { Effects } from './fx';
+import { segmentDistanceSq } from './carrier';
 
 const MAX_BOLTS = 160;
 /** A broodmother's young included: more than this and the frame rate pays. */
@@ -175,6 +176,10 @@ export class Enemy implements Target {
   readonly armed: boolean;
   /** Sent after the ward rather than the pilot. Ends the moment the pilot hurts it. */
   huntsWard = false;
+  /** A capital ship making off: she turns away and runs, guns still firing. */
+  fleeing = false;
+  /** Young she may have out beyond her class's usual limit. */
+  extraYoung = 0;
   /** Where its quarry was when it last had sight of it, and for how long it has had none. */
   readonly lastSeen = new Vector3();
   blind = 0;
@@ -207,9 +212,10 @@ export class Enemy implements Target {
     } else {
       this.paint = def.paint;
       const hull = def.faction === 'quillid' ? assets.chitin : def.faction === 'nacre' ? assets.crystal : assets.hull;
-      this.model = new ShipModel(assets, { geo: alienGeometry(kind), glow: def.glow }, { singleGlow: true, shared: true, hull, plume: def.faction !== 'nacre' });
+      this.model = new ShipModel(assets, { geo: alienGeometry(kind), glow: def.glow }, { singleGlow: !def.keel, shared: true, hull, plume: def.faction !== 'nacre' });
       this.stats = alienStats(def);
-      if (flagship) scale = 1.2;
+      // A ship already the size of a station is not made bigger for being the mark.
+      if (flagship && !def.keel) scale = 1.2;
     }
     this.model.group.scale.setScalar(scale);
     this.radius = Math.max(def.minRadius, this.model.geo.radius * 0.9 * scale);
@@ -303,6 +309,38 @@ function segmentHitsSphere(p0: Vector3, p1: Vector3, center: Vector3, radius: nu
   const lengthSq = d.lengthSq();
   const t = lengthSq > 0 ? Math.min(1, Math.max(0, f.dot(d) / lengthSq)) : 0;
   return tmpC.copy(p0).addScaledVector(d, t).distanceToSquared(center) <= radius * radius;
+}
+
+const keelA = new Vector3();
+const keelB = new Vector3();
+const keelPoint = new Vector3();
+
+/** The two ends of a long ship's keel, in the world. */
+function keelEnds(enemy: Enemy, half: number): void {
+  keelA.copy(enemy.state.position).addScaledVector(enemy.state.forward, half);
+  keelB.copy(enemy.state.position).addScaledVector(enemy.state.forward, -half);
+}
+
+/**
+ * Whether a shot along p0→p1 touches a ship. Most are near enough round; a
+ * long one is tested along her keel, so a shot past her flank is a miss.
+ */
+function shotHits(p0: Vector3, p1: Vector3, enemy: Enemy, pad: number): boolean {
+  if (!segmentHitsSphere(p0, p1, enemy.position, enemy.radius * 1.25 + pad)) return false;
+  const keel = enemy.def.keel;
+  if (!keel) return true;
+  keelEnds(enemy, keel.half);
+  const reach = keel.beam * 1.15 + pad;
+  if (segmentDistanceSq(p0, p1, keelA, keelB) <= reach * reach) return true;
+  for (const knob of keel.knobs) {
+    if (segmentHitsSphere(p0, p1, knobCentre(enemy, knob, keelPoint), knob[3] + pad)) return true;
+  }
+  return false;
+}
+
+/** Where one of the things that stand proud of a long ship's hull is, in the world. */
+function knobCentre(enemy: Enemy, knob: readonly [number, number, number, number], out: Vector3): Vector3 {
+  return out.set(knob[0], knob[1], knob[2]).applyQuaternion(enemy.state.quaternion).add(enemy.state.position);
 }
 
 export class Combat {
@@ -478,6 +516,65 @@ export class Combat {
       wing.push(enemy);
     }
     return wing;
+  }
+
+  /**
+   * The pirates' carrier, with a few raiders flying beside her. She arrives
+   * broadside on and under way, not nose-on like a fighter.
+   * @returns the carrier herself
+   */
+  spawnCarrier(center: Vector3, tier: number, playerPosition: Vector3, name: string, bountyId: string, escorts: number): Enemy {
+    const carrier = this.addEnemy('carrier', tier, true, name);
+    carrier.bounty = bountyId;
+    carrier.state.position.copy(center);
+    // Across the pilot's path, so the first thing seen of her is her whole length.
+    const toPlayer = tmpA.subVectors(playerPosition, center).normalize();
+    const across = tmpB.set(-toPlayer.z, 0, toPlayer.x);
+    if (across.lengthSq() < 1e-6) across.set(1, 0, 0);
+    this.faceAndGo(carrier, tmpC.copy(center).addScaledVector(across.normalize(), 1000));
+    carrier.lastSeen.copy(playerPosition);
+    carrier.cooldown = this.rng.range(2, 3);
+    for (let i = 0; i < escorts && this.enemies.length < MAX_ENEMIES; i++) {
+      const escort = this.addEnemy('raider', tier, false, '');
+      escort.mother = carrier;
+      carrier.children++;
+      escort.state.position.set(this.rng.gauss(), this.rng.gauss() * 0.4, this.rng.gauss()).normalize().multiplyScalar(this.rng.range(260, 520)).add(center);
+      this.faceAndGo(escort, playerPosition);
+      escort.cooldown = this.rng.range(0.5, 2);
+    }
+    return carrier;
+  }
+
+  /**
+   * Keeps the pilot out of something solid on a big ship: put back outside
+   * it, thrown off as hard as it was met, and hurt if that was hard.
+   * @param middle the nearest point of the solid thing's middle
+   * @param reach how far it reaches from there
+   */
+  private fendOff(player: PlayerCombatant, enemy: Enemy, middle: Vector3, reach: number): void {
+    const at = player.state.position;
+    const normal = tmpA.subVectors(at, middle);
+    const gap = normal.length();
+    if (gap >= reach + player.radius) return;
+    if (gap > 1e-3) normal.multiplyScalar(1 / gap);
+    else normal.set(0, 1, 0).applyQuaternion(enemy.state.quaternion);
+    const closing = -tmpB.subVectors(player.state.velocity, enemy.state.velocity).dot(normal);
+    at.copy(middle).addScaledVector(normal, reach + player.radius);
+    if (closing > 0) player.state.velocity.addScaledVector(normal, closing * 1.3);
+    player.state.dropCruise();
+    if (closing > 25) {
+      this.fx.spark(tmpC.copy(middle).addScaledVector(normal, reach), 0xffd0a0, 2.4);
+      this.events.onPlayerHit((closing - 25) * 0.4, middle);
+    }
+  }
+
+  /** A ship jumps clear and is gone: a flash, and nothing paid. */
+  jumpAway(enemy: Enemy): void {
+    if (!this.enemies.includes(enemy)) return;
+    const size = enemy.def.keel ? enemy.def.keel.half * 1.4 : enemy.radius * 2.4;
+    this.fx.puff(enemy.position, size, 0.9, 0xbfe4ff);
+    this.fx.spark(enemy.position, 0xffffff, enemy.def.keel ? 9 : 3);
+    this.removeEnemy(enemy);
   }
 
   /** Raiders sent after the ward: they arrive around `center` and go for it, not the pilot. */
@@ -749,8 +846,11 @@ export class Combat {
     // The nearest ship in the path.
     let struck: Enemy | null = null;
     for (const enemy of this.enemies) {
-      if (!segmentHitsSphere(origin, end, enemy.position, enemy.radius * 1.25)) continue;
-      const along = Math.max(0, tmpA.subVectors(enemy.position, origin).dot(direction) - enemy.radius);
+      if (!shotHits(origin, end, enemy, 0)) continue;
+      // A long ship is struck where the beam meets her keel, not at her middle.
+      const keel = enemy.def.keel;
+      if (keel) segmentDistanceSq(origin, end, keelA, keelB, keelPoint);
+      const along = Math.max(0, tmpA.subVectors(keel ? keelPoint : enemy.position, origin).dot(direction) - (keel ? keel.beam : enemy.radius));
       if (along < reach) {
         reach = along;
         struck = enemy;
@@ -893,7 +993,15 @@ export class Combat {
   private destroyEnemy(enemy: Enemy): void {
     const big = enemy.boss || enemy.def.heavy;
     const shards = big ? 22 : enemy.def.kind === 'needle' ? 5 : 11;
-    this.fx.detonate(enemy.position, enemy.radius * (big ? 1.3 : 0.8), enemy.velocity, shards, enemy.paint);
+    const keel = enemy.def.keel;
+    if (keel) {
+      // She goes up along her whole length, not in one ball at the middle.
+      for (const at of [-0.85, -0.4, 0.45, 0.9]) {
+        tmpA.copy(enemy.position).addScaledVector(enemy.state.forward, keel.half * at);
+        this.fx.detonate(tmpA, keel.beam * 1.5, enemy.velocity, 8, enemy.paint);
+      }
+    }
+    this.fx.detonate(enemy.position, (keel ? keel.beam * 2.4 : enemy.radius) * (big ? 1.3 : 0.8), enemy.velocity, shards, enemy.paint);
     this.events.onExplosion(enemy.position, big);
     this.events.onEnemyDestroyed(enemy);
     this.removeEnemy(enemy);
@@ -919,6 +1027,25 @@ export class Combat {
     this.fx.puff(state.position, enemy.radius * 2.4, 0.5, glow);
     this.fx.spark(state.position, glow, 2.2);
     this.events.onAbility('blink', state.position, enemy);
+  }
+
+  /**
+   * A ship with turrets all round fires the next one that can see the target,
+   * not one on her far side through her own hull.
+   */
+  private pickTurret(enemy: Enemy, at: Vector3): void {
+    const muzzles = enemy.model.geo.muzzles;
+    // The way to the target, in her own frame.
+    const local = keelPoint.subVectors(at, enemy.state.position).applyQuaternion(tmpQ.copy(enemy.state.quaternion).invert());
+    for (let k = 0; k < muzzles.length; k++) {
+      const index = (enemy.muzzle + k) % muzzles.length;
+      const muzzle = muzzles[index]!;
+      // A turret faces outward from the keel: it sees whatever lies on its own side of her.
+      if (muzzle.x * local.x + muzzle.y * local.y > 0) {
+        enemy.muzzle = index;
+        return;
+      }
+    }
   }
 
   private muzzlePoint(enemy: Enemy, out: Vector3, advance: boolean): Vector3 {
@@ -958,6 +1085,7 @@ export class Combat {
     const state = enemy.state;
     const weapon = enemy.def.weapon;
     const direction = tmpD;
+    if (enemy.def.keel) this.pickTurret(enemy, player.state.position);
     if (along) direction.copy(along);
     else this.aimDirection(enemy, player, direction);
     const origin = this.muzzlePoint(enemy, tmpC, true);
@@ -976,13 +1104,14 @@ export class Combat {
 
   /** A mother ship lets go another clutch, up to her limit and the scene's. */
   private spawnYoung(mother: Enemy, player: PlayerCombatant, spawn: NonNullable<AbilityDef['spawn']>): void {
-    const room = Math.min(spawn.batch, spawn.max - mother.children, MAX_ENEMIES - this.enemies.length);
+    const room = Math.min(spawn.batch + mother.extraYoung, spawn.max + mother.extraYoung - mother.children, MAX_ENEMIES - this.enemies.length);
     for (let i = 0; i < room; i++) {
       const young = this.addEnemy(spawn.kind, 0, false, '');
       young.mother = mother;
       mother.children++;
       const out = tmpD.set(this.rng.gauss(), -1 - Math.abs(this.rng.gauss()), this.rng.gauss()).normalize().applyQuaternion(mother.state.quaternion);
-      young.state.position.copy(mother.state.position).addScaledVector(out, mother.radius * 0.9);
+      // A long ship lets them go from the bay under her belly, not from a ball round her middle.
+      young.state.position.copy(mother.state.position).addScaledVector(out, mother.def.keel ? mother.def.keel.beam * 1.4 : mother.radius * 0.9);
       this.faceAndGo(young, player.state.position);
       young.state.velocity.copy(out).multiplyScalar(120).add(mother.state.velocity);
       young.cooldown = this.rng.range(1, 2);
@@ -1034,7 +1163,7 @@ export class Combat {
     enemy.wantBlink = false;
 
     const spawn = def.abilities.spawn;
-    if (spawn && player.alive && distance < 6000) {
+    if (spawn && player.alive && distance < 6000 && !enemy.fleeing) {
       enemy.spawnTimer -= dt;
       if (enemy.spawnTimer <= 0) {
         enemy.spawnTimer = spawn.every;
@@ -1057,7 +1186,13 @@ export class Combat {
     }
 
     let aimAngle = Math.PI;
-    if (enemy.mode === 'break') {
+    if (enemy.fleeing) {
+      // Making off: straight away from the pilot, everything the engines have. The turrets go on firing.
+      steerToward(state, tmpC.subVectors(state.position, player.state.position).normalize().multiplyScalar(4000).add(state.position), steer, 2.6);
+      input.boost = true;
+      if (seen && distance < ai.attackRange) enemy.mode = 'attack';
+      aimAngle = 0;
+    } else if (enemy.mode === 'break') {
       steerToward(state, enemy.breakPoint, steer);
       input.boost = true;
       if (enemy.timer <= 0) enemy.mode = 'approach';
@@ -1071,8 +1206,12 @@ export class Combat {
       const aim = weapon.speed > 0 ? this.leadPoint(state, playerAsTarget(player), tmpC, weapon.speed) : tmpC.copy(player.state.position);
       aimAngle = steerToward(state, aim, steer, 2.6);
       input.boost = distance > 1500;
-      if (enemy.mode === 'approach' && distance < ai.attackRange && aimAngle < 0.3) enemy.mode = 'attack';
-      if (ai.standoff > 0) {
+      if (enemy.mode === 'approach' && distance < ai.attackRange && (aimAngle < 0.3 || ai.capital)) enemy.mode = 'attack';
+      // Turrets bear wherever she is pointing.
+      if (ai.capital) aimAngle = 0;
+      if (ai.capital) {
+        // Holds her course: no breaking away for a ship this size.
+      } else if (ai.standoff > 0) {
         if (distance < ai.standoff * 0.45 && enemy.charge <= 0) {
           // Crowded: turn away and open the range again. Its stern is exposed while it does.
           enemy.mode = 'break';
@@ -1118,7 +1257,8 @@ export class Combat {
 
     input.pitch = steer.pitch;
     input.yaw = steer.yaw;
-    if (ai.standoff > 0) input.throttle = enemy.mode === 'break' || distance > ai.standoff ? 1 : 0.15;
+    if (enemy.fleeing) input.throttle = 1;
+    else if (ai.standoff > 0) input.throttle = enemy.mode === 'break' || distance > ai.standoff ? 1 : 0.15;
     else input.throttle = enemy.mode === 'attack' && distance < 700 ? 0.75 : 1;
     stepFlight(state, input, enemy.stats, ENV, dt);
 
@@ -1223,6 +1363,18 @@ export class Combat {
       }
     }
 
+    // --- Hulls too big to fly through ---------------------------------------
+    if (player.alive) {
+      for (const enemy of this.enemies) {
+        const keel = enemy.def.keel;
+        if (!keel) continue;
+        keelEnds(enemy, keel.half);
+        segmentDistanceSq(player.state.position, player.state.position, keelA, keelB, keelPoint);
+        this.fendOff(player, enemy, keelPoint, keel.beam);
+        for (const knob of keel.knobs) this.fendOff(player, enemy, knobCentre(enemy, knob, keelPoint), knob[3]);
+      }
+    }
+
     // --- Bolts -------------------------------------------------------------
     const prev = this.prev;
     const cur = this.cur;
@@ -1236,7 +1388,7 @@ export class Combat {
 
       if (!spent && mine) {
         for (const enemy of this.enemies) {
-          if (segmentHitsSphere(prev, cur, enemy.position, enemy.radius * 1.25)) {
+          if (shotHits(prev, cur, enemy, 0)) {
             const shot = tmpD.subVectors(cur, prev).normalize();
             if (this.damageEnemy(enemy, damage, shot, cur, this.boltPierce[i]!)) this.destroyEnemy(enemy);
             spent = true;
@@ -1319,7 +1471,13 @@ export class Combat {
       if (target && target.alive) {
         const to = tmpA.subVectors(target.position, missile.position);
         const distance = to.length();
-        if (distance < target.radius + 14) detonate = true;
+        const keel = target instanceof Enemy ? target.def.keel : undefined;
+        if (keel && target instanceof Enemy) {
+          // A long ship is struck wherever along her length the missile meets her.
+          keelEnds(target, keel.half);
+          const reach = keel.beam + 14;
+          if (segmentDistanceSq(missile.position, missile.position, keelA, keelB) < reach * reach) detonate = true;
+        } else if (distance < target.radius + 14) detonate = true;
         // Proportional pursuit: bend velocity toward the target, then hold speed.
         to.multiplyScalar(MISSILE_SPEED / Math.max(distance, 1));
         missile.velocity.lerp(to.add(target.velocity), Math.min(1, dt * 3.2));

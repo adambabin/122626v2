@@ -24,6 +24,7 @@ import { buildLogbook } from '../systems/logbook';
 import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from '../systems/missions';
 import { nextRank, perks, rankFor, standingAt, tradeEdge, withStanding } from '../systems/standing';
 import { wantedBoard } from '../systems/wanted';
+import { carrierDue, wantedUntilCarrier } from '../systems/carrier';
 import {
   abandonMission,
   acceptMission,
@@ -431,6 +432,23 @@ export class StationScreen {
     // Open to anyone: no contract to accept, the bounty is paid where they fall.
     body.appendChild(el('h3', '', 'Wanted'));
     body.appendChild(el('p', 'muted', 'No contract needed. Find them where they were last seen and the bounty is yours.'));
+    // The carrier heads the board whenever she is out.
+    const carrier = carrierDue(save.wantedTaken.length, save.carriersDown);
+    if (carrier) {
+      const row = el('div', 'row wanted carrier');
+      const text = el('div', 'grow');
+      const haunt = navPointById(carrier.haunt);
+      const name = el('div', 'name', `The carrier ${carrier.name}`);
+      add(name, ' ', el('span', 'tag on', 'Capital ship'));
+      add(
+        text,
+        name,
+        el('div', 'desc', `Turrets on every side and a deck full of raiders · lying off ${haunt ? haunt.name : 'the rock fields'}`),
+        el('div', 'desc', 'Plated everywhere but the engines: attack from astern. Hurt badly enough, she runs for the jump.'),
+      );
+      add(row, text, el('div', 'price', credits(carrier.prize)));
+      body.appendChild(row);
+    }
     for (const wanted of wantedBoard(save.wantedTaken)) {
       const row = el('div', 'row wanted');
       const text = el('div', 'grow');
@@ -438,6 +456,10 @@ export class StationScreen {
       add(text, el('div', 'name', wanted.name), el('div', 'desc', `${wanted.crime} · last seen ${haunt ? `near ${haunt.name}` : 'in the rock fields'}`));
       add(row, text, el('div', 'price', credits(wanted.bounty)));
       body.appendChild(row);
+    }
+    if (!carrier) {
+      const left = wantedUntilCarrier(save.wantedTaken.length, save.carriersDown);
+      body.appendChild(el('p', 'muted', `Bring down ${left} more and the pirates will send their carrier out after you.`));
     }
   }
 

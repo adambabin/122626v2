@@ -1,6 +1,6 @@
 import { Color, SphereGeometry, Vector3, type BufferGeometry } from 'three';
 import { ENEMIES, type EnemyKind } from '../systems/factions';
-import { Builder, box, DARK, disc, ellipsoid, loft, plain, ring, type ShipGeometry } from './shipgeo';
+import { Builder, box, DARK, disc, ellipsoid, loft, plain, ring, STEEL, stretch, type ShipGeometry } from './shipgeo';
 
 /**
  * Hulls for the alien factions. Each faction has its own way of building, so
@@ -201,6 +201,90 @@ function bulwark(b: Builder): void {
 }
 
 // ---------------------------------------------------------------------------
+// Pirates
+// ---------------------------------------------------------------------------
+
+/** The carrier is modelled at two thirds of her real size and scaled up when built. */
+const CARRIER_SCALE = 1.5;
+const DECK = new Color(0x3d4047);
+
+/** Where the carrier's turrets sit: the hull's four faces, fore and aft. */
+const CARRIER_TURRETS: readonly (readonly [number, number, number])[] = [
+  [0, 13.6, -46],
+  [0, 13.6, 44],
+  [-23.5, 1, -22],
+  [23.5, 1, -22],
+  [-22, 1, 34],
+  [22, 1, 34],
+  [0, -12.4, -44],
+  [0, -12.4, 46],
+];
+
+/**
+ * A fleet carrier a long way past her best: one long slab of hull, a flight
+ * deck along the top, an island to starboard, a lit launch bay under the
+ * belly, turrets on every face and a bank of engines across the stern. The
+ * engines are the only part of her not plated over.
+ */
+function carrier(b: Builder): void {
+  b.tube(
+    [
+      { z: -82, rx: 6, ry: 4.5 },
+      { z: -72, rx: 12, ry: 7.5, color: b.secondary },
+      { z: -64, rx: 15, ry: 9 },
+      { z: -24, rx: 19, ry: 10.5 },
+      { z: 28, rx: 19, ry: 10.5, color: b.secondary },
+      { z: 34, rx: 19, ry: 10.5 },
+      { z: 60, rx: 17, ry: 10 },
+      { z: 72, rx: 15, ry: 9, color: DARK },
+      { z: 76, rx: 14, ry: 8.5 },
+    ],
+    8,
+    5,
+  );
+  // The flight deck, with its lit centre line and edge lights.
+  b.add(box(30, 1.1, 118, 0, 11, -6), DECK);
+  b.add(box(0.5, 0.16, 108, 0, 11.64, -6), b.glow, 'lights');
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 9; i++) b.add(box(0.5, 0.18, 1.6, side * 13.6, 11.64, -56 + i * 12.5), b.glow, 'lights');
+  }
+  // The island, to starboard: bridge, a strip of lit windows, a mast.
+  b.add(box(7, 11, 20, 14, 17, 12), b.primary);
+  b.add(box(8.4, 3.2, 12, 14, 24, 9), DARK);
+  b.add(box(8.5, 0.6, 0.2, 14, 24.2, 2.9), b.glow, 'lights');
+  b.add(box(0.2, 0.6, 9, 9.75, 24.2, 8), b.glow, 'lights');
+  b.add(box(0.5, 12, 0.5, 15, 31, 16), STEEL);
+  b.add(box(5, 0.3, 0.3, 15, 34, 16), STEEL);
+  // The launch bay under the belly: a dark slot with a lit rail down each side and guide lights across it.
+  b.add(box(16, 3, 36, 0, -11, 2), DARK);
+  for (const side of [-1, 1]) b.add(box(0.5, 0.3, 32, side * 6.6, -12.56, 2), b.glow, 'lights');
+  for (let i = 0; i < 6; i++) b.add(box(8, 0.3, 0.4, 0, -12.56, -12 + i * 5.6), b.glow, 'lights');
+  // Sponsons along both sides, and armour bolted on wherever a hit once went in.
+  for (const side of [-1, 1]) {
+    b.add(box(5, 6, 46, side * 20.5, -1, -20), b.secondary);
+    b.add(box(4.4, 5, 30, side * 19.6, -1, 36), DARK);
+    b.add(box(0.7, 7, 15, side * 19.4, 3, -50 + (side > 0 ? 6 : 0)), b.secondary);
+    b.add(box(0.7, 5, 11, side * 18.2, -4, 58 - (side > 0 ? 8 : 0)), b.primary);
+    b.add(box(0.16, 0.4, 40, side * 23.06, 1, -20), b.glow, 'lights');
+  }
+  // Turrets on every face: a housing and a pair of barrels each.
+  for (const [x, y, z] of CARRIER_TURRETS) {
+    const out = Math.abs(x) > 1 ? Math.sign(x) : 0;
+    const up = out === 0 ? Math.sign(y) : 0;
+    b.add(box(out ? 2.6 : 4.4, up ? 2.4 : 4.4, 4.4, x, y, z), DARK);
+    for (const offset of [-0.9, 0.9]) {
+      b.add(box(out ? 0.5 : 0.5, up ? 0.5 : 0.5, 6.4, x + (out ? out * 0.9 : offset), y + (up ? up * 0.9 : offset), z - 3.4), STEEL);
+    }
+    b.muzzles.push(new Vector3(x + out * 1.2, y + up * 1.2, z - 6.6));
+  }
+  // The engines: five bells across the stern and two above them.
+  b.add(box(30, 14, 5, 0, 0, 77.5), DARK);
+  for (const x of [-11.5, -5.75, 0, 5.75, 11.5]) drive(b, x, -2, 80.1, 2.5);
+  for (const x of [-6.5, 6.5]) drive(b, x, 4.4, 80.1, 1.9);
+  b.eye.set(14, 24, 2);
+}
+
+// ---------------------------------------------------------------------------
 // Nacre
 // ---------------------------------------------------------------------------
 
@@ -239,7 +323,7 @@ function prism(b: Builder): void {
   b.eye.set(0, 5, -4);
 }
 
-const BUILDERS: Record<AlienKind, (b: Builder) => void> = { needle, broodmother, lancer, bulwark, shard, prism };
+const BUILDERS: Record<AlienKind, (b: Builder) => void> = { carrier, needle, broodmother, lancer, bulwark, shard, prism };
 
 const cache = new Map<EnemyKind, ShipGeometry>();
 
@@ -248,7 +332,9 @@ export function buildAlienGeometry(kind: AlienKind): ShipGeometry {
   const def = ENEMIES[kind];
   const builder = new Builder(new Color(def.paint), new Color(def.trim), new Color(def.glow));
   BUILDERS[kind](builder);
-  return builder.build(def.faction === 'dreth' ? 0.12 : 0.21);
+  // Bigger hulls take the plating texture at a bigger scale, or the plates would be the size of a hand.
+  const geo = builder.build(def.keel ? 0.05 : def.faction === 'dreth' ? 0.12 : 0.21);
+  return kind === 'carrier' ? stretch(geo, [CARRIER_SCALE, CARRIER_SCALE, CARRIER_SCALE]) : geo;
 }
 
 /** The shared hull for an alien class. Every ship of that class draws the same buffers. */

@@ -34,6 +34,8 @@ export const GAINS = {
   delivered: 3,
   /** Bringing down a wanted pirate, to every station. */
   wanted: 3,
+  /** Destroying the pirates' carrier, to every station. */
+  carrier: 8,
   /** Saving a freighter, to the nearest station. */
   rescue: 4,
 } as const;

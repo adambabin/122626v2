@@ -1110,6 +1110,151 @@ try {
     expect((await state()).hostiles === 0, 'hostiles were left behind');
   });
 
+  await step('is hunted by the pirates\' carrier: three stages, an escape, and then her end', async () => {
+    const carrierNow = () =>
+      page.evaluate(() => {
+        const game = window.vg18;
+        const c = game.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+        if (!c) return null;
+        return { name: c.name, boss: c.boss, hull: c.hull, hullMax: c.hullMax, shield: c.shield, fleeing: c.fleeing, children: c.children, locked: game.combat.target === c, length: c.def.keel.half * 2, others: game.combat.enemies.length - 1 };
+      });
+    const before = await state();
+    expect(before.carriersDown === 0 && before.carrier === '', `no carrier should be out yet: ${before.carrier}`);
+    // Three wanted pirates down, and she lies off her haunt waiting.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.save.wantedTaken = [0, 1, 2];
+      game.player.hull = game.player.stats.hull;
+      game.player.shield = game.player.stats.shield;
+      game.debugTeleport('blackwake', 2500);
+    });
+    await until((s) => s.carrier.startsWith('guns') && s.enemies.some((entry) => entry.startsWith('carrier')), 'the carrier never showed at her haunt', 15_000);
+    const met = await carrierNow();
+    expect(met.name === 'Long Debt' && met.boss && met.locked, `she should arrive as the locked mark: ${JSON.stringify(met)}`);
+    expect(met.others === 2 && met.children === 2, `two raiders should fly with her, not ${met.others}`);
+    expect(met.length >= 180 && met.hullMax > 2000, `she should be a capital ship: ${JSON.stringify(met)}`);
+    await page.locator('.target-name', { hasText: /long debt/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the target readout should name her'));
+    // Left alone, her turrets open up without her turning to face.
+    let fired = 0;
+    for (let i = 0; i < 60 && fired === 0; i++) {
+      await wait(500);
+      fired = await page.evaluate(() => window.vg18.combat.enemies.find((enemy) => enemy.def.kind === 'carrier')?.muzzle ?? 0);
+    }
+    expect(fired > 0, 'the carrier never opened fire');
+    // From here on the pilot is kept alive: it is her stages that are being looked at.
+    await page.evaluate(() => {
+      window.__heal = setInterval(() => {
+        const game = window.vg18;
+        game.player.hull = game.player.stats.hull;
+        game.player.shield = game.player.stats.shield;
+      }, 150);
+    });
+
+    // Plated everywhere but the stern.
+    const armour = await page.evaluate(() => {
+      const game = window.vg18;
+      const c = game.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      const total = () => c.hull + c.shield;
+      const forward = c.state.forward.clone();
+      let at = total();
+      game.combat.damageEnemy(c, 100, forward.clone().negate(), c.position);
+      const fromAhead = at - total();
+      at = total();
+      game.combat.damageEnemy(c, 100, forward, c.position);
+      return { fromAhead, fromAstern: at - total() };
+    });
+    expect(armour.fromAstern === 100 && armour.fromAhead > 0 && armour.fromAhead < 50, `fire from ahead should be turned, fire from astern should bite: ${JSON.stringify(armour)}`);
+    await page.locator('.toast', { hasText: /hit the engines/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the first shot turned should bring the hint'));
+
+    // Hurt enough, she launches everything.
+    await page.evaluate(() => {
+      const c = window.vg18.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      c.hull = c.hullMax * 0.55;
+    });
+    await until((s) => s.carrier.startsWith('scramble'), 'she did not scramble her fighters');
+    await until((s) => s.enemies.filter((entry) => entry.startsWith('raider')).length >= 4, 'no more raiders came off her deck', 10_000);
+    await page.screenshot({ path: `${shots}smoke-carrier.png` });
+
+    // Hurt badly, she runs, and the count is kept in view.
+    await page.evaluate(() => {
+      const c = window.vg18.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      c.hull = c.hullMax * 0.2;
+    });
+    await until((s) => s.carrier.startsWith('run'), 'she did not run');
+    expect((await carrierNow()).fleeing, 'she should be making off');
+    await page.locator('.target-name', { hasText: /jumps in \d+s/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the count to her jump should be shown'));
+    const count = Number((await state()).carrier.split(':')[1]);
+    expect(count > 60 && count <= 70, `the count should start at seventy seconds, not ${count}`);
+
+    // Out of time: she is gone, and nothing is paid.
+    const creditsBefore = (await state()).credits;
+    await page.evaluate(() => {
+      window.vg18.carrierFight.jumpIn = 0.4;
+    });
+    await until((s) => s.carrier === '' && !s.enemies.some((entry) => entry.startsWith('carrier')), 'she never jumped');
+    await page.locator('.toast', { hasText: /got away/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'her escape should be reported'));
+    const escaped = await state();
+    expect(escaped.carriersDown === 0 && escaped.credits === creditsBefore, 'an escaped carrier pays nothing');
+    expect(escaped.enemies.some((entry) => entry.startsWith('raider')), 'her fighters should be left behind to fight');
+
+    // She comes back whole. This time she is finished.
+    await page.evaluate(() => window.vg18.debugCarrier(2200));
+    await until((s) => s.carrier.startsWith('guns'), 'she did not come back');
+    const back = await carrierNow();
+    expect(back.hull === back.hullMax && !back.fleeing, `she should be back at full strength: ${JSON.stringify(back)}`);
+    const standingBefore = (await state()).standing;
+    await page.evaluate(() => {
+      const game = window.vg18;
+      const c = game.combat.enemies.find((enemy) => enemy.def.kind === 'carrier');
+      c.hull = 1;
+      c.shield = 0;
+      if (game.combat.damageEnemy(c, 50, c.state.forward.clone(), c.position)) game.combat.destroyEnemy(c);
+    });
+    await until((s) => s.carriersDown === 1, 'her destruction was not recorded');
+    await wait(400);
+    await page.screenshot({ path: `${shots}smoke-carrier-end.png` });
+    const after = await state();
+    expect(after.credits === creditsBefore + 12000, `her prize should be paid on the spot (${creditsBefore} -> ${after.credits})`);
+    expect(after.carrier === '', 'the fight should be over');
+    expect(Object.entries(after.standing).every(([id, value]) => value === Math.min(100, (standingBefore[id] ?? 0) + 8)), `every station should hear of it: ${JSON.stringify(after.standing)}`);
+
+    // The board: how many more it takes for the next, and, when one is out, where she lies.
+    await page.evaluate(() => {
+      clearInterval(window.__heal);
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock to read the board', 60_000);
+    const panel = page.locator('.overlay:not([hidden]) .panel-body');
+    await tap('.tab[data-tab="contracts"]');
+    await panel.locator('.row.wanted').first().waitFor();
+    expect(/bring down 3 more/i.test(await panel.innerText()), 'the board should say how many more pirates bring the next carrier out');
+    expect((await panel.locator('.row.wanted.carrier').count()) === 0, 'no carrier should be posted once she is destroyed');
+    await page.evaluate(() => {
+      window.vg18.save.wantedTaken = [0, 1, 2, 3, 4, 5];
+    });
+    await tap('.tab[data-tab="market"]');
+    await tap('.tab[data-tab="contracts"]');
+    const posted = panel.locator('.row.wanted.carrier');
+    await posted.waitFor();
+    const text = await posted.innerText();
+    expect(/widow's share/i.test(text) && /16,000/.test(text) && /engines/i.test(text), `the next carrier should be posted with her prize and her weakness: ${text}`);
+    await posted.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}smoke-carrier-board.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'the departure did not end');
+    // Well clear of pirate ground, so she does not come looking during what follows.
+    await page.evaluate(() => {
+      window.vg18.save.wantedTaken = [0, 1, 2];
+    });
+  });
+
   await step('buys a second ship, flies it, has one brought over and sells one', async () => {
     await page.evaluate(() => {
       const game = window.vg18;

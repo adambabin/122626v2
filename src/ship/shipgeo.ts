@@ -739,7 +739,7 @@ function buildFrame(b: Builder, frame: FrameId, body: BodyInfo): void {
 }
 
 /** Stretches a finished ship to its airframe's proportions, along with everything measured from it. */
-function stretch(geo: ShipGeometry, [x, y, z]: readonly [number, number, number]): ShipGeometry {
+export function stretch(geo: ShipGeometry, [x, y, z]: readonly [number, number, number]): ShipGeometry {
   if (x === 1 && y === 1 && z === 1) return geo;
   for (const g of [geo.hull, geo.glass, geo.lights]) {
     if (!g) continue;

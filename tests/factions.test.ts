@@ -66,9 +66,13 @@ describe('enemy classes', () => {
   });
 
   it('makes each faction fight in its own way', () => {
-    const abilities = (faction: string) => KINDS.filter((k) => ENEMIES[k].faction === faction).flatMap((k) => Object.keys(ENEMIES[k].abilities));
+    // The ships met in ordinary wings. The pirates' carrier is a set piece with rules of her own (tests/carrier.test.ts).
+    const abilities = (faction: string) => KINDS.filter((k) => ENEMIES[k].faction === faction && !ENEMIES[k].keel).flatMap((k) => Object.keys(ENEMIES[k].abilities));
     expect(abilities('pirate')).toEqual(['missiles']);
-    expect(KINDS.filter((k) => ENEMIES[k].abilities.missiles).map((k) => ENEMIES[k].faction)).toEqual(['pirate']);
+    expect([...new Set(KINDS.filter((k) => ENEMIES[k].abilities.missiles).map((k) => ENEMIES[k].faction))]).toEqual(['pirate']);
+    expect(KINDS.filter((k) => ENEMIES[k].keel)).toEqual(['carrier']);
+    // She never turns up in an ordinary wing.
+    for (const id of FACTION_IDS) for (const tier of [0, 1, 2, 3]) for (const flagship of [false, true]) expect(wingFor(id, tier, new Rng(tier + 1), flagship)).not.toContain('carrier');
     expect(abilities('quillid')).toContain('spawn');
     expect(new Set(abilities('dreth'))).toEqual(new Set(['frontArmour']));
     expect(abilities('nacre')).toContain('blink');
@@ -277,9 +281,10 @@ describe('alien hulls', () => {
       expect(geo.muzzles.length, kind).toBeGreaterThan(0);
       expect(geo.nozzles.length, kind).toBeGreaterThan(0);
       expect(geo.radius, kind).toBeGreaterThan(3);
-      expect(geo.radius, kind).toBeLessThan(40);
-      // Guns point forward of the middle of the ship.
-      for (const muzzle of geo.muzzles) expect(muzzle.z, kind).toBeLessThan(0);
+      // One ship is the size of a small station; nothing else comes near her.
+      expect(geo.radius, kind).toBeLessThan(ENEMIES[kind].keel ? 160 : 40);
+      // Guns point forward of the middle of the ship, unless they are turrets set all round her.
+      if (!ENEMIES[kind].keel) for (const muzzle of geo.muzzles) expect(muzzle.z, kind).toBeLessThan(0);
       // Light enough to draw a dozen at once.
       expect(position.count / 3, kind).toBeLessThan(6000);
       geo.hull.dispose();
