@@ -1,0 +1,1415 @@
+import { Color, DirectionalLight, HemisphereLight, Matrix4, Quaternion, Vector3 } from 'three';
+import { Baker } from './engine/bake';
+import { qualityProfile, type QualityProfile } from './engine/quality';
+import { Renderer } from './engine/renderer';
+import { Rng } from './engine/rng';
+import { flareTexture, glowTexture } from './engine/textures';
+import { bounce, ShipState, steerToward, stepFlight, type FlightEnv } from './ship/flight';
+import { computeStats, type ShipStats } from './ship/parts';
+import { ShipAssets, ShipModel } from './ship/shipmesh';
+import { Audio } from './systems/audio';
+import { CAMERA_MODES, CameraRig } from './systems/camera';
+import { Combat, type Pirate, type PlayerCombatant } from './systems/combat';
+import { marketDay } from './systems/economy';
+import { Effects } from './systems/fx';
+import { Input } from './systems/input';
+import { addCargo, applyDeath, completeDeliveries, completeMission, discover, discoveryReward, tickMissions } from './systems/progress';
+import { buildGates, Racing } from './systems/racing';
+import { clearSave, defaultSave, deviceStore, loadSave, writeSave, type KeyValueStore, type SaveData } from './systems/save';
+import { Hud, type RadarBlip } from './ui/hud';
+import { clock, credits, distance, duration, el } from './ui/dom';
+import { MapScreen } from './ui/map';
+import { Menus } from './ui/menus';
+import { StationScreen } from './ui/station';
+import { Asteroids } from './world/asteroids';
+import { nearestSphere, routeAround, sunlightAt, type Sphere } from './world/bodies';
+import { BODIES, navPointById, navPoints, POIS, RACES, stationPosition, STATIONS, type NavPoint } from './world/data';
+import { Planets } from './world/planets';
+import { Pois } from './world/pois';
+import { Sky } from './world/sky';
+import { Stations, type Station } from './world/stations';
+import { Sun } from './world/sun';
+import { Traffic } from './world/traffic';
+
+/**
+ * The game: owns every system, runs the frame loop and holds the small state
+ * machine that moves between the title screen, flight, and being docked.
+ */
+
+type Mode = 'title' | 'flight' | 'docked' | 'dead';
+
+const FORWARD = new Vector3(0, 0, -1);
+const BOOST_DRAIN = 24;
+const SHIELD_DELAY = 4;
+const AUTOSAVE_SECONDS = 15;
+const VIEW_SHIFT = 0.26;
+
+class Player implements PlayerCombatant {
+  readonly state = new ShipState();
+  stats!: ShipStats;
+  model!: ShipModel;
+  radius = 8;
+  energy = 100;
+  shield = 100;
+  hull = 100;
+  alive = true;
+  sinceHit = 99;
+}
+
+const tmpA = new Vector3();
+const tmpB = new Vector3();
+const tmpC = new Vector3();
+const tmpQ = new Quaternion();
+const tmpM = new Matrix4();
+const ORIGIN = new Vector3();
+const WORLD_UP = new Vector3(0, 1, 0);
+
+/** Orients a ship to fly along `direction` with its wings level to the system plane. */
+function faceAlong(quaternion: Quaternion, direction: Vector3): Quaternion {
+  if (Math.abs(direction.y) > 0.999) return quaternion.setFromUnitVectors(FORWARD, direction);
+  return quaternion.setFromRotationMatrix(tmpM.lookAt(ORIGIN, direction, WORLD_UP));
+}
+const steer = { pitch: 0, yaw: 0 };
+
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+/** How close the nav computer brings the ship before calling it "arrived". */
+function arrivalRadius(point: NavPoint): number {
+  switch (point.type) {
+    case 'star':
+      return point.radius * 2.8;
+    case 'planet':
+    case 'moon':
+      return point.radius * 1.9;
+    case 'station':
+      return 1000;
+    case 'field':
+      return point.radius + 700;
+    case 'race':
+      return 600;
+    default:
+      return Math.max(700, point.radius);
+  }
+}
+
+export class Game {
+  private readonly store: KeyValueStore | null;
+  private save: SaveData;
+  private hadSave: boolean;
+  private profile: QualityProfile;
+  readonly renderer: Renderer;
+  private readonly audio = new Audio();
+
+  // World (created in load()).
+  private sky!: Sky;
+  private sun!: Sun;
+  private planets!: Planets;
+  private asteroids!: Asteroids;
+  private stations!: Stations;
+  private pois!: Pois;
+  private traffic!: Traffic;
+  private fx!: Effects;
+  private combat!: Combat;
+  private racing!: Racing;
+  private cameraRig!: CameraRig;
+  private assets!: ShipAssets;
+
+  // UI.
+  private hud!: Hud;
+  private input!: Input;
+  private menus!: Menus;
+  private map!: MapScreen;
+  private stationUi!: StationScreen;
+  private readonly fade = el('div', 'fade');
+
+  // Lights for the near scene.
+  private readonly sunLight = new DirectionalLight(0xfff4e0, 3);
+  private readonly shine = new DirectionalLight(0xffffff, 0);
+  private readonly fill = new DirectionalLight(0xbfd4ff, 0.25);
+  private readonly hemi = new HemisphereLight(0x9db4d6, 0x2a2e36, 0.85);
+
+  // State.
+  readonly player = new Player();
+  private mode: Mode = 'title';
+  private paused = false;
+  private loaded = false;
+  private last = 0;
+  private time = 0;
+  private readonly env: FlightEnv = { cruiseLimit: 0, massLocked: false };
+  private cruiseOn = false;
+  private wasCruising = false;
+  private nav: NavPoint | null = null;
+  private dockable: Station | null = null;
+  private dockedAt: Station | null = null;
+  private readonly hangar = new Vector3();
+  private sunlight = 1;
+  private bank = 0;
+  private slowTimer = 0;
+  private hudTimer = 0;
+  private saveTimer = 0;
+  private encounterTimer = 20;
+  private deathTimer = 0;
+  private heat = 0;
+  private warnTimer = 0;
+  private orbitDragged = 0;
+  private hintStep = 0;
+  private hintTimer = 0;
+  private contextLost = false;
+  private readonly surveyProgress = new Map<string, number>();
+  private readonly bountyCooldown = new Map<string, number>();
+  private readonly rng = new Rng(Date.now() & 0xffff);
+  private readonly blips: RadarBlip[] = Array.from({ length: 32 }, () => ({ x: 0, y: 0, z: 0, kind: 0 as const }));
+  private readonly discoveredSet = new Set<string>();
+  private nearSphere: Sphere | null = null;
+  private altitude = Infinity;
+
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly ui: HTMLElement,
+  ) {
+    this.store = deviceStore();
+    const loaded = loadSave(this.store);
+    this.save = loaded.save;
+    this.hadSave = loaded.existed;
+    this.profile = qualityProfile(this.save.settings.quality, window.devicePixelRatio || 1);
+    this.renderer = new Renderer(canvas, this.profile);
+  }
+
+  // ===========================================================================
+  // Loading
+  // ===========================================================================
+
+  async load(progress: (fraction: number, note: string) => void): Promise<void> {
+    const r = this.renderer;
+    const profile = this.profile;
+    const baker = new Baker(r.gl);
+    const glow = glowTexture();
+    const flare = flareTexture();
+
+    progress(0.03, 'Charting the stars');
+    await nextFrame();
+    this.sky = new Sky(baker, flare, profile.starCount, r.pixelRatio);
+    r.farScene.add(this.sky.group);
+    this.sun = new Sun(baker, glow, flare);
+    r.farScene.add(this.sun.group);
+
+    this.planets = new Planets(r.farScene);
+    await this.planets.build(baker, profile.planetTexture, r.pixelRatio, (done, total) => {
+      progress(0.06 + 0.66 * (done / total), `Surveying ${BODIES[done - 1]?.name ?? 'planets'}`);
+    });
+
+    progress(0.74, 'Seeding asteroid fields');
+    await nextFrame();
+    // Keep rocks clear of stations, landmarks and every race gate.
+    const keepouts = [
+      ...STATIONS.map((s) => ({ pos: stationPosition(s), radius: 800 })),
+      ...POIS.map((p) => ({ pos: new Vector3().fromArray(p.pos), radius: 700 })),
+      ...RACES.flatMap((race) => buildGates(race).map((gate) => ({ pos: gate.position, radius: race.gateRadius + 40 }))),
+    ];
+    this.asteroids = new Asteroids(baker, r.nearScene, r.farScene, profile.asteroidDensity, keepouts, r.pixelRatio);
+
+    progress(0.82, 'Raising stations');
+    await nextFrame();
+    this.assets = new ShipAssets(glow);
+    this.stations = new Stations(r.nearScene, this.assets);
+    this.pois = new Pois(r.nearScene, r.farScene, this.assets, glow);
+    this.fx = new Effects(r.nearScene, glow, profile.dustCount, r.pixelRatio);
+    this.traffic = new Traffic(r.nearScene, this.assets, this.stations, this.fx, 8);
+
+    progress(0.9, 'Fuelling your ship');
+    await nextFrame();
+    this.combat = new Combat(r.nearScene, this.assets, this.fx, this.asteroids, this.stations.list, {
+      onPlayerHit: (damage, from) => this.damagePlayer(damage, from),
+      onPirateDestroyed: (pirate) => this.pirateDestroyed(pirate),
+      onRockDestroyed: (hit) => {
+        const ore = addCargo(this.save, 'ore', hit.radius > 24 ? 2 : 1, this.player.stats);
+        if (ore > 0) this.hud.toast(`+${ore} Raw Ore`, 'good');
+        else this.hud.toast('Hold full');
+      },
+      onShot: (byPlayer, at) => this.audio.laser(byPlayer, at.distanceTo(this.player.state.position)),
+      onExplosion: (at, big) => {
+        const d = at.distanceTo(this.player.state.position);
+        this.audio.explosion(big, d);
+        if (d < 600) this.cameraRig.shake(0.5 * (1 - d / 600));
+      },
+    });
+    this.racing = new Racing(r.nearScene, {
+      onStart: (race) => {
+        this.cruiseOn = false;
+        this.audio.gate(false);
+        this.hud.toast(`${race.name}: GO!`, 'good');
+      },
+      onGate: () => this.audio.gate(false),
+      onFinish: (result) => {
+        this.audio.gate(true);
+        this.save.credits += result.prize;
+        if (result.best) this.save.raceBest[result.race.id] = result.time;
+        const medal = result.medal === 'none' ? 'Finished' : `${result.medal.toUpperCase()} medal`;
+        this.hud.toast(`${medal} · ${clock(result.time)} · +${credits(result.prize)}`, 'good');
+        if (result.best) this.hud.toast('New personal best');
+        this.writeSave();
+      },
+      onAbort: (reason) => this.hud.toast(`Race abandoned: ${reason}`, 'bad'),
+    });
+
+    // Player ship + lights.
+    const p = this.player;
+    p.model = new ShipModel(this.assets, this.save.ship);
+    r.nearScene.add(p.model.group);
+    r.nearScene.add(this.sunLight, this.shine, this.fill, this.hemi);
+    this.cameraRig = new CameraRig(r);
+    this.cameraRig.mode = this.save.settings.camera;
+    this.shipChanged();
+
+    // UI.
+    this.hud = new Hud(this.ui);
+    this.input = new Input(this.ui, this.save.settings);
+    this.buildMenus();
+    this.ui.appendChild(this.fade);
+    this.hud.setVisible(false);
+    this.input.setVisible(false);
+
+    r.onPixelRatioChange = (ratio) => {
+      this.sky.setPixelRatio(ratio);
+      this.planets.setPixelRatio(ratio);
+      this.asteroids.setPixelRatio(ratio);
+      this.fx.setPixelRatio(ratio);
+    };
+    r.onContextLost = () => this.handleContextLost();
+    this.bindWindow();
+    for (const id of this.save.discovered) this.discoveredSet.add(id);
+    this.applySettings(false);
+
+    // Park at the home port and compile shaders before the first visible frame.
+    this.parkAt(this.stations.byId(this.save.station) ?? this.stations.list[0]!);
+    this.updateCameraAndWorld(1 / 60);
+    r.gl.compile(r.nearScene, r.camera);
+    r.gl.compile(r.farScene, r.farCamera);
+    r.gl.compile(r.cockpitScene, r.cockpitCamera);
+    r.render();
+    progress(1, 'Ready');
+    await nextFrame();
+    this.loaded = true;
+    this.enterTitle();
+    this.last = performance.now();
+    requestAnimationFrame(this.frame);
+  }
+
+  private buildMenus(): void {
+    const sound = (kind: 'click' | 'buy' | 'deny') => {
+      this.audio.unlock();
+      if (kind === 'click') this.audio.click();
+      else if (kind === 'buy') this.audio.buy();
+      else this.audio.deny();
+    };
+    this.menus = new Menus(this.ui, {
+      settings: () => this.save.settings,
+      settingsChanged: () => {
+        this.applySettings(true);
+        this.writeSave();
+      },
+      start: (newGame) => this.start(newGame),
+      resume: () => this.resume(),
+      quitToTitle: () => {
+        this.syncSave();
+        this.writeSave();
+        this.paused = false;
+        this.menus.close();
+        this.transition(() => this.enterTitle());
+      },
+      openMap: () => this.openMap(),
+      respawn: () => {
+        this.menus.close();
+        this.transition(() => {
+          // The insurer hands over a factory-fresh copy of the lost ship.
+          this.player.hull = this.player.stats.hull;
+          this.dock(this.stations.byId(this.save.station) ?? this.stations.list[0]!, ['A replacement ship has been issued. Fly safe.']);
+        });
+      },
+      enableTilt: () => this.input.enableTilt(),
+      calibrateTilt: () => this.input.calibrateTilt(),
+      eraseSave: () => {
+        clearSave(this.store);
+        window.location.reload();
+      },
+      sound,
+    });
+    this.map = new MapScreen(this.ui, {
+      setCourse: (id) => this.setCourse(id),
+      closeMap: () => this.closeMap(),
+      sound,
+    });
+    this.stationUi = new StationScreen(this.ui, {
+      save: () => this.save,
+      stats: () => this.player.stats,
+      day: () => marketDay(this.save.playTime),
+      shipChanged: () => this.shipChanged(),
+      changed: () => this.writeSave(),
+      launch: () => {
+        sound('click');
+        this.transition(() => this.launch());
+      },
+      sound,
+    });
+  }
+
+  private bindWindow(): void {
+    // iOS only starts audio from a gesture; any first touch will do.
+    const unlock = () => this.audio.unlock();
+    window.addEventListener('pointerdown', unlock, { capture: true });
+    window.addEventListener('keydown', unlock, { capture: true });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.syncSave();
+        this.writeSave();
+        this.audio.suspend();
+        if (this.mode === 'flight' && !this.paused) this.pause();
+      } else {
+        this.audio.resume();
+        this.last = performance.now();
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      this.syncSave();
+      this.writeSave();
+    });
+
+    // Drag on the 3D view to look around the ship while docked.
+    let dragging = -1;
+    let lastX = 0;
+    let lastY = 0;
+    this.canvas.addEventListener('pointerdown', (event) => {
+      if (this.mode !== 'docked') return;
+      dragging = event.pointerId;
+      lastX = event.clientX;
+      lastY = event.clientY;
+      this.canvas.setPointerCapture?.(event.pointerId);
+    });
+    this.canvas.addEventListener('pointermove', (event) => {
+      if (event.pointerId !== dragging) return;
+      this.cameraRig.orbitYaw -= (event.clientX - lastX) * 0.008;
+      this.cameraRig.orbitPitch = Math.min(1.2, Math.max(-0.9, this.cameraRig.orbitPitch + (event.clientY - lastY) * 0.006));
+      lastX = event.clientX;
+      lastY = event.clientY;
+      this.orbitDragged = 6;
+    });
+    const end = (event: PointerEvent) => {
+      if (event.pointerId === dragging) dragging = -1;
+    };
+    this.canvas.addEventListener('pointerup', end);
+    this.canvas.addEventListener('pointercancel', end);
+  }
+
+  private handleContextLost(): void {
+    // iOS reclaims GPU memory from backgrounded pages. Progress is already
+    // saved; the simplest robust recovery is a clean reload.
+    if (this.contextLost) return;
+    this.contextLost = true;
+    this.syncSave();
+    this.writeSave();
+    const screen = el('div', 'screen loading');
+    screen.style.zIndex = '200';
+    screen.append(el('p', '', 'The graphics system was reset by the device.'));
+    const reload = el('button', 'pill primary', 'Reload');
+    reload.addEventListener('click', () => window.location.reload());
+    screen.append(reload);
+    this.ui.appendChild(screen);
+  }
+
+  // ===========================================================================
+  // Settings & save
+  // ===========================================================================
+
+  private applySettings(live: boolean): void {
+    const s = this.save.settings;
+    this.input.applySettings(s);
+    this.input.flight.assist = s.assist;
+    this.audio.setVolumes(s.sfx, s.music);
+    if (live) {
+      const profile = qualityProfile(s.quality, window.devicePixelRatio || 1);
+      if (profile.maxPixelRatio !== this.profile.maxPixelRatio || profile.minPixelRatio !== this.profile.minPixelRatio) {
+        this.renderer.applyProfile(profile);
+      }
+      this.profile = profile;
+    }
+  }
+
+  /** Copies live ship state into the save record. */
+  private syncSave(): void {
+    if (!this.loaded) return;
+    const p = this.player;
+    if (p.alive) this.save.hull = Math.min(1, Math.max(0.05, p.hull / p.stats.hull));
+    this.save.settings.camera = this.cameraRig.mode;
+  }
+
+  private writeSave(): void {
+    writeSave(this.store, this.save);
+  }
+
+  private shipChanged(): void {
+    const p = this.player;
+    const fraction = p.stats ? p.hull / p.stats.hull : this.save.hull;
+    p.model.setConfig(this.save.ship);
+    p.stats = computeStats(this.save.ship, this.save.upgrades);
+    p.radius = Math.max(5, p.model.geo.radius * 0.7);
+    p.hull = fraction * p.stats.hull;
+    p.shield = p.stats.shield;
+    p.energy = p.stats.energy;
+    this.cameraRig.setGlow(this.save.ship.glow);
+  }
+
+  // ===========================================================================
+  // Mode transitions
+  // ===========================================================================
+
+  private transition(change: () => void): void {
+    this.fade.classList.add('on');
+    window.setTimeout(() => {
+      change();
+      window.setTimeout(() => this.fade.classList.remove('on'), 80);
+    }, 330);
+  }
+
+  /** Puts the ship just outside a station's docking port, nose out. */
+  private parkAt(station: Station): void {
+    const p = this.player;
+    const out = tmpA.subVectors(station.port, station.position).normalize();
+    this.hangar.copy(station.position).addScaledVector(out, station.radius + 150);
+    p.state.position.copy(this.hangar);
+    p.state.velocity.set(0, 0, 0);
+    p.state.angular.set(0, 0, 0);
+    faceAlong(p.state.quaternion, out);
+    p.state.forward.copy(out);
+    p.state.speed = 0;
+    p.state.dropCruise();
+    p.alive = true;
+    p.model.group.visible = true;
+    p.model.setExteriorVisible(true);
+    this.dockedAt = station;
+    // Start the orbit camera on the sunward-outward quarter, looking back at the port.
+    this.cameraRig.orbitYaw = Math.atan2(out.x, out.z) + 0.7;
+    this.cameraRig.orbitPitch = 0.2;
+    this.cruiseOn = false;
+    this.wasCruising = false;
+    this.bank = 0;
+  }
+
+  private enterTitle(): void {
+    this.mode = 'title';
+    this.paused = false;
+    this.combat.clear();
+    this.racing.abort('');
+    this.map.hide();
+    this.stationUi.hide();
+    this.menus.close();
+    this.hud.setVisible(false);
+    this.input.setVisible(false);
+    this.renderer.setViewShift(0);
+    this.parkAt(this.stations.byId(this.save.station) ?? this.stations.list[0]!);
+    this.menus.showTitle(this.hadSave);
+  }
+
+  private start(newGame: boolean): void {
+    this.audio.unlock();
+    if (newGame) {
+      const settings = this.save.settings;
+      this.save = defaultSave();
+      this.save.settings = settings;
+      this.discoveredSet.clear();
+      for (const id of this.save.discovered) this.discoveredSet.add(id);
+      this.surveyProgress.clear();
+      this.player.hull = this.player.stats.hull;
+      this.shipChanged();
+      this.player.hull = this.player.stats.hull;
+      this.nav = null;
+    }
+    this.hadSave = true;
+    if (this.save.settings.control === 'tilt') void this.input.enableTilt();
+    this.menus.hideTitle();
+    this.transition(() => {
+      this.parkAt(this.stations.byId(this.save.station) ?? this.stations.list[0]!);
+      this.launch();
+      this.writeSave();
+    });
+  }
+
+  private launch(): void {
+    const p = this.player;
+    const station = this.dockedAt ?? this.stations.byId(this.save.station) ?? this.stations.list[0]!;
+    this.parkAt(station);
+    p.state.velocity.copy(p.state.forward).multiplyScalar(90);
+    p.hull = this.save.hull * p.stats.hull;
+    p.shield = p.stats.shield;
+    p.energy = p.stats.energy;
+    p.sinceHit = 99;
+    this.mode = 'flight';
+    this.paused = false;
+    this.stationUi.hide();
+    this.renderer.setViewShift(0);
+    this.hud.setVisible(true);
+    this.input.setVisible(true);
+    this.input.clearActions();
+    this.input.setThrottle(0.5);
+    this.cameraRig.reset(p.state);
+    this.encounterTimer = 25;
+    this.hud.setCredits(this.save.credits);
+    if (!this.save.tutorial) {
+      this.hintStep = 1;
+      this.hintTimer = 0;
+    }
+    this.last = performance.now();
+  }
+
+  private dock(station: Station, extraNotes: string[] = []): void {
+    const save = this.save;
+    this.combat.clear();
+    this.racing.abort('Docked');
+    const notes = [...extraNotes];
+    for (const mission of completeDeliveries(save, station.def.id)) {
+      notes.push(`Delivered: ${mission.title}. Paid ${credits(mission.reward)}.`);
+    }
+    save.station = station.def.id;
+    this.discover(station.def.id);
+    this.parkAt(station);
+    this.syncSave();
+    this.mode = 'docked';
+    this.paused = false;
+    this.hud.setVisible(false);
+    this.hud.setHint(null);
+    this.input.setVisible(false);
+    this.menus.close();
+    this.renderer.setViewShift(VIEW_SHIFT);
+    this.stationUi.show(station.def, notes);
+    this.audio.dock();
+    this.audio.engine(0, 0, 0, false);
+    this.writeSave();
+  }
+
+  private pause(): void {
+    if (this.mode !== 'flight' || this.paused) return;
+    this.paused = true;
+    this.input.setVisible(false);
+    this.audio.engine(0, 0, 0, false);
+    this.menus.showPause();
+  }
+
+  private resume(): void {
+    this.paused = false;
+    this.menus.close();
+    this.map.hide();
+    this.input.setVisible(this.mode === 'flight');
+    this.input.clearActions();
+    this.last = performance.now();
+  }
+
+  private openMap(): void {
+    const p = this.player;
+    this.menus.close();
+    this.paused = true;
+    this.input.setVisible(false);
+    this.audio.engine(0, 0, 0, false);
+    this.map.show({
+      player: p.state.position,
+      heading: p.state.forward,
+      discovered: this.discoveredSet,
+      revealed: new Set(this.save.missions.map((m) => m.target)),
+      navTarget: this.nav?.id ?? null,
+      raceBest: this.save.raceBest,
+    });
+  }
+
+  private closeMap(): void {
+    this.map.hide();
+    this.resume();
+  }
+
+  private setCourse(id: string | null): void {
+    this.nav = id ? (navPointById(id) ?? null) : null;
+    if (this.nav) this.hud.toast(`Course set: ${this.nav.name}`);
+  }
+
+  // ===========================================================================
+  // Frame loop
+  // ===========================================================================
+
+  private readonly frame = (now: number): void => {
+    requestAnimationFrame(this.frame);
+    if (this.contextLost || document.hidden) {
+      this.last = now;
+      return;
+    }
+    const frameMs = now - this.last;
+    this.last = now;
+    const dt = Math.min(0.05, Math.max(0.001, frameMs / 1000));
+    const r = this.renderer;
+    r.resize();
+    this.hud.resize(r.width, r.height);
+
+    if (!this.paused) {
+      this.time += dt;
+      if (this.mode === 'flight') {
+        // Only let resolution adapt during real gameplay frames.
+        r.adapt(frameMs);
+        this.updateFlight(dt);
+      } else if (this.mode === 'dead') {
+        this.updateDead(dt);
+      } else {
+        this.orbitDragged = Math.max(0, this.orbitDragged - dt);
+        this.player.model.setThrust(0, this.time);
+      }
+      this.updateCameraAndWorld(dt);
+      if (this.mode === 'flight') this.updateHud(dt);
+      this.audio.music(dt);
+    }
+    r.render();
+  };
+
+  private updateCameraAndWorld(dt: number): void {
+    const p = this.player;
+    const r = this.renderer;
+    const state = p.state;
+    const cruise = state.cruiseCharge;
+    this.sunlight = sunlightAt(state.position);
+
+    p.model.group.position.copy(state.position);
+    p.model.group.quaternion.copy(state.quaternion);
+
+    if (this.mode === 'flight' || this.mode === 'dead') {
+      this.cameraRig.update(dt, state, p.model, cruise, this.sunlight);
+    } else {
+      this.cameraRig.orbit(dt, state.position, p.model.geo.radius, this.orbitDragged <= 0);
+    }
+    const camera = r.camera;
+
+    // Lighting: sun, planetshine from the nearest body, and a weak camera fill
+    // so a ship in shadow is still readable on a small screen.
+    const toSun = tmpA.copy(state.position).multiplyScalar(-1).normalize();
+    this.sunLight.position.copy(toSun);
+    this.sunLight.intensity = 3 * this.sunlight;
+    const near = nearestSphere(state.position);
+    this.nearSphere = near.sphere;
+    this.altitude = near.altitude;
+    if (!near.sphere.isStar && near.altitude < near.sphere.radius * 3) {
+      const planet = this.planets.planets.find((pl) => pl.def.id === near.sphere.id);
+      const toBody = tmpB.subVectors(near.sphere.center, state.position).normalize();
+      // Only the sunlit side of a planet shines back at you.
+      const lit = Math.max(0, 0.5 - 0.5 * toBody.dot(toSun));
+      this.shine.position.copy(toBody);
+      if (planet) this.shine.color.copy(planet.tint);
+      this.shine.intensity = 1.1 * lit * (1 - near.altitude / (near.sphere.radius * 3));
+    } else {
+      this.shine.intensity = 0;
+    }
+    this.fill.position.copy(tmpB.subVectors(camera.position, state.position).normalize());
+    this.fill.intensity = this.mode === 'flight' ? 0.6 : 1.1;
+
+    camera.updateMatrixWorld();
+    this.sky.update(camera);
+    this.sun.update(this.time);
+    this.planets.update(dt, camera, r.height);
+    this.asteroids.update(this.time, camera, this.sunlight);
+    this.stations.update(dt, this.time, camera.position);
+    this.traffic.update(dt, this.time, camera.position);
+    this.pois.update(dt, this.time, camera.position);
+    this.fx.update(dt, camera, state.velocity, cruise);
+  }
+
+  // ===========================================================================
+  // Flight
+  // ===========================================================================
+
+  private handleActions(): void {
+    const input = this.input;
+    const p = this.player;
+    if (input.consume('pause')) return this.pause();
+    if (input.consume('map')) return this.openMap();
+    if (input.consume('camera')) {
+      const mode = this.cameraRig.cycle();
+      this.save.settings.camera = mode;
+      this.hud.toast(`${CAMERA_MODES[mode]} view`);
+    }
+    if (input.consume('assist')) {
+      const s = this.save.settings;
+      s.assist = !s.assist;
+      input.flight.assist = s.assist;
+      this.hud.toast(s.assist ? 'Flight assist on' : 'Flight assist off: Newtonian drift');
+    }
+    if (input.consume('target')) {
+      const target = this.combat.cycleTarget(p.state.position);
+      if (target) this.audio.click();
+      else {
+        this.audio.deny();
+        this.hud.toast('No hostiles on scope');
+      }
+    }
+    if (input.consume('missile')) {
+      if (this.save.missiles <= 0) {
+        this.audio.deny();
+        this.hud.toast('Missile rack empty', 'bad');
+      } else if (this.combat.fireMissile(p)) {
+        this.save.missiles--;
+        this.audio.missile();
+      } else {
+        this.audio.deny();
+        this.hud.toast('No target for missile');
+      }
+    }
+    if (input.consume('cruise')) {
+      if (this.cruiseOn) {
+        this.cruiseOn = false;
+      } else {
+        this.cruiseOn = true;
+        this.audio.click();
+        // Inside a mass lock the drive arms and engages by itself once clear.
+        if (this.env.massLocked) this.hud.toast(`Cruise armed. ${this.massLockReason()}`);
+        else if (!this.nav) this.hud.toast('Cruise drive spooling. Set a course on the MAP for auto-steer.');
+      }
+    }
+    if (input.consume('dock') && this.dockable) {
+      const station = this.dockable;
+      this.audio.click();
+      this.mode = 'docked'; // freeze flight during the fade
+      this.input.setVisible(false);
+      this.transition(() => this.dock(station));
+    }
+  }
+
+  private massLockReason(): string {
+    if (this.racing.active) return 'Drive is disabled during a race.';
+    if (this.nearestHostile() < 5000) return 'Jammed: hostiles nearby.';
+    if (this.asteroids.fieldAt(this.player.state.position, 500)) return 'Mass lock: asteroid field.';
+    return 'Mass lock: too close to a station or planet.';
+  }
+
+  private nearestHostile(): number {
+    let best = Infinity;
+    const pos = this.player.state.position;
+    for (const pirate of this.combat.pirates) best = Math.min(best, pirate.position.distanceTo(pos));
+    return best;
+  }
+
+  private updateFlight(dt: number): void {
+    const p = this.player;
+    const state = p.state;
+    const input = this.input;
+    const save = this.save;
+    save.playTime += dt;
+
+    input.update(dt);
+    this.handleActions();
+    if (this.mode !== 'flight' || this.paused) return;
+    const flight = input.flight;
+
+    // --- Environment: what limits the cruise drive here ----------------------
+    const body = this.nearSphere ?? nearestSphere(state.position).sphere;
+    const altitude = state.position.distanceTo(body.center) - body.radius;
+    const lockAltitude = body.isStar ? body.radius * 0.9 : body.radius * 0.3 + 400;
+    const nearStation = this.stations.nearest(state.position);
+    const stationGap = nearStation.distance - nearStation.station.radius - 500;
+    const inField = this.asteroids.fieldAt(state.position, 500) !== null;
+    const hostileRange = this.nearestHostile();
+    const env = this.env;
+    env.massLocked = altitude < lockAltitude || stationGap < 0 || inField || hostileRange < 5000 || this.racing.active !== null;
+    let limit = p.stats.cruiseSpeed;
+    limit = Math.min(limit, Math.max(0, altitude - lockAltitude) * 1.2, Math.max(0, stationGap) * 1.2);
+    for (const field of this.asteroids.fields) {
+      const gap = state.position.distanceTo(field.center) - field.def.radius - 500;
+      limit = Math.min(limit, Math.max(0, gap) * 0.8);
+    }
+    const nav = this.nav;
+    let navGap = Infinity;
+    if (nav) {
+      navGap = state.position.distanceTo(nav.pos) - arrivalRadius(nav);
+      limit = Math.min(limit, Math.max(0, navGap) * 0.8);
+    }
+    env.cruiseLimit = limit;
+
+    // --- Cruise drive ---------------------------------------------------------
+    if (this.cruiseOn) {
+      if (flight.brake) {
+        this.cruiseOn = false;
+      } else if (env.massLocked && state.cruiseCharge > 0) {
+        // Forced out of cruise (armed-but-waiting drives stay armed).
+        this.cruiseOn = false;
+        this.hud.toast(`Cruise disengaged. ${this.massLockReason()}`, 'bad');
+      } else if (nav && navGap < 260 && state.cruiseCharge > 0) {
+        this.cruiseOn = false;
+        this.hud.toast(`Arrived: ${nav.name}`, 'good');
+        this.audio.chime();
+      }
+    }
+    flight.cruise = this.cruiseOn;
+    // Nav assist: with a course set, the cruise drive steers itself (and
+    // routes around planets) unless the pilot is steering.
+    if (this.cruiseOn && nav && !input.steering) {
+      routeAround(state.position, nav.pos, tmpC);
+      steerToward(state, tmpC, steer, 2.6);
+      flight.pitch = steer.pitch;
+      flight.yaw = steer.yaw;
+    }
+
+    // --- Fly ------------------------------------------------------------------
+    if (flight.boost && p.energy <= 1) flight.boost = false;
+    stepFlight(state, flight, p.stats, env, dt);
+    if (state.boosting) p.energy = Math.max(0, p.energy - BOOST_DRAIN * dt);
+    p.energy = Math.min(p.stats.energy, p.energy + p.stats.energyRegen * dt);
+    p.sinceHit += dt;
+    if (p.sinceHit > SHIELD_DELAY) p.shield = Math.min(p.stats.shield, p.shield + p.stats.shield * 0.12 * dt);
+    if (state.cruising !== this.wasCruising) {
+      this.wasCruising = state.cruising;
+      this.audio.cruise(state.cruising);
+      if (state.cruising) this.fx.puff(state.position, 30, 0.4, 0x9ad0ff, state.velocity);
+    }
+
+    this.collide(dt, body);
+    if (!p.alive) return;
+
+    // --- Combat, racing ------------------------------------------------------
+    this.combat.firePlayer(p, dt, input.fire && !state.cruising);
+    this.combat.update(dt, p);
+    this.racing.update(dt, state.position, save.raceBest);
+
+    // --- Ship visuals ---------------------------------------------------------
+    // Bank into turns: purely cosmetic, the physics never sees it.
+    this.bank += (-flight.yaw * 0.55 - this.bank) * Math.min(1, dt * 5);
+    p.model.visual.rotation.set(flight.pitch * 0.06, 0, this.bank);
+    const thrust = state.cruising ? 1.8 : state.boosting ? 1.5 : flight.brake ? 0 : flight.throttle;
+    p.model.setThrust(thrust, this.time);
+    this.audio.engine(flight.brake ? 0 : flight.throttle, state.boosting ? 1 : 0, state.cruiseCharge, true);
+
+    // --- Docking --------------------------------------------------------------
+    const canDock = nearStation.distance < nearStation.station.radius + 1200 && state.speed < 340 && hostileRange > 4000 && !this.racing.active;
+    this.dockable = canDock ? nearStation.station : null;
+
+    // --- Slow systems (4 Hz) ---------------------------------------------------
+    this.slowTimer -= dt;
+    if (this.slowTimer <= 0) {
+      this.slowTimer += 0.25;
+      this.updateSlow(0.25);
+    }
+    this.saveTimer += dt;
+    if (this.saveTimer > AUTOSAVE_SECONDS) {
+      this.saveTimer = 0;
+      this.syncSave();
+      this.writeSave();
+    }
+  }
+
+  private collide(dt: number, body: Sphere): void {
+    const p = this.player;
+    const state = p.state;
+    const pos = state.position;
+
+    // Planets, moons and the sun.
+    const toShip = tmpA.subVectors(pos, body.center);
+    const distanceToCenter = toShip.length();
+    const altitude = distanceToCenter - body.radius;
+    if (altitude < p.radius) {
+      const normal = toShip.multiplyScalar(1 / Math.max(distanceToCenter, 1));
+      const impact = bounce(state, normal, 0.3);
+      pos.copy(body.center).addScaledVector(normal, body.radius + p.radius);
+      state.dropCruise();
+      this.cruiseOn = false;
+      if (impact > 25) {
+        this.damagePlayer((impact - 25) * 0.4, null);
+        this.audio.bump(Math.min(1, impact / 300));
+        this.fx.spark(pos, 0xffc080, 3);
+      }
+    }
+    // Stellar heat.
+    this.heat = 0;
+    if (body.isStar && altitude < body.radius * 0.55) {
+      this.heat = 1 - Math.max(0, altitude) / (body.radius * 0.55);
+      this.damagePlayer(this.heat * 45 * dt, null, true);
+    }
+
+    // Asteroids.
+    const rock = this.asteroids.overlap(pos, p.radius * 0.85);
+    if (rock) {
+      const normal = tmpA.subVectors(pos, rock.center).normalize();
+      const impact = bounce(state, normal, 0.4);
+      pos.copy(rock.center).addScaledVector(normal, rock.radius + p.radius * 0.85 + 0.5);
+      state.dropCruise();
+      this.cruiseOn = false;
+      if (impact > 15) {
+        this.damagePlayer((impact - 15) * 0.3, null);
+        this.audio.bump(Math.min(1, impact / 300));
+        this.fx.spark(tmpB.copy(pos).addScaledVector(normal, -p.radius), 0xd0b090, 2.5);
+      }
+    }
+
+    // Stations and landmarks: simple bounding spheres.
+    for (const station of this.stations.list) {
+      if (!station.group.visible) continue;
+      this.bounceOff(station.position, station.radius * 0.42);
+    }
+    for (const poi of this.pois.list) {
+      if (poi.radius > 0 && poi.group.visible) this.bounceOff(poi.position, poi.radius);
+    }
+  }
+
+  private bounceOff(center: Vector3, radius: number): void {
+    const p = this.player;
+    const pos = p.state.position;
+    const reach = radius + p.radius;
+    if (pos.distanceToSquared(center) > reach * reach) return;
+    const normal = tmpA.subVectors(pos, center).normalize();
+    const impact = bounce(p.state, normal, 0.35);
+    pos.copy(center).addScaledVector(normal, reach + 0.5);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    if (impact > 30) {
+      this.damagePlayer((impact - 30) * 0.3, null);
+      this.audio.bump(Math.min(1, impact / 300));
+    }
+  }
+
+  private damagePlayer(amount: number, _from: Vector3 | null, silent = false): void {
+    const p = this.player;
+    if (!p.alive || amount <= 0 || this.mode !== 'flight') return;
+    const absorbed = Math.min(p.shield, amount);
+    p.shield -= absorbed;
+    p.hull -= amount - absorbed;
+    p.sinceHit = 0;
+    if (!silent) {
+      this.cameraRig.shake(Math.min(0.7, 0.15 + amount / 60));
+      this.hud.flashDamage();
+      this.audio.hit(absorbed >= amount);
+      if (amount > 4 && this.cruiseOn) {
+        this.cruiseOn = false;
+        p.state.dropCruise();
+      }
+    }
+    if (p.hull <= 0) this.die();
+  }
+
+  private die(): void {
+    const p = this.player;
+    p.alive = false;
+    p.hull = 0;
+    this.mode = 'dead';
+    this.deathTimer = 2.2;
+    this.fx.explosion(p.state.position, 22, p.state.velocity);
+    this.audio.explosion(true);
+    this.audio.engine(0, 0, 0, false);
+    this.cameraRig.shake(1);
+    p.model.group.visible = false;
+    p.state.velocity.multiplyScalar(0.2);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    this.hud.setVisible(false);
+    this.input.setVisible(false);
+    this.racing.abort('Ship lost');
+  }
+
+  private updateDead(dt: number): void {
+    const p = this.player;
+    p.state.position.addScaledVector(p.state.velocity, dt);
+    this.combat.update(dt, p);
+    if (this.deathTimer <= 0) return;
+    this.deathTimer -= dt;
+    if (this.deathTimer > 0) return;
+    const result = applyDeath(this.save);
+    const lines = [`Insurance excess: ${credits(result.fee)}.`];
+    if (result.lostCargo > 0) lines.push(`${result.lostCargo} units of cargo lost.`);
+    for (const mission of result.failed) lines.push(`Contract failed: ${mission.title}.`);
+    this.writeSave();
+    this.combat.clear();
+    this.menus.showDeath(lines);
+  }
+
+  private pirateDestroyed(pirate: Pirate): void {
+    const save = this.save;
+    save.kills++;
+    const bounty = pirate.boss ? 0 : 80 + Math.round(pirate.hullMax * 0.6);
+    if (bounty > 0) {
+      save.credits += bounty;
+      this.hud.toast(`${pirate.name} destroyed · +${credits(bounty)}`, 'good');
+    }
+    if (pirate.bounty) {
+      const mission = completeMission(save, pirate.bounty);
+      if (mission) {
+        this.hud.toast(`Bounty collected: ${pirate.name} · +${credits(mission.reward)}`, 'good');
+        this.audio.chime();
+      }
+    }
+    // Occasional salvage.
+    if (this.rng.chance(0.35)) {
+      const item = this.rng.pick(['alloys', 'electronics', 'fuel'] as const);
+      if (addCargo(save, item, 1, this.player.stats) > 0) this.hud.toast(`Salvaged 1 ${item}`);
+    }
+  }
+
+  private discover(id: string): void {
+    if (this.discoveredSet.has(id)) return;
+    const point = navPointById(id);
+    if (!point) return;
+    const poi = POIS.find((p) => p.id === id);
+    const reward = discoveryReward(point, poi?.reward ?? 0);
+    if (!discover(this.save, id, reward)) return;
+    this.discoveredSet.add(id);
+    if (this.mode === 'flight') {
+      this.hud.toast(`Discovered: ${point.name}${reward ? ` · +${credits(reward)}` : ''}`, 'good');
+      this.audio.chime();
+    }
+  }
+
+  /** Discovery, contracts and encounters: checked four times a second. */
+  private updateSlow(dt: number): void {
+    const p = this.player;
+    const pos = p.state.position;
+    const save = this.save;
+    const scan = p.stats.scan;
+
+    // Discovery.
+    for (const point of navPoints()) {
+      if (this.discoveredSet.has(point.id)) continue;
+      const d = pos.distanceTo(point.pos);
+      let range: number;
+      switch (point.type) {
+        case 'star':
+          range = point.radius * 5;
+          break;
+        case 'planet':
+        case 'moon':
+          range = point.radius * 4 + 4000 * scan;
+          break;
+        case 'station':
+          range = 9000 * scan;
+          break;
+        case 'field':
+          range = point.radius + 1500;
+          break;
+        case 'race':
+          range = 2500;
+          break;
+        default:
+          range = (POIS.find((poi) => poi.id === point.id)?.scanRange ?? 2500) * scan;
+      }
+      if (d < range) this.discover(point.id);
+    }
+
+    // Contracts.
+    for (const mission of tickMissions(save, dt)) this.hud.toast(`Contract failed: ${mission.title}`, 'bad');
+    for (const [id, left] of this.bountyCooldown) {
+      if (left <= dt) this.bountyCooldown.delete(id);
+      else this.bountyCooldown.set(id, left - dt);
+    }
+    for (const mission of [...save.missions]) {
+      const target = navPointById(mission.target);
+      if (!target) continue;
+      const d = pos.distanceTo(target.pos);
+      if (mission.kind === 'bounty') {
+        const present = this.combat.pirates.some((pirate) => pirate.bounty === mission.id);
+        if (!present && d < target.radius + 6000 && !this.bountyCooldown.has(mission.id) && this.combat.hostileCount === 0) {
+          const center = tmpA.copy(pos).addScaledVector(p.state.forward, 3500);
+          const tier = Math.min(3, 1 + Math.floor(save.kills / 8));
+          this.combat.spawnWing(center, 2 + Math.min(2, tier), tier, pos, mission.mark, mission.id);
+          this.bountyCooldown.set(mission.id, 45);
+          this.hud.toast(`${mission.mark} has found you`, 'bad');
+          this.audio.warning();
+        }
+      } else if (mission.kind === 'survey') {
+        const range = target.type === 'planet' || target.type === 'moon' ? target.radius * 3.2 : Math.max(target.radius * 2, 2000);
+        if (d < range) {
+          const progress = (this.surveyProgress.get(mission.id) ?? 0) + dt;
+          this.surveyProgress.set(mission.id, progress);
+          if (progress >= 6) {
+            this.surveyProgress.delete(mission.id);
+            const done = completeMission(save, mission.id);
+            if (done) {
+              this.hud.toast(`Survey complete: ${target.name} · +${credits(done.reward)}`, 'good');
+              this.audio.chime();
+            }
+          }
+        }
+      }
+    }
+
+    // Pirate encounters in the belt and around the hideout.
+    if (this.combat.hostileCount === 0 && !this.racing.active) {
+      const field = this.asteroids.fieldAt(pos, 1200);
+      const hideout = this.pois.byId('blackwake');
+      const nearHideout = hideout !== undefined && pos.distanceTo(hideout.position) < 9000;
+      if ((field && !field.def.ice) || nearHideout) {
+        this.encounterTimer -= dt;
+        if (this.encounterTimer <= 0) {
+          this.encounterTimer = this.rng.range(50, 95);
+          const tier = Math.min(3, Math.floor(save.kills / 8) + (nearHideout ? 1 : 0));
+          const count = nearHideout ? 3 : this.rng.int(1, 2 + Math.min(1, tier));
+          const center = tmpA.copy(pos).addScaledVector(p.state.forward, 3200);
+          this.combat.spawnWing(center, count, tier, pos);
+          this.hud.toast(count > 1 ? 'Pirates inbound' : 'Pirate inbound', 'bad');
+          this.audio.warning();
+        }
+      }
+    }
+    if (this.combat.target && !this.combat.target.alive) this.combat.target = null;
+    // Auto-lock the first hostile so new players always have a target.
+    if (!this.combat.target && this.combat.hostileCount > 0) this.combat.cycleTarget(pos);
+
+    // First-flight hints.
+    if (this.hintStep > 0) {
+      this.hintTimer += dt;
+      const hints = [
+        'Drag the left side of the screen to steer. Pull down to climb.',
+        'Slide THR to set your speed. Hold BOOST for a burst.',
+        'Open MAP, pick a destination, then press CRUISE to cross the system.',
+        'Slow down near a station and press DOCK to trade, take contracts and build your ship.',
+      ];
+      const step = Math.floor(this.hintTimer / 7);
+      if (step >= hints.length) {
+        this.hintStep = 0;
+        this.save.tutorial = true;
+        this.hud.setHint(null);
+      } else {
+        this.hud.setHint(hints[step]!);
+      }
+    }
+  }
+
+  // ===========================================================================
+  // HUD
+  // ===========================================================================
+
+  private updateHud(dt: number): void {
+    const p = this.player;
+    const state = p.state;
+    const hud = this.hud;
+    const camera = this.renderer.camera;
+    const pos = state.position;
+    const combat = this.combat;
+
+    hud.setBars(p.shield / p.stats.shield, p.hull / p.stats.hull, p.energy / p.stats.energy);
+    hud.setReticle(camera, tmpA.copy(pos).addScaledVector(state.forward, 4000));
+    const target = combat.target;
+    hud.setLead(camera, target ? combat.leadPoint(state, target, tmpB) : null);
+
+    // World markers.
+    hud.beginMarkers();
+    const gate = this.racing.nextGate();
+    if (gate) hud.marker(camera, gate.position, 'gate', '', pos.distanceTo(gate.position), true);
+    for (const pirate of combat.pirates) {
+      hud.marker(camera, pirate.position, pirate === target ? 'locked' : 'hostile', pirate === target ? pirate.name : '', pos.distanceTo(pirate.position), true);
+    }
+    const nav = this.nav;
+    if (nav && !gate) hud.marker(camera, nav.pos, 'nav', nav.name, Math.max(0, pos.distanceTo(nav.pos) - nav.radius), true);
+    for (const mission of this.save.missions) {
+      if (nav && mission.target === nav.id) continue;
+      const point = navPointById(mission.target);
+      if (point) hud.marker(camera, point.pos, 'mission', point.name, pos.distanceTo(point.pos), false);
+    }
+    for (const station of this.stations.list) {
+      if (!station.group.visible || (nav && nav.id === station.def.id)) continue;
+      hud.marker(camera, station.position, 'station', station.def.name, pos.distanceTo(station.position), false);
+    }
+    for (const poi of this.pois.list) {
+      if (this.discoveredSet.has(poi.def.id)) continue;
+      const d = pos.distanceTo(poi.position);
+      if (d < poi.def.scanRange * 8) hud.marker(camera, poi.position, 'unknown', 'Unknown signal', d, false);
+    }
+    const course = !this.racing.active ? this.racing.nearbyCourse(pos, 12_000) : null;
+    if (course && !(nav && nav.id === course.def.id)) hud.marker(camera, course.gates[0]!.position, 'gate', course.def.name, pos.distanceTo(course.gates[0]!.position), false);
+    hud.endMarkers();
+
+    // Text and radar: ten times a second is plenty.
+    this.hudTimer -= dt;
+    if (this.hudTimer > 0) return;
+    this.hudTimer = 0.1;
+
+    const cruiseState = state.cruising ? 'on' : this.cruiseOn ? 'charging' : this.env.massLocked ? 'locked' : 'off';
+    this.input.setContext(this.dockable !== null, cruiseState, this.save.settings.assist, this.save.missiles);
+    hud.setCredits(this.save.credits);
+    const status = state.cruising ? 'CRUISE' : this.cruiseOn ? (this.env.massLocked ? 'CRUISE ARMED' : 'SPOOLING') : state.boosting ? 'BOOST' : this.save.settings.assist ? 'FLIGHT ASSIST' : 'NEWTONIAN';
+    hud.setSpeed(state.speed, status);
+
+    if (this.racing.active) {
+      hud.setNav(this.racing.active.def.name, `Gate ${this.racing.next} / ${this.racing.active.gates.length}`);
+      hud.setRace(clock(this.racing.elapsed));
+    } else {
+      hud.setRace(null);
+      if (nav) {
+        const gap = Math.max(0, pos.distanceTo(nav.pos) - nav.radius);
+        const closing = state.velocity.dot(tmpA.subVectors(nav.pos, pos).normalize());
+        hud.setNav(nav.name, closing > 40 ? `${distance(gap)} · ${duration(gap / closing)}` : distance(gap));
+      } else {
+        hud.setNav('No course set', 'Open MAP to choose a destination');
+      }
+    }
+
+    // Warnings, most urgent first.
+    let warning: string | null = null;
+    const body = this.nearSphere;
+    if (p.hull < p.stats.hull * 0.25) warning = 'HULL CRITICAL';
+    else if (this.heat > 0.05) warning = 'HEAT DAMAGE';
+    else if (body && this.altitude < Math.max(400, state.speed * 2.5) && state.velocity.dot(tmpA.subVectors(body.center, pos).normalize()) > 60) warning = 'PULL UP';
+    else if (p.sinceHit < 2 && combat.hostileCount > 0) warning = 'UNDER FIRE';
+    hud.setWarning(warning);
+    if (warning && warning !== 'UNDER FIRE') {
+      this.warnTimer -= 0.1;
+      if (this.warnTimer <= 0) {
+        this.warnTimer = 1.2;
+        this.audio.warning();
+      }
+    } else {
+      this.warnTimer = 0;
+    }
+
+    if (target && target.alive) hud.setTarget(`${target.name} · ${distance(pos.distanceTo(target.position))}`, target.shieldMax ? target.shield / target.shieldMax : 0, target.hull / target.hullMax);
+    else hud.setTarget(null);
+
+    hud.setMissions(
+      this.save.missions.map((m) => ({
+        title: m.title,
+        detail: m.kind === 'courier' ? duration(m.timeLeft) : m.kind === 'survey' && this.surveyProgress.has(m.id) ? `scanning ${Math.round(((this.surveyProgress.get(m.id) ?? 0) / 6) * 100)}%` : '',
+      })),
+    );
+
+    // Radar.
+    let count = 0;
+    const inverse = tmpQ.copy(state.quaternion).invert();
+    const push = (world: Vector3, kind: RadarBlip['kind']) => {
+      if (count >= this.blips.length) return;
+      const blip = this.blips[count++]!;
+      tmpA.subVectors(world, pos).applyQuaternion(inverse);
+      blip.x = tmpA.x;
+      blip.y = tmpA.y;
+      blip.z = tmpA.z;
+      blip.kind = kind;
+    };
+    if (nav) push(nav.pos, 3);
+    for (const station of this.stations.list) if (station.group.visible) push(station.position, 2);
+    for (const craft of this.traffic.craft) if (craft.visible) push(craft.position, 1);
+    for (const pirate of combat.pirates) push(pirate.position, 0);
+    hud.drawRadar(this.blips, count);
+  }
+
+  // ===========================================================================
+  // Debug / test hooks (used by the automated smoke test; harmless in play)
+  // ===========================================================================
+
+  /** Moves the ship next to a nav point, facing it. */
+  debugTeleport(id: string, gap = 0): boolean {
+    const point = navPointById(id);
+    if (!point) return false;
+    const p = this.player;
+    const out = tmpA.copy(point.pos).normalize();
+    if (out.lengthSq() < 0.5) out.set(0, 0, 1);
+    // Arrive on the sunward side so the target is lit.
+    p.state.position.copy(point.pos).addScaledVector(out, -(arrivalRadius(point) + gap));
+    faceAlong(p.state.quaternion, out);
+    p.state.velocity.set(0, 0, 0);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    this.cameraRig.reset(p.state);
+    return true;
+  }
+
+  debugState(): Record<string, unknown> {
+    const p = this.player;
+    return {
+      mode: this.mode,
+      paused: this.paused,
+      speed: p.state.speed,
+      cruising: p.state.cruising,
+      hull: p.hull,
+      shield: p.shield,
+      credits: this.save.credits,
+      position: p.state.position.toArray(),
+      forward: p.state.forward.toArray(),
+      camera: this.cameraRig?.mode ?? 0,
+      hostiles: this.combat?.hostileCount ?? 0,
+      nav: this.nav?.id ?? null,
+      discovered: this.save.discovered.length,
+      pixelRatio: this.renderer.pixelRatio,
+      frameMs: this.renderer.drs.frameMs,
+      calls: this.renderer.gl.info.render.calls,
+      triangles: this.renderer.gl.info.render.triangles,
+      dockable: this.dockable?.def.id ?? null,
+      racing: this.racing?.active?.def.id ?? null,
+      shipRadius: p.model?.geo.radius ?? 0,
+      pirates: this.combat?.pirates.map((x) => `${x.mode}:${Math.round(x.position.distanceTo(p.state.position))}:${Math.round(x.hull)}`) ?? [],
+      energy: p.energy,
+      sunlight: this.sunlight,
+    };
+  }
+
+  debugSpawn(count: number): void {
+    const p = this.player;
+    this.combat.spawnWing(tmpA.copy(p.state.position).addScaledVector(p.state.forward, 1500), count, 1, p.state.position);
+  }
+
+  /** Points the nose at the locked target's lead point (lets tests exercise gunnery). */
+  debugAim(): boolean {
+    const target = this.combat.target;
+    if (!target) return false;
+    const p = this.player;
+    this.combat.leadPoint(p.state, target, tmpA);
+    p.state.quaternion.setFromUnitVectors(FORWARD, tmpA.sub(p.state.position).normalize());
+    return true;
+  }
+
+  /** Places the ship on a race's start line, or (place = false) turns it toward the next gate. */
+  debugFaceGate(raceId: string, place = false): boolean {
+    const course = this.racing.courses.find((c) => c.def.id === raceId);
+    if (!course) return false;
+    const p = this.player;
+    const start = course.gates[0]!;
+    if (place) {
+      p.state.position.copy(start.position).addScaledVector(start.normal, -400);
+      p.state.quaternion.setFromUnitVectors(FORWARD, start.normal);
+      p.state.velocity.copy(start.normal).multiplyScalar(200);
+      this.cameraRig.reset(p.state);
+      return true;
+    }
+    const gate = this.racing.nextGate() ?? start;
+    p.state.quaternion.setFromUnitVectors(FORWARD, tmpA.subVectors(gate.position, p.state.position).normalize());
+    return true;
+  }
+
+  /** Parks the ship beside the nearest visible traffic craft, framed just above the reticle. */
+  debugChaseTraffic(gap = 70): boolean {
+    const p = this.player;
+    let best: (typeof this.traffic.craft)[number] | null = null;
+    let bestGap = Infinity;
+    for (const craft of this.traffic.craft) {
+      if (!craft.visible) continue;
+      const d = craft.position.distanceToSquared(p.state.position);
+      if (d < bestGap) {
+        bestGap = d;
+        best = craft;
+      }
+    }
+    if (!best) return false;
+    // Stand on the sunward side so the craft is lit.
+    const side = tmpA.copy(best.position).normalize().negate();
+    side.y += 0.25;
+    side.normalize();
+    p.state.position.copy(best.position).addScaledVector(side, gap);
+    faceAlong(p.state.quaternion, tmpB.copy(side).negate().add(tmpC.set(0, -0.3, 0)).normalize());
+    p.state.velocity.set(0, 0, 0);
+    this.cameraRig.reset(p.state);
+    return true;
+  }
+
+  /** Applies raw damage to the player (exercises the shield, hull and respawn flow). */
+  debugDamage(amount: number): void {
+    this.damagePlayer(amount, null);
+  }
+
+  debugSetCourse(id: string | null): void {
+    this.setCourse(id);
+  }
+
+  debugCredits(amount: number): void {
+    this.save.credits += amount;
+  }
+
+  /** Tint used by debug screenshots to verify colour management. */
+  debugTint(): Color {
+    return this.shine.color;
+  }
+}

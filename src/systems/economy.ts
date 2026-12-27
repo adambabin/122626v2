@@ -1,0 +1,75 @@
+import { hashString, Rng } from '../engine/rng';
+import type { StationDef, StationKind } from '../world/data';
+
+/**
+ * Trading model. Each station type produces some goods cheaply and pays a
+ * premium for others, so profitable routes fall out of the map naturally
+ * (ore from the belt to the foundries, fuel from the skydock to the frontier).
+ * Prices drift a little each market "day" so routes never go stale.
+ */
+
+export interface Commodity {
+  id: string;
+  name: string;
+  base: number;
+}
+
+export const COMMODITIES: readonly Commodity[] = [
+  { id: 'water', name: 'Water', base: 24 },
+  { id: 'food', name: 'Food', base: 46 },
+  { id: 'ore', name: 'Raw Ore', base: 70 },
+  { id: 'fuel', name: 'Fuel Cells', base: 110 },
+  { id: 'alloys', name: 'Alloys', base: 160 },
+  { id: 'medicine', name: 'Medicine', base: 240 },
+  { id: 'electronics', name: 'Electronics', base: 320 },
+  { id: 'luxuries', name: 'Luxuries', base: 520 },
+];
+
+/** Price multipliers by station type. Below 1 = produced here, above 1 = in demand. */
+const MARKET: Readonly<Record<StationKind, Readonly<Record<string, number>>>> = {
+  hub: { water: 1.0, food: 0.95, ore: 1.25, fuel: 1.05, alloys: 1.1, medicine: 0.82, electronics: 0.8, luxuries: 1.1 },
+  industrial: { water: 1.2, food: 1.2, ore: 1.35, fuel: 1.1, alloys: 0.72, medicine: 1.15, electronics: 1.05, luxuries: 1.0 },
+  mining: { water: 1.3, food: 1.35, ore: 0.58, fuel: 1.2, alloys: 1.15, medicine: 1.3, electronics: 1.25, luxuries: 1.1 },
+  refinery: { water: 0.75, food: 1.25, ore: 1.0, fuel: 0.6, alloys: 1.2, medicine: 1.2, electronics: 1.2, luxuries: 1.2 },
+  resort: { water: 1.1, food: 1.3, ore: 0.9, fuel: 1.1, alloys: 0.95, medicine: 1.1, electronics: 1.15, luxuries: 1.5 },
+  science: { water: 1.2, food: 1.45, ore: 0.9, fuel: 1.3, alloys: 1.2, medicine: 1.4, electronics: 1.4, luxuries: 1.25 },
+};
+
+/** Seconds of flight time per market day. */
+export const MARKET_DAY_SECONDS = 600;
+const SPREAD = 0.04;
+
+export function marketDay(playTime: number): number {
+  return Math.floor(playTime / MARKET_DAY_SECONDS);
+}
+
+/** Mid-market price of a commodity at a station on a given market day. */
+export function midPrice(station: StationDef, commodityId: string, day: number): number {
+  const commodity = COMMODITIES.find((c) => c.id === commodityId);
+  if (!commodity) throw new Error(`Unknown commodity: ${commodityId}`);
+  const mult = MARKET[station.kind][commodityId] ?? 1;
+  const drift = new Rng(hashString(`${station.id}:${commodityId}:${day}`)).range(-0.08, 0.08);
+  return commodity.base * mult * (1 + drift);
+}
+
+/** What the player pays to buy one unit. */
+export function buyPrice(station: StationDef, commodityId: string, day: number): number {
+  return Math.max(1, Math.round(midPrice(station, commodityId, day) * (1 + SPREAD)));
+}
+
+/** What the player receives for selling one unit. */
+export function sellPrice(station: StationDef, commodityId: string, day: number): number {
+  return Math.max(1, Math.round(midPrice(station, commodityId, day) * (1 - SPREAD)));
+}
+
+export function cargoUsed(cargo: Readonly<Record<string, number>>): number {
+  let total = 0;
+  for (const key in cargo) total += cargo[key] ?? 0;
+  return total;
+}
+
+/** How a commodity is positioned at a station, for market UI hints. */
+export function marketBias(station: StationDef, commodityId: string): 'cheap' | 'pricey' | 'fair' {
+  const mult = MARKET[station.kind][commodityId] ?? 1;
+  return mult <= 0.85 ? 'cheap' : mult >= 1.2 ? 'pricey' : 'fair';
+}
