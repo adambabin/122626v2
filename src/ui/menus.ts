@@ -234,6 +234,7 @@ export class Menus {
     }
     body.appendChild(grid);
     body.appendChild(el('p', 'muted', 'Every menu closes with the cross in its corner, or by tapping outside it.'));
+    body.appendChild(el('p', 'muted', 'Controller: left stick steers, right stick rolls and sets speed, right trigger fires, left trigger brakes, A boost, B missile, X target, Y view, left bumper cruise, right bumper dock, Back map, Start pause or close. Menus are worked by touch.'));
     body.appendChild(el('p', 'muted', 'Keyboard: WASD / arrows steer, R F throttle, Shift boost, X brake, Space fire, B missile, J cruise, T target, C view, M map, U ship, G dock, V assist, Esc pause or close.'));
     foot.appendChild(button('pill primary', 'Got it', this.click(back)));
   }

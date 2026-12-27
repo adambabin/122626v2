@@ -2,6 +2,7 @@ import { clamp } from '../engine/rng';
 import type { FlightInput } from '../ship/flight';
 import { icon, type IconName } from '../ui/icons';
 import type { Settings } from './save';
+import { PadReader, pickPad, type PadFrame } from './gamepad';
 
 /**
  * Player input: on-screen touch controls (the default on iPhone), optional
@@ -12,9 +13,16 @@ import type { Settings } from './save';
 export type Action = 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist' | 'ship';
 
 const STICK_RADIUS = 58;
+/** Controller sticks rest less exactly than a thumb on glass. */
+const PAD_DEAD_ZONE = 0.14;
 const DEAD_ZONE = 0.07;
 const TILT_RANGE = 0.36; // radians of device tilt for full deflection
 const TILT_DEAD = 0.035;
+
+/** The speed strip snaps to stop and to full near its ends. */
+export function snapThrottle(value: number): number {
+  return value < 0.06 ? 0 : value > 0.94 ? 1 : value;
+}
 
 /** Dead zone + gentle curve so small thumb movements give fine control. */
 export function shapeAxis(value: number, deadZone = DEAD_ZONE): number {
@@ -90,6 +98,8 @@ export class Input {
   private readonly throttleEl: HTMLDivElement;
   private readonly throttleFill: HTMLDivElement;
   private throttlePointer = -1;
+  /** The speed setting before the ends are snapped. */
+  private throttleRaw = 0.6;
 
   // Buttons
   private readonly held = { fire: false, boost: false, brake: false, rollLeft: false, rollRight: false };
@@ -110,6 +120,11 @@ export class Input {
   private basePitch = 0;
   private needCalibration = true;
   private tiltListening = false;
+
+  // Game controller
+  private readonly padReader = new PadReader();
+  /** True while a controller is being read. */
+  padActive = false;
 
   // Keyboard smoothing
   private keyPitch = 0;
@@ -290,9 +305,19 @@ export class Input {
 
   setThrottle(value: number): void {
     const v = clamp(value, 0, 1);
+    this.throttleRaw = v;
     // Snap the ends so "stop" and "full" are easy to hit without looking.
-    this.flight.throttle = v < 0.06 ? 0 : v > 0.94 ? 1 : v;
+    this.flight.throttle = snapThrottle(v);
     this.throttleFill.style.transform = `scaleY(${this.flight.throttle})`;
+  }
+
+  /**
+   * Eases the speed setting up or down (keys, controller). It works from the
+   * unsnapped value: stepping from the snapped one would never leave either
+   * end, because a small step from 0 lands back inside the snap.
+   */
+  private nudgeThrottle(delta: number): void {
+    this.setThrottle(this.throttleRaw + delta);
   }
 
   private bindKeyboard(): void {
@@ -418,12 +443,24 @@ export class Input {
     this.keyPitch += (key('KeyS') + key('ArrowDown') - key('KeyW') - key('ArrowUp') - this.keyPitch) * ease;
     this.keyYaw += (key('KeyD') + key('ArrowRight') - key('KeyA') - key('ArrowLeft') - this.keyYaw) * ease;
     this.keyRoll += (key('KeyE') - key('KeyQ') - this.keyRoll) * ease;
-    if (keys.has('KeyR')) this.setThrottle(this.flight.throttle + dt * 0.7);
-    if (keys.has('KeyF')) this.setThrottle(this.flight.throttle - dt * 0.7);
+    if (keys.has('KeyR')) this.nudgeThrottle(dt * 0.7);
+    if (keys.has('KeyF')) this.nudgeThrottle(-dt * 0.7);
 
     // Stick: pulling down raises the nose, like a flight stick. Invert flips it.
     let pitch = shapeAxis(this.stickY) + this.keyPitch;
     let yaw = shapeAxis(this.stickX) + this.keyYaw;
+
+    // A controller adds to whatever the screen and keys are doing; nothing is switched off.
+    const pad = this.readPad();
+    if (pad.active) {
+      pitch += shapeAxis(pad.y, PAD_DEAD_ZONE);
+      yaw += shapeAxis(pad.x, PAD_DEAD_ZONE);
+      const speed = shapeAxis(pad.throttle, PAD_DEAD_ZONE);
+      if (speed !== 0) this.nudgeThrottle(speed * dt * 0.8);
+      for (const action of pad.taps) this.pending.add(action);
+      if (pad.start) this.pending.add('pause');
+    }
+    const padRoll = pad.active ? shapeAxis(pad.roll, PAD_DEAD_ZONE) : 0;
 
     if (settings.control === 'tilt' && this.tiltActive) {
       const steer = angleDelta(this.tiltSteer, this.baseSteer);
@@ -437,10 +474,27 @@ export class Input {
     const flight = this.flight;
     flight.pitch = clamp(pitch * settings.sensitivity, -1, 1);
     flight.yaw = clamp(yaw * settings.sensitivity, -1, 1);
-    flight.roll = clamp(this.keyRoll + (this.held.rollRight ? 1 : 0) - (this.held.rollLeft ? 1 : 0), -1, 1);
-    flight.boost = this.held.boost || keys.has('ShiftLeft') || keys.has('ShiftRight');
-    flight.brake = this.held.brake || keys.has('KeyX');
-    this.fire = this.held.fire || keys.has('Space');
+    flight.roll = clamp(this.keyRoll + padRoll + (this.held.rollRight ? 1 : 0) - (this.held.rollLeft ? 1 : 0), -1, 1);
+    flight.boost = this.held.boost || keys.has('ShiftLeft') || keys.has('ShiftRight') || (pad.active && pad.boost);
+    flight.brake = this.held.brake || keys.has('KeyX') || (pad.active && pad.brake);
+    this.fire = this.held.fire || keys.has('Space') || (pad.active && pad.fire);
+  }
+
+  private readPad(): PadFrame {
+    // Some browsers only hand pads out in secure contexts, and old ones not at all.
+    const pads = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function' ? navigator.getGamepads() : null;
+    const frame = this.padReader.read(pickPad(pads));
+    this.padActive = frame.active;
+    return frame;
+  }
+
+  /**
+   * For when the game is not flying (a menu is up, or the ship is docked):
+   * reads the controller and reports whether Start was just pressed, so a
+   * menu opened from the pad can be closed from the pad.
+   */
+  padStart(): boolean {
+    return this.readPad().start;
   }
 
   /** True while the player is actively steering (used to yield the nav assist). */

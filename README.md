@@ -37,6 +37,12 @@ sensitivity, optional roll buttons, a **left-handed layout** (steering and
 speed under the right thumb, weapons under the left), **aim help** (off,
 normal or strong), graphics quality, a **battery saver** that draws 30 frames
 a second, volume and a sound test.
+A **game controller** works alongside the touch controls (Xbox, PlayStation
+or MFi, paired over Bluetooth): left stick steers, right stick rolls and sets
+speed, right trigger fires, left trigger brakes, A boost, B missile, X target,
+Y view, left bumper cruise, right bumper dock, Back map, Start pause or close.
+Menus are worked by touch.
+
 A keyboard works too, for testing on a computer: WASD/arrows steer, R/F
 throttle, Shift boost, X brake, Space fire, B missile, J cruise, T target,
 C view, M map, U ship, G dock, V flight assist, Esc pause — and Esc again

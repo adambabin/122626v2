@@ -470,6 +470,9 @@ export class Game {
       this.syncSave();
       this.writeSave();
     });
+    window.addEventListener('gamepadconnected', () => {
+      if (this.mode === 'flight') this.hud.toast('Controller connected. Left stick steers, right trigger fires, Start pauses.', 'info', 5000);
+    });
 
     // Drag on the 3D view to look around the ship while docked.
     let dragging = -1;
@@ -829,10 +832,14 @@ export class Game {
       const flying = this.mode === 'flight';
       const mood = moodFor({ flying, hostiles: this.combat.hostileCount, cruising: this.player.state.cruising, racing: this.racing.active !== null });
       this.audio.music(dt, mood, mood === 'combat' ? 1 - this.player.hull / this.player.stats.hull : 0);
-    } else if (this.shipView) {
-      // The world holds still; only the camera moves.
-      this.orbitDragged = Math.max(0, this.orbitDragged - dt);
-      this.updateCameraAndWorld(dt, true);
+    } else {
+      // Paused. Start on a controller backs out one step, as Escape does on a keyboard.
+      if (this.input.padStart()) this.closeTop();
+      if (this.shipView) {
+        // The world holds still; only the camera moves.
+        this.orbitDragged = Math.max(0, this.orbitDragged - dt);
+        this.updateCameraAndWorld(dt, true);
+      }
     }
     r.render();
   };
@@ -1697,6 +1704,7 @@ export class Game {
       shipRadius: p.model?.geo.radius ?? 0,
       shipView: this.shipView,
       map: this.map?.open ?? false,
+      throttle: this.input?.flight.throttle ?? 0,
       menu: this.menus?.open ?? false,
       enemies: this.combat?.enemies.map((x) => `${x.def.kind}:${x.mode}:${Math.round(x.position.distanceTo(p.state.position))}:${Math.round(x.hull)}:${Math.round(x.shield)}`) ?? [],
       territory: territoryAt(p.state.position)?.id ?? null,

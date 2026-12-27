@@ -296,6 +296,47 @@ try {
     expect(save.missions.length === 1, `expected 1 active contract, found ${save.missions.length}`);
   });
 
+  await step('flies with a game controller', async () => {
+    // A stand-in for a real pad: the page sees whatever this says the controller is doing.
+    await page.evaluate(() => {
+      const pad = { connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })) };
+      window.__pad = pad;
+      window.__press = (index, down) => { pad.buttons[index] = { pressed: down, value: down ? 1 : 0 }; };
+      Object.defineProperty(navigator, 'getGamepads', { configurable: true, value: () => [pad] });
+    });
+    const press = async (index) => {
+      await page.evaluate((i) => window.__press(i, true), index);
+      await wait(250);
+      await page.evaluate((i) => window.__press(i, false), index);
+      await wait(150);
+    };
+    await wait(300);
+    const before = (await state()).forward;
+    await page.evaluate(() => { window.__pad.axes[0] = 1; });
+    await until((s) => Math.hypot(s.forward[0] - before[0], s.forward[1] - before[1], s.forward[2] - before[2]) > 0.3, 'the left stick did not steer the ship', 10_000);
+    await page.evaluate(() => { window.__pad.axes[0] = 0; });
+    // Right stick up for speed, down to slow.
+    await page.evaluate(() => { window.__pad.axes[3] = 1; });
+    await until((s) => s.throttle < 0.05, 'the right stick did not bring the speed down', 10_000);
+    await page.evaluate(() => { window.__pad.axes[3] = -1; });
+    await until((s) => s.throttle > 0.95, 'the right stick did not bring the speed up', 10_000);
+    await page.evaluate(() => { window.__pad.axes[3] = 0; });
+    // Y changes the view; Start pauses and Start again resumes; Back opens the map and Start closes it.
+    const view = (await state()).camera;
+    await press(3);
+    await until((s) => s.camera !== view, 'Y did not change the view');
+    await press(9);
+    await until((s) => s.paused && s.menu, 'Start did not pause');
+    await press(9);
+    await until((s) => !s.paused && !s.menu, 'Start did not resume');
+    await press(8);
+    await until((s) => s.map, 'Back did not open the map');
+    await press(9);
+    await until((s) => !s.map && !s.paused, 'Start did not close the map');
+    while ((await state()).camera !== 0) await press(3);
+    await page.evaluate(() => { delete navigator.getGamepads; });
+  });
+
   await step('meets each alien faction in its own ships, and they use their abilities', async () => {
     const wings = { quillid: ['broodmother', 'needle'], dreth: ['bulwark', 'lancer'], nacre: ['prism', 'shard'] };
     for (const [faction, kinds] of Object.entries(wings)) {
