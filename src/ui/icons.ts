@@ -41,6 +41,7 @@ const PATHS = {
   shield: 'M12 3l7 2.8v5.4c0 4.4-2.9 8-7 9.8-4.1-1.8-7-5.4-7-9.8V5.8z',
   hull: 'M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z',
   power: 'M13 2.5L5.5 13.5H11l-1 8 7.5-11H12z',
+  gate: 'M12 4.5a7.5 7.5 0 1 0 0 15a7.5 7.5 0 1 0 0-15z|M12 8.8a3.2 3.2 0 1 0 0 6.4a3.2 3.2 0 1 0 0-6.4z|M12 2v2.5|M12 19.5V22|M2 12h2.5|M19.5 12H22',
 } as const;
 
 export type IconName = keyof typeof PATHS;

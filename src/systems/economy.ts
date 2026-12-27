@@ -1,5 +1,5 @@
 import { hashString, Rng } from '../engine/rng';
-import type { StationDef, StationKind } from '../world/data';
+import { stationStar, type StationDef, type StationKind } from '../world/data';
 
 /**
  * Trading model. Each station type produces some goods cheaply and pays a
@@ -24,17 +24,41 @@ export const COMMODITIES: readonly Commodity[] = [
   { id: 'platinum', name: 'Platinum Ore', base: 300 },
   { id: 'electronics', name: 'Electronics', base: 320 },
   { id: 'luxuries', name: 'Luxuries', base: 520 },
+  { id: 'emberglass', name: 'Emberglass', base: 700 },
 ];
 
 /** Price multipliers by station type. Below 1 = produced here, above 1 = in demand. */
 const MARKET: Readonly<Record<StationKind, Readonly<Record<string, number>>>> = {
-  hub: { platinum: 1.1, water: 1.0, food: 0.95, ore: 1.25, fuel: 1.05, alloys: 1.1, medicine: 0.82, electronics: 0.8, luxuries: 1.1 },
-  industrial: { platinum: 1.3, water: 1.2, food: 1.2, ore: 1.35, fuel: 1.1, alloys: 0.72, medicine: 1.15, electronics: 1.05, luxuries: 1.0 },
-  mining: { platinum: 0.8, water: 1.3, food: 1.35, ore: 0.58, fuel: 1.2, alloys: 1.15, medicine: 1.3, electronics: 1.25, luxuries: 1.1 },
-  refinery: { platinum: 1.15, water: 0.75, food: 1.25, ore: 1.0, fuel: 0.6, alloys: 1.2, medicine: 1.2, electronics: 1.2, luxuries: 1.2 },
-  resort: { platinum: 1.2, water: 1.1, food: 1.3, ore: 0.9, fuel: 1.1, alloys: 0.95, medicine: 1.1, electronics: 1.15, luxuries: 1.5 },
-  science: { platinum: 1.35, water: 1.2, food: 1.45, ore: 0.9, fuel: 1.3, alloys: 1.2, medicine: 1.4, electronics: 1.4, luxuries: 1.25 },
+  hub: { platinum: 1.1, water: 1.0, food: 0.95, ore: 1.25, fuel: 1.05, alloys: 1.1, medicine: 0.82, electronics: 0.8, luxuries: 1.1, emberglass: 1.15 },
+  industrial: { platinum: 1.3, water: 1.2, food: 1.2, ore: 1.35, fuel: 1.1, alloys: 0.72, medicine: 1.15, electronics: 1.05, luxuries: 1.0, emberglass: 1.1 },
+  mining: { platinum: 0.8, water: 1.3, food: 1.35, ore: 0.58, fuel: 1.2, alloys: 1.15, medicine: 1.3, electronics: 1.25, luxuries: 1.1, emberglass: 1.08 },
+  refinery: { platinum: 1.15, water: 0.75, food: 1.25, ore: 1.0, fuel: 0.6, alloys: 1.2, medicine: 1.2, electronics: 1.2, luxuries: 1.2, emberglass: 1.1 },
+  resort: { platinum: 1.2, water: 1.1, food: 1.3, ore: 0.9, fuel: 1.1, alloys: 0.95, medicine: 1.1, electronics: 1.15, luxuries: 1.5, emberglass: 1.3 },
+  science: { platinum: 1.35, water: 1.2, food: 1.45, ore: 0.9, fuel: 1.3, alloys: 1.2, medicine: 1.4, electronics: 1.4, luxuries: 1.25, emberglass: 1.2 },
 };
+
+/**
+ * What a whole system does to a price, on top of the kind of station. Carrow
+ * has to bring in through the gate nearly everything it cannot grow or smelt,
+ * and pays for the haul; what it makes itself is cheap there, and emberglass,
+ * which is made nowhere else, is cheapest of all.
+ */
+const SYSTEM_MARKET: Readonly<Record<string, Readonly<Record<string, number>>>> = {
+  carrow: { water: 1.25, food: 1.4, ore: 0.9, fuel: 0.7, alloys: 0.8, medicine: 1.45, platinum: 0.75, electronics: 1.5, luxuries: 1.3, emberglass: 0.58 },
+};
+
+/** What turns up adrift in a system: everything but the goods another system alone makes. */
+export function adriftIn(starId: string): readonly Commodity[] {
+  return COMMODITIES.filter((commodity) => {
+    const madeIn = Object.keys(SYSTEM_MARKET).find((id) => (SYSTEM_MARKET[id]![commodity.id] ?? 1) <= 0.6);
+    return !madeIn || madeIn === starId;
+  });
+}
+
+/** What a station's kind and its system make of a commodity's price: below 1 it is made there, above 1 it is wanted. */
+function priceFactor(station: StationDef, commodityId: string): number {
+  return (MARKET[station.kind][commodityId] ?? 1) * (SYSTEM_MARKET[stationStar(station).id]?.[commodityId] ?? 1);
+}
 
 /** Seconds of flight time per market day. */
 export const MARKET_DAY_SECONDS = 600;
@@ -48,7 +72,7 @@ export function marketDay(playTime: number): number {
 export function midPrice(station: StationDef, commodityId: string, day: number): number {
   const commodity = COMMODITIES.find((c) => c.id === commodityId);
   if (!commodity) throw new Error(`Unknown commodity: ${commodityId}`);
-  const mult = MARKET[station.kind][commodityId] ?? 1;
+  const mult = priceFactor(station, commodityId);
   const drift = new Rng(hashString(`${station.id}:${commodityId}:${day}`)).range(-0.08, 0.08);
   return commodity.base * mult * (1 + drift);
 }
@@ -118,6 +142,6 @@ export function cargoUsed(cargo: Readonly<Record<string, number>>): number {
 
 /** How a commodity is positioned at a station, for market UI hints. */
 export function marketBias(station: StationDef, commodityId: string): 'cheap' | 'pricey' | 'fair' {
-  const mult = MARKET[station.kind][commodityId] ?? 1;
+  const mult = priceFactor(station, commodityId);
   return mult <= 0.85 ? 'cheap' : mult >= 1.2 ? 'pricey' : 'fair';
 }

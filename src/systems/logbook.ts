@@ -64,6 +64,7 @@ export interface Logbook {
 const GROUPS: readonly { title: string; types: readonly NavPoint['type'][] }[] = [
   { title: 'Worlds', types: ['star', 'planet', 'moon'] },
   { title: 'Stations', types: ['station'] },
+  { title: 'Jump gates', types: ['gate'] },
   { title: 'Asteroid fields', types: ['field'] },
   { title: 'Sights', types: ['poi'] },
   { title: 'Race courses', types: ['race'] },

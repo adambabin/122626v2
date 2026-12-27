@@ -7,6 +7,7 @@ import {
   bodyPosition,
   fieldById,
   FIELDS,
+  GATES,
   navPointById,
   navPoints,
   POIS,
@@ -14,8 +15,13 @@ import {
   raceLocal,
   raceOrigin,
   RACES,
+  starAt,
+  starOf,
+  starPosition,
+  STARS,
   stationById,
   stationPosition,
+  stationStar,
   STATIONS,
   SUN,
 } from '../src/world/data';
@@ -100,7 +106,8 @@ describe('world data', () => {
   it('places planets on their orbits and moons around their parents', () => {
     for (const body of BODIES) {
       const pos = bodyPosition(body.id);
-      const centre = body.parent ? bodyPosition(body.parent) : new Vector3();
+      // A planet circles its own star, a moon its planet.
+      const centre = body.parent ? bodyPosition(body.parent) : starPosition(starOf(body));
       expect(Math.hypot(pos.x - centre.x, pos.z - centre.z)).toBeCloseTo(body.orbit, 3);
       expect(pos.y - centre.y).toBeCloseTo(body.lift, 6);
       expect(bodyPosition(body.id)).toBe(pos);
@@ -133,8 +140,16 @@ describe('world data', () => {
     }
   });
 
-  it('covers every station type exactly once', () => {
-    expect(STATIONS.map((s) => s.kind).sort()).toEqual(['hub', 'industrial', 'mining', 'refinery', 'resort', 'science']);
+  it('covers every station type exactly once in Helion, and gives every other system a hub', () => {
+    const kinds = (star: (typeof STARS)[number]) => STATIONS.filter((s) => stationStar(s) === star).map((s) => s.kind).sort();
+    expect(kinds(SUN)).toEqual(['hub', 'industrial', 'mining', 'refinery', 'resort', 'science']);
+    for (const star of STARS) {
+      if (star === SUN) continue;
+      expect(kinds(star), star.id).toContain('hub');
+      // Enough ports that a board there has somewhere to send a pilot.
+      expect(kinds(star).length, star.id).toBeGreaterThanOrEqual(3);
+      expect(new Set(kinds(star)).size, star.id).toBe(kinds(star).length);
+    }
   });
 });
 
@@ -156,10 +171,13 @@ describe('world layout', () => {
     }
   });
 
-  it('orders planets outward from the sun with room between orbits', () => {
-    const planets = BODIES.filter((b) => b.kind === 'planet');
-    expect(planets[0]!.orbit).toBeGreaterThan(SUN.radius * 3);
-    for (let i = 1; i < planets.length; i++) expect(planets[i]!.orbit).toBeGreaterThan(planets[i - 1]!.orbit * 1.1);
+  it('orders each star\'s planets outward from it with room between orbits', () => {
+    for (const star of STARS) {
+      const planets = BODIES.filter((b) => b.kind === 'planet' && starOf(b) === star);
+      expect(planets.length, star.id).toBeGreaterThan(0);
+      expect(planets[0]!.orbit, star.id).toBeGreaterThan(star.radius * 3);
+      for (let i = 1; i < planets.length; i++) expect(planets[i]!.orbit, planets[i]!.id).toBeGreaterThan(planets[i - 1]!.orbit * 1.1);
+    }
   });
 
   it('keeps stations clear of every planet, moon and the sun', () => {
@@ -181,7 +199,7 @@ describe('world layout', () => {
       if (!station.body) continue;
       const pos = stationPosition(station);
       const centre = bodyPosition(station.body);
-      const sunward = centre.clone().negate().normalize();
+      const sunward = starPosition(stationStar(station)).clone().sub(centre).normalize();
       const phase = pos.clone().sub(centre).normalize().dot(sunward);
       expect(phase, station.id).toBeGreaterThan(Math.cos((60 * Math.PI) / 180));
       expect(sunlightAt(pos), station.id).toBe(1);
@@ -204,7 +222,7 @@ describe('world layout', () => {
       const limb = off - Math.asin(body.radius / distance);
       expect(limb, station.id).toBeLessThan((35 * Math.PI) / 180);
       // The horizon the port looks along leans toward the sun.
-      const sunward = bodyPosition(station.body).clone().negate().normalize();
+      const sunward = starPosition(stationStar(station)).clone().sub(bodyPosition(station.body)).normalize();
       const side = heading.clone().addScaledVector(toBody.normalize(), -heading.dot(toBody)).normalize();
       expect(side.dot(sunward), station.id).toBeGreaterThan(0);
       // The sun itself stays out of frame, so the opening view is not glare.
@@ -256,8 +274,22 @@ describe('world layout', () => {
     expect(field.ice).toBe(true);
   });
 
-  it('fits inside the playable volume', () => {
-    for (const point of navPoints()) expect(point.pos.length(), point.id).toBeLessThan(1_800_000);
+  it('fits each system inside the playable volume round its star', () => {
+    for (const point of navPoints()) expect(point.pos.distanceTo(starPosition(starAt(point.pos))), point.id).toBeLessThan(1_800_000);
+  });
+
+  it('sets the systems further apart than anything can be seen', () => {
+    // The far camera reaches eight million. Nothing in one system may come inside that of anything in another.
+    const reach = 8_000_000;
+    const points = navPoints();
+    for (const a of points) {
+      for (const b of points) {
+        if (starAt(a.pos) === starAt(b.pos)) continue;
+        expect(a.pos.distanceTo(b.pos), `${a.id}/${b.id}`).toBeGreaterThan(reach);
+      }
+    }
+    // Near enough, all the same, that a ship's place is still exact to well under a metre.
+    for (const point of points) expect(Math.abs(Math.fround(point.pos.x) - point.pos.x) + Math.abs(Math.fround(point.pos.z) - point.pos.z), point.id).toBeLessThan(1);
   });
 });
 
@@ -390,7 +422,7 @@ describe('race courses in the world', () => {
 describe('navPoints', () => {
   it('lists every destination once, with a finite position and a size', () => {
     const points = navPoints();
-    expect(points.length).toBe(1 + BODIES.length + STATIONS.length + FIELDS.length + POIS.length + RACES.length);
+    expect(points.length).toBe(STARS.length + BODIES.length + STATIONS.length + FIELDS.length + POIS.length + RACES.length + GATES.length);
     expect(new Set(points.map((p) => p.id)).size).toBe(points.length);
     for (const point of points) {
       expect(point.pos.toArray().every(Number.isFinite), point.id).toBe(true);
@@ -421,8 +453,9 @@ describe('navPoints', () => {
 
 describe('nearestSphere', () => {
   it('covers the sun and every body', () => {
-    expect(SPHERES).toHaveLength(BODIES.length + 1);
-    expect(SPHERES.filter((s) => s.isStar).map((s) => s.id)).toEqual([SUN.id]);
+    expect(SPHERES).toHaveLength(BODIES.length + STARS.length);
+    expect(SPHERES.filter((s) => s.isStar).map((s) => s.id)).toEqual(STARS.map((star) => star.id));
+    for (const star of STARS) expect(sphere(star.id).center.equals(starPosition(star))).toBe(true);
     for (const body of BODIES) {
       expect(sphere(body.id).radius).toBe(body.radius);
       expect(sphere(body.id).center.equals(bodyPosition(body.id))).toBe(true);
@@ -504,7 +537,8 @@ describe('sunlightAt', () => {
 
   it('is dark directly behind a planet', () => {
     for (const s of SPHERES.filter((x) => !x.isStar)) {
-      const away = s.center.clone().normalize();
+      // Behind it as its own star sees it.
+      const away = s.center.clone().sub(starPosition(starAt(s.center))).normalize();
       expect(sunlightAt(s.center.clone().addScaledVector(away, s.radius * 1.5)), s.id).toBe(0);
     }
   });

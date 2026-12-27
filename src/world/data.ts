@@ -1,14 +1,18 @@
 import { Vector3 } from 'three';
 
 /**
- * The Helion system: every body, station, asteroid field and point of
- * interest in VG18. Pure data — no rendering — so it can be unit-tested and
- * reused by the map, missions, traffic and save systems alike.
+ * The Helion system and its neighbour Carrow: every body, station, asteroid
+ * field and point of interest in VG18. Pure data — no rendering — so it can be
+ * unit-tested and reused by the map, missions, traffic and save systems alike.
  *
  * Units are metres-ish "game units": the player ship is ~14 units long, a
  * rocky planet is some 25 000 across, a gas giant nearly 80 000, and the
  * system spans ~3 million. Stations sit about half a planet-radius above
  * their planet, close enough that it fills the sky.
+ *
+ * Both systems live in the one space, twelve million apart: further than
+ * anything can be seen, so neither shows in the other's sky, and near enough
+ * that positions stay exact. The only way across is the pair of gates.
  */
 
 export const enum Surface {
@@ -31,11 +35,30 @@ export interface RingDef {
   seed: number;
 }
 
+/** A star and the system named for it. */
+export interface StarDef {
+  id: string;
+  name: string;
+  radius: number;
+  color: number;
+  /** Where it sits. Helion is the origin. */
+  origin: readonly [number, number, number];
+  /** Its light on a hull or a planet, against Helion's. */
+  tint: readonly [number, number, number];
+  /** The colours of its face as the shader mixes them, cool to hot, and of the glow and glare round it. */
+  face: readonly [readonly [number, number, number], readonly [number, number, number]];
+  corona: number;
+  glare: number;
+  blurb: string;
+}
+
 export interface BodyDef {
   id: string;
   name: string;
   kind: 'planet' | 'moon';
   parent?: string;
+  /** The star a planet circles, when it is not Helion. A moon goes with its planet. */
+  star?: string;
   surface: Surface;
   radius: number;
   /** Distance from the parent (or the sun) and position angle in degrees. */
@@ -134,6 +157,25 @@ export interface CloudDef {
   flash: number;
 }
 
+/**
+ * One end of the way between the systems: a ring to fly through. A ship that
+ * crosses one comes out of its twin, going the same way.
+ */
+export interface GateDef {
+  id: string;
+  name: string;
+  /** The star whose system it stands in. */
+  star: string;
+  /** The gate it leads to. */
+  twin: string;
+  pos: [number, number, number];
+  /** The way the ring faces: along the line between the two stars. */
+  axis: [number, number, number];
+  /** The opening a ship has to pass through. */
+  radius: number;
+  blurb: string;
+}
+
 export interface RaceDef {
   id: string;
   name: string;
@@ -147,13 +189,39 @@ export interface RaceDef {
   blurb: string;
 }
 
-export const SUN = {
+export const SUN: StarDef = {
   id: 'helion',
   name: 'Helion',
   radius: 45_000,
   color: 0xfff1d6,
+  origin: [0, 0, 0],
+  tint: [1, 1, 1],
+  face: [[1, 0.36, 0.08], [1, 0.92, 0.78]],
+  corona: 0xffb060,
+  glare: 0xfff0d8,
   blurb: 'A stable G-type main-sequence star. Everything in the system falls around it.',
-} as const;
+};
+
+/** The star at the far end of the gate: old, swollen and the colour of a forge. */
+export const CARROW: StarDef = {
+  id: 'carrow',
+  name: 'Carrow',
+  radius: 78_000,
+  color: 0xff9a5c,
+  origin: [12_000_000, 0, -3_000_000],
+  tint: [1.06, 0.7, 0.44],
+  face: [[0.85, 0.12, 0.02], [1, 0.46, 0.13]],
+  corona: 0xff6a30,
+  glare: 0xffc09a,
+  blurb: 'An old orange giant, swollen to twice Helion\'s width and cooling. Its light is the colour of a forge, and everything under it looks like something being made.',
+};
+
+export const STARS: readonly StarDef[] = [SUN, CARROW];
+
+/** A place in the Carrow system, given from its star. */
+function carrow(x: number, y: number, z: number): [number, number, number] {
+  return [CARROW.origin[0] + x, CARROW.origin[1] + y, CARROW.origin[2] + z];
+}
 
 export const BODIES: readonly BodyDef[] = [
   {
@@ -300,6 +368,62 @@ export const BODIES: readonly BodyDef[] = [
     bump: 1.4, specular: 0.3,
     blurb: 'A violet dwarf world of crystal plains that glow faintly from within. Nobody knows why.',
   },
+  // --- Carrow -------------------------------------------------------------
+  {
+    id: 'kiln', name: 'Kiln', kind: 'planet', star: 'carrow', surface: Surface.Lava, radius: 7800,
+    orbit: 250_000, angle: 75, lift: 900, tilt: 6, spin: 0.009, seed: 151,
+    palette: [0x120e0e, 0x2e201c, 0xff3a0a, 0xffb060], params: [1, 0, 0, 0],
+    atmosphere: { color: 0xff5a22, strength: 0.45, height: 0.05 },
+    emissive: { color: 0xff6a22, nightOnly: false, strength: 2.6 },
+    bump: 1.3, specular: 0,
+    blurb: 'So close to Carrow that the star fills a third of its sky. Its crust is a skin on a sea of rock.',
+  },
+  {
+    id: 'sorrel', name: 'Sorrel', kind: 'planet', star: 'carrow', surface: Surface.Terra, radius: 11_400,
+    orbit: 440_000, angle: 205, lift: -1500, tilt: 14, spin: 0.009, seed: 163,
+    palette: [0x0a2a36, 0x1f6a72, 0x8a3a22, 0xc8a070], params: [0.04, 0.9, 0.3, 0],
+    atmosphere: { color: 0x7ac0d8, strength: 0.85, height: 0.05 },
+    clouds: { cover: 0.3, speed: 0.004, color: 0xfff0e0 },
+    emissive: { color: 0xffd090, nightOnly: true, strength: 1.4 },
+    aurora: { color: 0xffa04d, fringe: 0xff5a8a, strength: 0.8, latitude: 68, width: 4 },
+    storms: { rate: 0.4, color: 0xffe8d8 },
+    bump: 1.1, specular: 0.9,
+    blurb: 'Carrow\'s one living world. Its forests grew red to drink an orange sun, and its seas are the colour of old copper.',
+  },
+  {
+    id: 'thimble', name: 'Thimble', kind: 'moon', parent: 'sorrel', surface: Surface.Rock, radius: 2400,
+    orbit: 40_000, angle: 320, lift: 2200, tilt: 0, spin: 0.01, seed: 167,
+    palette: [0x7a6a62, 0x54463e, 0x2e2622, 0xb8a698], params: [1, 0.6, 0, 0],
+    bump: 1.7, specular: 0, small: true,
+    blurb: 'Sorrel\'s small grey moon, quarried hollow in places by the first settlers and then left alone.',
+  },
+  {
+    id: 'bellows', name: 'Bellows', kind: 'planet', star: 'carrow', surface: Surface.Gas, radius: 42_000,
+    orbit: 780_000, angle: 330, lift: 2600, tilt: 12, spin: 0.024, seed: 173,
+    palette: [0x6a2a1a, 0xc8743a, 0xf0c890, 0x8a1e1a], params: [13, 2.2, 0.2, 0.8],
+    atmosphere: { color: 0xffb080, strength: 0.55, height: 0.03 },
+    aurora: { color: 0xff7a4a, fringe: 0xffd86a, strength: 0.85, latitude: 71, width: 2.6 },
+    storms: { rate: 0.9, color: 0xffe8d0 },
+    bump: 0, specular: 0,
+    blurb: 'The largest world either side of the gate: crimson and amber bands, and storms that light its night side like a city.',
+  },
+  {
+    id: 'tallow', name: 'Tallow', kind: 'moon', parent: 'bellows', surface: Surface.Ice, radius: 5200,
+    orbit: 120_000, angle: 100, lift: -2000, tilt: 1, spin: 0.005, seed: 179,
+    palette: [0xe8dcc0, 0xc8b088, 0x7a4a2a, 0xfff8e8], params: [1, 0.4, 0, 0],
+    bump: 0.9, specular: 0.2, small: true,
+    blurb: 'A cream-coloured moon of old ice, cracked like a candle left in the sun.',
+  },
+  {
+    id: 'gloam', name: 'Gloam', kind: 'planet', star: 'carrow', surface: Surface.Cloudy, radius: 9600,
+    orbit: 1_080_000, angle: 150, lift: -5200, tilt: 30, spin: 0.005, seed: 181,
+    palette: [0x2a2a3e, 0x4a4660, 0x1a1a2a, 0x6a6480], params: [1, 0.5, 0, 0],
+    atmosphere: { color: 0x8a80c0, strength: 0.8, height: 0.07 },
+    storms: { rate: 1.0, color: 0xd8d0ff },
+    rings: { inner: 13_500, outer: 21_000, color: 0x8a84a8, opacity: 0.5, seed: 13 },
+    bump: 0, specular: 0,
+    blurb: 'Slate-dark cloud from pole to pole, lit from underneath by lightning that has not stopped in living memory.',
+  },
 ];
 
 export const STATIONS: readonly StationDef[] = [
@@ -326,6 +450,19 @@ export const STATIONS: readonly StationDef[] = [
   {
     id: 'coldharbor', name: 'Coldharbor', kind: 'science', body: 'shiver', offset: [430, 1110, -5640], seed: 6,
     blurb: 'A remote research post studying Shiver\'s geysers. Supplies are always short.',
+  },
+  // --- Carrow -------------------------------------------------------------
+  {
+    id: 'gatewatch', name: 'Gatewatch', kind: 'industrial', body: null, offset: carrow(-1_203_680, -3500, 317_170), seed: 7,
+    blurb: 'The yard that keeps the Carrow Gate turning, and the first port anyone sees on this side of it.',
+  },
+  {
+    id: 'highmarket', name: 'Highmarket', kind: 'hub', body: 'sorrel', offset: [8060, 1800, 15_080], seed: 8,
+    blurb: 'Carrow\'s only city, hung over Sorrel\'s copper seas. Everything it cannot grow comes through the gate, and is priced like it.',
+  },
+  {
+    id: 'stokehold', name: 'Stokehold', kind: 'refinery', body: 'bellows', offset: [-62_550, 5200, -7540], seed: 9,
+    blurb: 'A gas works riding the cloud tops of Bellows. It runs hot, pays well and asks no questions about where you have been.',
   },
 ];
 
@@ -354,6 +491,17 @@ export const FIELDS: readonly FieldDef[] = [
     id: 'trojans', name: 'Tempest Trojans', center: [-601_400, -4800, -218_900], radius: 6000, flatten: 0.55,
     count: 560, minSize: 10, maxSize: 260, ice: false, seed: 1005,
     blurb: 'Asteroids herded by Tempest\'s gravity. A favourite ambush spot.',
+  },
+  // --- Carrow -------------------------------------------------------------
+  {
+    id: 'clinker', name: 'Clinker Drift', center: carrow(-104_190, 2000, -590_880), radius: 7000, flatten: 0.5,
+    count: 620, minSize: 10, maxSize: 260, ice: false, seed: 1006,
+    blurb: 'Burnt rock thrown off by Kiln\'s long dying, adrift between the lanes. Carrow\'s pirates fly better ships than Helion\'s, and this is where they keep them.',
+  },
+  {
+    id: 'tailings', name: 'The Tailings', center: carrow(790_000, -3000, 0), radius: 6000, flatten: 0.5,
+    count: 560, minSize: 8, maxSize: 220, ice: false, seed: 1007,
+    blurb: 'Two centuries of spoil from the gas works, dumped where Bellows\' pull holds it. Rich picking for anyone armed.',
   },
 ];
 
@@ -386,11 +534,41 @@ export const POIS: readonly PoiDef[] = [
     id: 'blackwake', name: 'Blackwake Hideout', kind: 'hideout', pos: [-604_100, -6100, -215_300], scanRange: 4500, reward: 2000,
     blurb: 'A hollowed-out asteroid flying no flag. Pirates launch from here.',
   },
+  // --- Carrow -------------------------------------------------------------
+  {
+    id: 'second-wind', name: 'ISV Second Wind', kind: 'derelict', pos: carrow(-1_150_000, -2000, 290_000), scanRange: 2500, reward: 2200,
+    blurb: 'The survey ship that found the gate open and went through alone. She made port nowhere; she is still pointed at Sorrel.',
+  },
+  {
+    id: 'ironjaw', name: 'Ironjaw Hold', kind: 'hideout', pos: carrow(-101_590, 1700, -589_080), scanRange: 4500, reward: 3000,
+    blurb: 'A fortress cut into the biggest rock in the Clinker Drift. The pirates of Carrow answer to whoever holds it.',
+  },
+  {
+    id: 'twin', name: 'The Twin', kind: 'artifact', pos: carrow(-959_300, 800, 555_000), scanRange: 2500, reward: 6000,
+    blurb: 'The same black slab as the Obelisk, to the millimetre, hung over Gloam and turned to face Helion. Whoever built the gate left one at each end.',
+  },
 ];
 
 export const CLOUDS: readonly CloudDef[] = [
   { id: 'lantern', radius: 20_000, tints: [0xff5aa0, 0x5ac8ff, 0x8a5aff, 0xffa05a, 0x5affc8], haze: 0x3b2f6a, flash: 0xc8d8ff },
   { id: 'emberveil', radius: 16_000, tints: [0xff6a3a, 0xff3a4a, 0xffa860, 0xb8407a, 0xff7a50], haze: 0x6a2c22, flash: 0xffd0a0 },
+];
+
+/** The line from Helion to Carrow. Both gates stand on it and face along it. */
+const GATE_AXIS: [number, number, number] = [0.970_143, 0, -0.242_536];
+export const GATE_RADIUS = 300;
+
+export const GATES: readonly GateDef[] = [
+  {
+    id: 'helion-gate', name: 'Helion Gate', star: 'helion', twin: 'carrow-gate',
+    pos: [1_668_650, 6000, -417_160], axis: GATE_AXIS, radius: GATE_RADIUS,
+    blurb: 'A ring a third of a kilometre across, out past Cryon where nothing else is. It was found dark and dead; it lit the day a ship first flew at it. The far side is Carrow.',
+  },
+  {
+    id: 'carrow-gate', name: 'Carrow Gate', star: 'carrow', twin: 'helion-gate',
+    pos: carrow(-1_212_680, -5000, 303_170), axis: GATE_AXIS, radius: GATE_RADIUS,
+    blurb: 'The way home. Gatewatch keeps it clear, and keeps count of who comes through.',
+  },
 ];
 
 export const RACES: readonly RaceDef[] = [
@@ -450,16 +628,71 @@ export function bodyById(id: string): BodyDef {
   return body;
 }
 
-/** World position of a body (the sun sits at the origin). Cached; do not mutate. */
+export function starById(id: string): StarDef {
+  const star = STARS.find((s) => s.id === id);
+  if (!star) throw new Error(`Unknown star: ${id}`);
+  return star;
+}
+
+/** The star a planet circles, or a moon's planet does. */
+export function starOf(body: BodyDef): StarDef {
+  return body.parent ? starOf(bodyById(body.parent)) : starById(body.star ?? SUN.id);
+}
+
+/** World position of a body (Helion sits at the origin). Cached; do not mutate. */
 export function bodyPosition(id: string): Vector3 {
   let pos = positionCache.get(id);
   if (!pos) {
     const body = bodyById(id);
     pos = new Vector3(Math.cos(body.angle * DEG) * body.orbit, body.lift, Math.sin(body.angle * DEG) * body.orbit);
     if (body.parent) pos.add(bodyPosition(body.parent));
+    else pos.add(tmpOrigin.fromArray(starOf(body).origin));
     positionCache.set(id, pos);
   }
   return pos;
+}
+
+const tmpOrigin = new Vector3();
+const starOrigins = STARS.map((star) => new Vector3().fromArray(star.origin));
+
+/**
+ * The star whose system a point is in: the nearest one. The systems are so
+ * far apart that there is never any doubt.
+ */
+export function starAt(position: Vector3): StarDef {
+  let best = 0;
+  let bestDistance = Infinity;
+  for (let i = 0; i < starOrigins.length; i++) {
+    const d = position.distanceToSquared(starOrigins[i]!);
+    if (d < bestDistance) {
+      bestDistance = d;
+      best = i;
+    }
+  }
+  return STARS[best]!;
+}
+
+/** Where a star is. Shared; do not mutate. */
+export function starPosition(star: StarDef): Vector3 {
+  return starOrigins[STARS.indexOf(star)]!;
+}
+
+/** From a point to the star that lights it. Not normalised. */
+export function toStar(position: Vector3, out: Vector3): Vector3 {
+  return out.subVectors(starPosition(starAt(position)), position);
+}
+
+export function gateById(id: string): GateDef {
+  const gate = GATES.find((g) => g.id === id);
+  if (!gate) throw new Error(`Unknown gate: ${id}`);
+  return gate;
+}
+
+/** The gate that stands in a star's system. */
+export function gateIn(star: StarDef): GateDef {
+  const gate = GATES.find((g) => g.star === star.id);
+  if (!gate) throw new Error(`No gate at ${star.id}`);
+  return gate;
 }
 
 export function stationPosition(station: StationDef, out = new Vector3()): Vector3 {
@@ -524,7 +757,7 @@ export function raceLocal(raceId: string, local: readonly [number, number, numbe
 export interface NavPoint {
   id: string;
   name: string;
-  type: 'star' | 'planet' | 'moon' | 'station' | 'field' | 'poi' | 'race';
+  type: 'star' | 'planet' | 'moon' | 'station' | 'field' | 'poi' | 'race' | 'gate';
   pos: Vector3;
   /** Physical radius, used for arrival distance and scan range. */
   radius: number;
@@ -542,10 +775,42 @@ export function navPoints(): readonly NavPoint[] {
   for (const f of FIELDS) list.push({ id: f.id, name: f.name, type: 'field', pos: new Vector3().fromArray(f.center), radius: f.radius, blurb: f.blurb });
   for (const p of POIS) list.push({ id: p.id, name: p.name, type: 'poi', pos: new Vector3().fromArray(p.pos), radius: p.scanRange * 0.4, blurb: p.blurb });
   for (const r of RACES) list.push({ id: r.id, name: r.name, type: 'race', pos: raceOrigin(r.id), radius: 200, blurb: r.blurb });
+  // What came with the gate goes last, so the list is as it always was up to here.
+  for (const star of STARS) if (star !== SUN) list.push({ id: star.id, name: star.name, type: 'star', pos: starPosition(star).clone(), radius: star.radius, blurb: star.blurb });
+  for (const g of GATES) list.push({ id: g.id, name: g.name, type: 'gate', pos: new Vector3().fromArray(g.pos), radius: g.radius, blurb: g.blurb });
   navCache = list;
   return list;
 }
 
 export function navPointById(id: string): NavPoint | undefined {
   return navPoints().find((p) => p.id === id);
+}
+
+const tmpGateA = new Vector3();
+const tmpGateB = new Vector3();
+
+/** The star whose system a station is in. */
+export function stationStar(station: StationDef): StarDef {
+  return station.body ? starOf(bodyById(station.body)) : starAt(tmpGateA.fromArray(station.offset));
+}
+
+/** The star whose system a place is in. */
+export function systemOf(navId: string): StarDef {
+  const point = navPointById(navId);
+  return point ? starAt(point.pos) : SUN;
+}
+
+export function sameSystem(a: string, b: string): boolean {
+  return systemOf(a) === systemOf(b);
+}
+
+/**
+ * How far a ship flies between two points: straight there in one system, by
+ * way of the gates between two. The jump itself is no distance at all.
+ */
+export function routeDistance(from: Vector3, to: Vector3): number {
+  const here = starAt(from);
+  const there = starAt(to);
+  if (here === there) return from.distanceTo(to);
+  return from.distanceTo(tmpGateA.fromArray(gateIn(here).pos)) + tmpGateB.fromArray(gateIn(there).pos).distanceTo(to);
 }

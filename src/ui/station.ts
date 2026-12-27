@@ -43,7 +43,7 @@ import {
   sellCommodity,
 } from '../systems/progress';
 import { MAX_MISSILES, type SaveData } from '../systems/save';
-import { navPointById, STATIONS, type StationDef } from '../world/data';
+import { navPointById, STATIONS, systemOf, type StationDef } from '../world/data';
 import { cleanShipName, NAME_MAX, patternById, PATTERNS, randomShipName } from '../ship/livery';
 import { Rng } from '../engine/rng';
 import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
@@ -507,7 +507,11 @@ export class StationScreen {
       if (moved !== 0) add(name, ' ', el('span', `tag ${moved < 0 ? 'flooded' : 'scarce'}`, `${moved < 0 ? 'Flooded' : 'Scarce'} ${moved > 0 ? '+' : '−'}${Math.abs(moved)}%`));
       add(text, name, el('div', 'desc', `Buy ${buy} · Sell ${sell} · In hold ${held}`));
       const better = elsewhere.get(commodity.id);
-      if (better && better.price > sell) text.appendChild(el('div', 'desc tip', `Sells for ${better.price} at ${better.stationName}`));
+      if (better && better.price > sell) {
+        // Say so when the better price is a jump away: that is a long haul, not a hop.
+        const far = systemOf(better.stationId) !== systemOf(station.id);
+        text.appendChild(el('div', 'desc tip', `Sells for ${better.price} at ${better.stationName}${far ? ', through the gate' : ''}`));
+      }
       const sellButton = button('pill small', 'Sell', () => this.act(sellCommodity(save, station, commodity.id, this.lot, day) > 0));
       sellButton.disabled = held === 0;
       const buyButton = button('pill small', 'Buy', () => this.act(buyCommodity(save, station, commodity.id, this.lot, stats, day) > 0));

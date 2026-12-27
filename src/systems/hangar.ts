@@ -1,7 +1,7 @@
 import { computeStats, DEFAULT_SHIP, frameById, MAX_UPGRADE, noUpgrades, UPGRADES, upgradePrice, validConfig, type FrameDef, type FrameId, type PartMods, type ShipConfig, type Upgrades } from '../ship/parts';
 import { isWeaponId, type WeaponId } from '../ship/weapons';
 import { cleanShipName } from '../ship/livery';
-import { stationPosition, STATIONS } from '../world/data';
+import { routeDistance, stationPosition, stationStar, STATIONS } from '../world/data';
 import { cargoUsed } from './economy';
 import { missionCargo } from './missions';
 import type { SaveData } from './save';
@@ -30,6 +30,10 @@ export const HANGAR = {
   /** Having a ship flown over: a flat charge plus so much for the distance. */
   ferryBase: 150,
   ferryRate: 0.0009,
+  /** Added when the ferry has to go through the gate. */
+  ferryJump: 500,
+  /** No ferry costs more than this, however far: it must stay cheaper than selling up and buying again. */
+  ferryCap: 2200,
 } as const;
 
 export interface StoredShip {
@@ -72,8 +76,10 @@ export function ferryFee(from: string, to: string): number {
   const a = STATIONS.find((s) => s.id === from);
   const b = STATIONS.find((s) => s.id === to);
   if (!a || !b) return HANGAR.ferryBase;
-  const distance = stationPosition(a).distanceTo(stationPosition(b));
-  return Math.round((HANGAR.ferryBase + distance * HANGAR.ferryRate) / 50) * 50;
+  // Between systems the ferry pilot flies to the gate and on from the far one, and is paid for the jump.
+  const distance = routeDistance(stationPosition(a), stationPosition(b));
+  const jump = stationStar(a) === stationStar(b) ? 0 : HANGAR.ferryJump;
+  return Math.min(HANGAR.ferryCap, Math.round((HANGAR.ferryBase + jump + distance * HANGAR.ferryRate) / 50) * 50);
 }
 
 export type BuyResult = 'ok' | 'credits' | 'full';

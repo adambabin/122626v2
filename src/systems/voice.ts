@@ -21,7 +21,8 @@ export type VoiceLine =
   | 'wanted'
   | 'hold-full'
   | 'murk'
-  | 'missile';
+  | 'missile'
+  | 'jump';
 
 /** What is said, and how much it matters: a higher number may cut in on a lower one. */
 export const LINES: Readonly<Record<VoiceLine, { text: string; priority: number }>> = {
@@ -39,6 +40,7 @@ export const LINES: Readonly<Record<VoiceLine, { text: string; priority: number 
   contract: { text: 'Contract complete.', priority: 1 },
   'hold-full': { text: 'Cargo hold full.', priority: 1 },
   murk: { text: 'Sensors degraded.', priority: 1 },
+  jump: { text: 'Jump complete.', priority: 2 },
 };
 
 /** Seconds before the same line may be said again. */

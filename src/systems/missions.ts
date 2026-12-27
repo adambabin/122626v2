@@ -1,5 +1,5 @@
 import { hashString, Rng } from '../engine/rng';
-import { navPointById, navPoints, POIS, stationPosition, STATIONS, type StationDef } from '../world/data';
+import { navPointById, navPoints, POIS, starAt, stationPosition, stationStar, STATIONS, SUN, systemOf, type StationDef } from '../world/data';
 import { markBrief, markName, TERRITORIES } from './factions';
 
 /**
@@ -45,9 +45,18 @@ function distanceBetween(station: StationDef, targetId: string): number {
 
 const round50 = (n: number): number => Math.round(n / 50) * 50;
 
+/** How much more a contract pays in Carrow than the same work would in Helion. */
+export const FRONTIER_PAY = 1.5;
+
 export function generateBoard(station: StationDef, day: number, taken: ReadonlySet<string>): Mission[] {
   const rng = new Rng(hashString(`${station.id}:board:${day}`));
-  const others = STATIONS.filter((s) => s.id !== station.id);
+  // A board offers work in its own system: nobody posts a rush job to the far side of the gate.
+  const here = stationStar(station);
+  const others = STATIONS.filter((s) => s.id !== station.id && stationStar(s) === here);
+  const grounds = TERRITORIES.filter((t) => systemOf(t.anchor) === here);
+  // Carrow is further from help, and pays for it.
+  const premium = here === SUN ? 1 : FRONTIER_PAY;
+  const pay = (credits: number): number => round50(credits * premium);
   const offers: Mission[] = [];
   const add = (mission: Omit<Mission, 'id' | 'from' | 'comfort'>) => {
     const id = `${station.id}:${day}:${offers.length}`;
@@ -64,7 +73,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Freight to ${dest.name}`,
       text: `Haul ${cargo} units of ${goods} to ${dest.name}. Needs ${cargo} free cargo space.`,
       target: dest.id,
-      reward: round50(250 + distance * 0.0019 + cargo * 45),
+      reward: pay(250 + distance * 0.0019 + cargo * 45),
       cargo,
       timeLeft: 0,
       mark: '',
@@ -79,7 +88,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Rush courier to ${dest.name}`,
       text: `Carry ${rng.pick(PARCELS)} to ${dest.name} before the clock runs out. No cargo space needed.`,
       target: dest.id,
-      reward: round50(450 + distance * 0.0028),
+      reward: pay(450 + distance * 0.0028),
       cargo: 0,
       timeLeft: Math.round(75 + distance / 11_000),
       mark: '',
@@ -88,7 +97,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
 
   {
     // Wherever a faction holds ground, someone wants its leader gone.
-    const territory = rng.pick(TERRITORIES);
+    const territory = rng.pick(grounds);
     const zone = territory.anchor;
     const where = navPointById(zone)!;
     const mark = markName(territory.faction, rng);
@@ -98,7 +107,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Bounty: ${mark}`,
       text: markBrief(territory.faction, mark, where.name),
       target: zone,
-      reward: round50(900 + tier * 700 + distanceBetween(station, zone) * 0.0006 + (territory.faction === 'pirate' ? 0 : 600)),
+      reward: pay(900 + tier * 700 + distanceBetween(station, zone) * 0.0006 + (territory.faction === 'pirate' ? 0 : 600)),
       cargo: 0,
       timeLeft: 0,
       mark,
@@ -106,7 +115,10 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
   }
 
   {
-    const sites = [...navPoints().filter((p) => p.type === 'planet' || p.type === 'moon').map((p) => p.id), ...POIS.filter((p) => p.kind !== 'hideout').map((p) => p.id)];
+    const sites = [
+      ...navPoints().filter((p) => (p.type === 'planet' || p.type === 'moon') && starAt(p.pos) === here).map((p) => p.id),
+      ...POIS.filter((p) => p.kind !== 'hideout' && systemOf(p.id) === here).map((p) => p.id),
+    ];
     const site = rng.pick(sites);
     const where = navPointById(site)!;
     add({
@@ -114,7 +126,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Survey ${where.name}`,
       text: `The Guild wants fresh close-range sensor readings of ${where.name}. Fly in until the scan completes.`,
       target: site,
-      reward: round50(300 + distanceBetween(station, site) * 0.0018),
+      reward: pay(300 + distanceBetween(station, site) * 0.0018),
       cargo: 0,
       timeLeft: 0,
       mark: '',
@@ -131,7 +143,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Passage to ${dest.name}`,
       text: `${rng.pick(TRAVELLERS)} wants a quiet ride to ${dest.name}. Hits and hard burns spoil the fare; a smooth trip is tipped. Needs ${seats} free cargo space.`,
       target: dest.id,
-      reward: round50(400 + distance * 0.0024 + seats * 70),
+      reward: pay(400 + distance * 0.0024 + seats * 70),
       cargo: seats,
       timeLeft: 0,
       mark: '',
@@ -146,7 +158,7 @@ export function generateBoard(station: StationDef, day: number, taken: ReadonlyS
       title: `Escort the ${shuttle} out`,
       text: `The shuttle ${shuttle} is leaving for ${dest.name}, and raiders have been seen off the lanes. Meet her at the lane's edge and keep them off her until she jumps. Pays a quarter more if she is barely scratched.`,
       target: dest.id,
-      reward: round50(rng.range(850, 1250)),
+      reward: pay(rng.range(850, 1250)),
       cargo: 0,
       timeLeft: 0,
       mark: shuttle,

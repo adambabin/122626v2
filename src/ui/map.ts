@@ -1,11 +1,15 @@
 import type { Vector3 } from 'three';
-import { BODIES, bodyById, bodyPosition, CLOUDS, FIELDS, navPoints, type NavPoint } from '../world/data';
+import { BODIES, bodyById, bodyPosition, CLOUDS, FIELDS, gateById, gateIn, navPoints, routeDistance, starAt, starById, starOf, starPosition, STARS, type NavPoint, type StarDef } from '../world/data';
 import { add, button, clear, clock, distance, el, hex, iconButton, onPress } from './dom';
 
 /**
- * System map: a top-down chart of the Helion system with pan and pinch-zoom,
+ * System map: a top-down chart of one star system with pan and pinch-zoom,
  * plus a list of known destinations. Selecting one and pressing "Set course"
  * gives the nav computer (and the cruise drive's auto-steer) a target.
+ *
+ * The chart opens on the system the ship is in. Once the pilot has found
+ * anything on the far side of the jump gate, a button in the header turns to
+ * that system's chart and back; a course set there is flown by way of the gate.
  *
  * Getting out is deliberately hard to miss: a wide "Back to flight" button
  * sits under the right thumb at the bottom of the side panel, there is a close
@@ -38,6 +42,7 @@ const TYPE_LABEL: Record<NavPoint['type'], string> = {
   field: 'Asteroid field',
   poi: 'Point of interest',
   race: 'Race course',
+  gate: 'Jump gate',
 };
 
 const EXTENT = 1_600_000;
@@ -50,6 +55,10 @@ export class MapScreen {
   private state: MapState | null = null;
   private selected: NavPoint | null = null;
   private points: NavPoint[] = [];
+  /** The system whose chart is on show. */
+  private view: StarDef = STARS[0]!;
+  private readonly title = el('h2', '', '');
+  private readonly other: HTMLButtonElement;
   // View: world units per CSS pixel and the world point at the canvas centre.
   private scale = 2000;
   private centerX = 0;
@@ -67,13 +76,15 @@ export class MapScreen {
   ) {
     const panel = el('div', 'panel');
     const head = el('div', 'panel-head');
-    head.appendChild(el('h2', '', 'Helion System'));
+    head.appendChild(this.title);
+    this.other = iconButton('tool', 'gate', 'Other system', () => this.turnTo(this.far()), { instant: true });
     const close = () => {
       this.host.sound('click');
       this.host.closeMap();
     };
     add(
       head,
+      this.other,
       iconButton('tool', 'minus', 'Zoom out', () => this.zoom(1.6)),
       iconButton('tool', 'plus', 'Zoom in', () => this.zoom(1 / 1.6)),
       iconButton('tool', 'target', 'Centre on my ship', () => this.focusPlayer()),
@@ -99,12 +110,45 @@ export class MapScreen {
   show(state: MapState): void {
     this.state = state;
     this.overlay.hidden = false;
-    this.points = navPoints().filter((p) => p.type !== 'poi' || state.discovered.has(p.id) || state.revealed.has(p.id));
-    this.selected = state.navTarget ? (this.points.find((p) => p.id === state.navTarget) ?? null) : null;
+    const target = state.navTarget ? navPoints().find((p) => p.id === state.navTarget) : undefined;
+    this.selected = target ?? null;
+    this.turnTo(starAt(state.player), true);
+  }
+
+  /** The system on the far side of the gate from the one on show. */
+  private far(): StarDef {
+    return starById(gateById(gateIn(this.view).twin).star);
+  }
+
+  /** Whether the pilot has anything to look at in a system: they are in it, or have found or been sent to something there. */
+  private known(star: StarDef): boolean {
+    const state = this.state;
+    if (!state) return false;
+    if (starAt(state.player) === star) return true;
+    return navPoints().some((p) => starAt(p.pos) === star && (state.discovered.has(p.id) || state.revealed.has(p.id)));
+  }
+
+  /** Puts a system's chart on show. */
+  private turnTo(star: StarDef, quiet = false): void {
+    const state = this.state;
+    if (!state) return;
+    if (!quiet) this.host.sound('click');
+    this.view = star;
+    this.title.textContent = `${star.name} System`;
+    const far = this.far();
+    this.other.hidden = !this.known(far);
+    this.other.setAttribute('aria-label', `Chart of the ${far.name} system`);
+    this.points = navPoints().filter((p) => starAt(p.pos) === star && (p.type !== 'poi' || state.discovered.has(p.id) || state.revealed.has(p.id)));
     this.fit();
     this.buildList();
     this.renderInfo();
     this.requestDraw();
+  }
+
+  /** How far the ship has to fly to reach a point: by way of the gates when it is in the other system. */
+  private range(point: NavPoint): number {
+    const state = this.state!;
+    return Math.max(0, routeDistance(state.player, point.pos) - point.radius);
   }
 
   hide(): void {
@@ -133,12 +177,16 @@ export class MapScreen {
   private fit(): void {
     this.measure();
     this.scale = (EXTENT * 2) / Math.min(this.cssWidth, this.cssHeight);
-    this.centerX = 0;
-    this.centerZ = 0;
+    const star = starPosition(this.view);
+    this.centerX = star.x;
+    this.centerZ = star.z;
   }
 
   private focusPlayer(): void {
     if (!this.state) return;
+    // The ship may be on the other chart.
+    const home = starAt(this.state.player);
+    if (home !== this.view) this.turnTo(home, true);
     this.host.sound('click');
     this.centerX = this.state.player.x;
     this.centerZ = this.state.player.z;
@@ -260,8 +308,8 @@ export class MapScreen {
     }
     const visited = state.discovered.has(point.id);
     this.info.appendChild(el('h4', '', point.name));
-    const range = distance(Math.max(0, state.player.distanceTo(point.pos) - point.radius));
-    this.info.appendChild(el('p', 'muted', `${TYPE_LABEL[point.type]} · ${range}${visited ? '' : ' · unvisited'}`));
+    const away = starAt(point.pos) !== starAt(state.player);
+    this.info.appendChild(el('p', 'muted', `${TYPE_LABEL[point.type]} · ${distance(this.range(point))}${away ? ' by the gate' : ''}${visited ? '' : ' · unvisited'}`));
     this.info.appendChild(el('p', '', visited || point.type === 'station' ? point.blurb : 'No survey data yet. Fly there to chart it.'));
     for (const line of state.sales[point.id] ?? []) this.info.appendChild(el('p', 'tip', line));
     if (point.type === 'race') {
@@ -289,13 +337,13 @@ export class MapScreen {
     const state = this.state;
     clear(this.list);
     if (!state) return;
-    const sorted = [...this.points].filter((p) => p.type !== 'star').sort((a, b) => a.pos.distanceTo(state.player) - b.pos.distanceTo(state.player));
+    const sorted = [...this.points].filter((p) => p.type !== 'star').sort((a, b) => this.range(a) - this.range(b));
     for (const point of sorted) {
       const item = el('button', 'map-item');
       item.type = 'button';
       item.dataset.id = point.id;
       if (this.selected === point) item.classList.add('on');
-      add(item, el('span', '', point.name), el('small', '', distance(Math.max(0, point.pos.distanceTo(state.player) - point.radius))));
+      add(item, el('span', '', point.name), el('small', '', distance(this.range(point))));
       onPress(item, () => this.select(point, true));
       this.list.appendChild(item);
     }
@@ -328,8 +376,9 @@ export class MapScreen {
     ctx.lineWidth = 1;
     ctx.strokeStyle = 'rgba(111,214,255,0.13)';
     for (const body of BODIES) {
-      const parent = body.parent ? bodyPosition(body.parent) : null;
-      const c = this.toScreen(parent?.x ?? 0, parent?.z ?? 0);
+      if (starOf(body) !== this.view) continue;
+      const parent = body.parent ? bodyPosition(body.parent) : starPosition(this.view);
+      const c = this.toScreen(parent.x, parent.z);
       const r = body.orbit / this.scale;
       if (r < 6) continue;
       ctx.beginPath();
@@ -339,6 +388,7 @@ export class MapScreen {
 
     // Asteroid fields as hazy patches.
     for (const field of FIELDS) {
+      if (!this.points.some((p) => p.id === field.id)) continue;
       const c = this.toScreen(field.center[0], field.center[2]);
       const r = Math.max(5, field.radius / this.scale);
       ctx.fillStyle = field.ice ? 'rgba(170,210,240,0.16)' : 'rgba(190,160,130,0.16)';
@@ -347,18 +397,25 @@ export class MapScreen {
       ctx.fill();
     }
 
-    // Course line.
+    // Course line: the leg of the course that lies on this chart. A course to the other system
+    // runs from the ship to the gate here, and from the gate there to where it ends.
+    const here = starAt(state.player) === this.view;
     const player = this.toScreen(state.player.x, state.player.z);
-    const target = state.navTarget ? this.points.find((p) => p.id === state.navTarget) : null;
+    const target = state.navTarget ? navPoints().find((p) => p.id === state.navTarget) : null;
     if (target) {
-      const t = this.toScreen(target.pos.x, target.pos.z);
-      ctx.strokeStyle = 'rgba(90,255,160,0.55)';
-      ctx.setLineDash([5, 5]);
-      ctx.beginPath();
-      ctx.moveTo(player.x, player.y);
-      ctx.lineTo(t.x, t.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
+      const gate = gateIn(this.view).pos;
+      const ends = starAt(target.pos) === this.view;
+      const from = here ? player : ends ? this.toScreen(gate[0], gate[2]) : null;
+      const to = ends ? this.toScreen(target.pos.x, target.pos.z) : here ? this.toScreen(gate[0], gate[2]) : null;
+      if (from && to) {
+        ctx.strokeStyle = 'rgba(90,255,160,0.55)';
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
 
     for (const point of this.points) {
@@ -369,8 +426,9 @@ export class MapScreen {
       switch (point.type) {
         case 'star': {
           const r = Math.max(5, point.radius / this.scale);
-          ctx.fillStyle = '#ffe9b0';
-          ctx.shadowColor = '#ffcf70';
+          const star = starById(point.id);
+          ctx.fillStyle = hex(star.glare);
+          ctx.shadowColor = hex(star.corona);
           ctx.shadowBlur = 14;
           ctx.beginPath();
           ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
@@ -425,6 +483,21 @@ export class MapScreen {
           label = this.scale < 1500;
           break;
         }
+        case 'gate': {
+          // A ring, lit with the colour of the star it leads to.
+          const far = starById(gateById(gateById(point.id).twin).star);
+          ctx.strokeStyle = hex(far.color);
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 6, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = hex(far.glare);
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, 2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.lineWidth = 1;
+          break;
+        }
         case 'race':
           ctx.strokeStyle = '#5affa0';
           ctx.lineWidth = 1.5;
@@ -448,7 +521,8 @@ export class MapScreen {
       }
     }
 
-    // The player's ship.
+    // The player's ship, when it is in the system on show.
+    if (!here) return;
     const angle = Math.atan2(state.heading.z, state.heading.x);
     ctx.save();
     ctx.translate(player.x, player.y);

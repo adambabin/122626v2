@@ -331,6 +331,12 @@ export const TERRITORIES: readonly TerritoryDef[] = [
   { id: 'nacre-nyx', faction: 'nacre', anchor: 'nyx', radius: 60_000, tier: 0 },
   { id: 'nacre-obelisk', faction: 'nacre', anchor: 'obelisk', radius: 20_000, tier: 1 },
   { id: 'nacre-lantern', faction: 'nacre', anchor: 'lantern', radius: 30_000, tier: 0 },
+  // Carrow: nothing here is a pilot's first fight. Its pirates fly heavy ships from the start.
+  { id: 'pirate-clinker', faction: 'pirate', anchor: 'clinker', radius: 8200, tier: 2 },
+  { id: 'pirate-ironjaw', faction: 'pirate', anchor: 'ironjaw', radius: 4500, tier: 3 },
+  { id: 'pirate-tailings', faction: 'pirate', anchor: 'tailings', radius: 7200, tier: 2 },
+  { id: 'nacre-twin', faction: 'nacre', anchor: 'twin', radius: 20_000, tier: 2 },
+  { id: 'dreth-gloam', faction: 'dreth', anchor: 'gloam', radius: 44_000, tier: 1 },
 ];
 
 const PIRATE_FIRST = ['Red', 'Mad', 'Silent', 'Lucky', 'One-Eye', 'Iron', 'Pale', 'Old', 'Captain', 'Doc'];

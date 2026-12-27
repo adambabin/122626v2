@@ -264,6 +264,14 @@ export class Cockpit {
     this.accent.color.setHex(color).multiplyScalar(0.6);
   }
 
+  /** The colour of the star outside, against Helion's. */
+  setSunTint(r: number, g: number, b: number): void {
+    this.sun.color.setHex(0xfff4e0);
+    this.sun.color.r *= r;
+    this.sun.color.g *= g;
+    this.sun.color.b *= b;
+  }
+
   /**
    * @param sunDir direction to the sun in cockpit space (unit vector)
    * @param sunlight 0 in a planet's shadow, 1 in full sun

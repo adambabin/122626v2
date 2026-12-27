@@ -20,7 +20,7 @@ import { toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { Baker } from '../engine/bake';
 import { NOISE_GLSL } from '../engine/glsl';
 import { Rng } from '../engine/rng';
-import { FIELDS, type FieldDef } from './data';
+import { FIELDS, starAt, starPosition, type FieldDef } from './data';
 
 const DEG = Math.PI / 180;
 const CELL = 420;
@@ -387,14 +387,16 @@ export class Asteroids {
 
   update(time: number, camera: PerspectiveCamera, sunlight: number): void {
     const cam = camera.position;
-    this.sunDir.copy(cam).multiplyScalar(-1).normalize();
+    const star = starAt(cam);
+    const [tr, tg, tb] = star.tint;
+    this.sunDir.subVectors(starPosition(star), cam).normalize();
     camera.getWorldDirection(this.viewDir).negate();
     for (const material of [this.rockMaterial, this.iceMaterial]) {
       const u = material.uniforms;
       u.uTime!.value = time;
       (u.uSunDir!.value as Vector3).copy(this.sunDir);
       (u.uViewDir!.value as Vector3).copy(this.viewDir);
-      (u.uSunColor!.value as Color).setRGB(2.6 * sunlight, 2.45 * sunlight, 2.25 * sunlight);
+      (u.uSunColor!.value as Color).setRGB(2.6 * sunlight * tr, 2.45 * sunlight * tg, 2.25 * sunlight * tb);
     }
     for (const field of this.fields) {
       field.setVisible(cam.distanceTo(field.center) < field.def.radius + VISIBLE_RANGE);

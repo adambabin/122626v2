@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import { BODIES, bodyPosition, SUN } from './data';
+import { BODIES, bodyPosition, STARS, starAt, starPosition } from './data';
 
 /** A massive sphere: the sun, a planet or a moon. */
 export interface Sphere {
@@ -11,7 +11,7 @@ export interface Sphere {
 }
 
 export const SPHERES: readonly Sphere[] = [
-  { id: SUN.id, name: SUN.name, center: new Vector3(), radius: SUN.radius, isStar: true },
+  ...STARS.map((star) => ({ id: star.id, name: star.name, center: starPosition(star).clone(), radius: star.radius, isStar: true })),
   ...BODIES.map((b) => ({ id: b.id, name: b.name, center: bodyPosition(b.id), radius: b.radius, isStar: false })),
 ];
 
@@ -66,13 +66,14 @@ export function segmentBlocked(a: Vector3, b: Vector3, ignore?: Sphere): boolean
  * planet's shadow, with a soft penumbra. Used to dim ships during eclipses.
  */
 export function sunlightAt(pos: Vector3): number {
-  const toSun = tmpA.copy(pos).multiplyScalar(-1);
+  const toSun = tmpA.subVectors(starPosition(starAt(pos)), pos);
   const sunDistance = toSun.length();
   if (sunDistance < 1) return 1;
   toSun.multiplyScalar(1 / sunDistance);
   let light = 1;
-  for (let i = 1; i < SPHERES.length; i++) {
+  for (let i = 0; i < SPHERES.length; i++) {
     const s = SPHERES[i]!;
+    if (s.isStar) continue;
     const toCenter = tmpB.subVectors(s.center, pos);
     const along = toCenter.dot(toSun);
     if (along <= 0 || along >= sunDistance) continue;

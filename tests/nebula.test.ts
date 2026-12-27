@@ -4,7 +4,7 @@ import { Rng } from '../src/engine/rng';
 import { COMMODITIES } from '../src/systems/economy';
 import { STATION_SAFE_RANGE, TERRITORIES, territoryAt } from '../src/systems/factions';
 import { cloudById, cloudCentre, depthIn, fogAt, hazeAt, Lightning, MURK, murkAt, RICH_GOODS, sightAt } from '../src/systems/nebula';
-import { BODIES, bodyPosition, CLOUDS, FIELDS, navPoints, POIS, raceOrigin, RACES, STATIONS, stationPosition, SUN } from '../src/world/data';
+import { BODIES, bodyPosition, CLOUDS, FIELDS, GATES, navPoints, POIS, raceOrigin, RACES, starById, STATIONS, stationPosition, stationStar, SUN } from '../src/world/data';
 
 const DT = 1 / 60;
 
@@ -43,13 +43,14 @@ describe('the clouds', () => {
   });
 
   it('leave the straight run between any two stations clear', () => {
-    // Cruising from station to station never clips a cloud by accident.
-    const stations = STATIONS.map((s) => stationPosition(s));
+    // Cruising from station to station never clips a cloud by accident. Nor does the run out to the
+    // gate: nobody flies straight between systems, they fly to the gate and on from the far one.
+    const ports = [...STATIONS.map((s) => ({ star: stationStar(s), pos: stationPosition(s) })), ...GATES.map((g) => ({ star: starById(g.star), pos: new Vector3().fromArray(g.pos) }))];
     for (const cloud of CLOUDS) {
       const centre = cloudCentre(cloud);
-      for (const a of stations) {
-        for (const b of stations) {
-          if (a === b) continue;
+      for (const { star, pos: a } of ports) {
+        for (const { star: other, pos: b } of ports) {
+          if (a === b || star !== other) continue;
           const along = b.clone().sub(a);
           const t = Math.max(0, Math.min(1, centre.clone().sub(a).dot(along) / along.lengthSq()));
           const nearest = a.clone().addScaledVector(along, t);
@@ -161,7 +162,8 @@ describe('what the gas does', () => {
   });
 
   it('holds dear things for whoever scoops them', () => {
-    const median = [...COMMODITIES].sort((a, b) => a.base - b.base)[Math.floor(COMMODITIES.length / 2)]!.base;
+    const bases = COMMODITIES.map((c) => c.base).sort((a, b) => a - b);
+    const median = (bases[Math.floor((bases.length - 1) / 2)]! + bases[Math.ceil((bases.length - 1) / 2)]!) / 2;
     expect(RICH_GOODS.length).toBeGreaterThanOrEqual(3);
     for (const id of RICH_GOODS) {
       const commodity = COMMODITIES.find((c) => c.id === id);

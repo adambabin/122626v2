@@ -32,9 +32,9 @@ export const GAINS = {
   contract: 6,
   /** Handing freight in, to the station that received it. */
   delivered: 3,
-  /** Bringing down a wanted pirate, to every station. */
+  /** Bringing down a wanted pirate, to every station in that system. */
   wanted: 3,
-  /** Destroying the pirates' carrier, to every station. */
+  /** Destroying the pirates' carrier, to every station in that system. */
   carrier: 8,
   /** Saving a freighter, to the nearest station. */
   rescue: 4,

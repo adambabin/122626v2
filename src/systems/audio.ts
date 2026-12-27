@@ -634,6 +634,15 @@ export class Audio {
     }
   }
 
+  /** Through a gate: the drive winds up past hearing, the world goes, and a low boom comes back. */
+  jump(): void {
+    this.burst(0.7, 0.34, 400, 9000, 'bandpass');
+    this.tone('sawtooth', 90, 1900, 0.6, 0.1, 0, true);
+    this.tone('sine', 220, 2600, 0.6, 0.12, 0, true);
+    this.burst(2.4, 0.4, 900, 40, 'lowpass', 0.6);
+    this.tone('sine', 110, 34, 2, 0.3, 0.62, true);
+  }
+
   dock(): void {
     this.tone('sine', 392, 392, 0.3, 0.12);
     this.tone('sine', 523.25, 523.25, 0.5, 0.12, 0.2);

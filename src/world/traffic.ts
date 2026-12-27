@@ -4,6 +4,7 @@ import type { ShipConfig } from '../ship/parts';
 import { ShipModel, type ShipAssets } from '../ship/shipmesh';
 import type { Effects } from '../systems/fx';
 import { segmentBlocked } from './bodies';
+import { stationStar } from './data';
 import type { Station, Stations } from './stations';
 
 /**
@@ -92,9 +93,11 @@ export class Traffic {
   /** Picks a lane leading roughly toward another port without crossing a planet. */
   private pickLane(craft: Craft, station: Station): void {
     const rng = this.rng;
-    for (let attempt = 0; attempt < 8; attempt++) {
-      const other = rng.pick(this.stations.list);
-      if (other === station) continue;
+    // Shuttles keep to their own system: a lane to the far side of the gate leads nowhere a shuttle can go.
+    const here = stationStar(station.def);
+    const others = this.stations.list.filter((other) => other !== station && stationStar(other.def) === here);
+    for (let attempt = 0; attempt < 8 && others.length > 0; attempt++) {
+      const other = rng.pick(others);
       craft.lane.subVectors(other.position, station.position).normalize();
       craft.lane.x += rng.gauss() * 0.35;
       craft.lane.y += rng.gauss() * 0.2;

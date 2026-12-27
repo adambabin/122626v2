@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { computeStats, DEFAULT_SHIP, FRAMES, frameById, MAX_UPGRADE, noUpgrades, PAINTS, partById, SLOTS, upgradePrice, validConfig, type FrameId } from '../src/ship/parts';
 import { buildShipGeometry } from '../src/ship/shipgeo';
-import { STATIONS } from '../src/world/data';
+import { stationById, STATIONS, stationStar } from '../src/world/data';
 import {
   buyShip,
   cleanHangar,
@@ -263,6 +263,13 @@ describe('having a ship brought over', () => {
     }
     expect(new Set(fees).size).toBeGreaterThan(1);
     for (const s of STATIONS) expect(ferryFee(HOME, s.id)).toBe(ferryFee(s.id, HOME));
+    // A ship brought through the gate costs more than one brought from anywhere this side of it.
+    const home = stationById(HOME);
+    const near = STATIONS.filter((s) => s.id !== HOME && stationStar(s) === stationStar(home)).map((s) => ferryFee(HOME, s.id));
+    const far = STATIONS.filter((s) => stationStar(s) !== stationStar(home)).map((s) => ferryFee(HOME, s.id));
+    expect(far.length).toBeGreaterThan(0);
+    expect(Math.min(...far)).toBeGreaterThan(Math.max(...near));
+    expect(Math.max(...far)).toBeLessThanOrEqual(HANGAR.ferryCap);
     expect(ferryFee('nowhere', HOME)).toBe(HANGAR.ferryBase);
   });
 

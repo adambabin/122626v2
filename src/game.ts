@@ -33,11 +33,12 @@ import { Lightning, murkAt, RICH_GOODS, sightAt, type Murk } from './systems/neb
 import { MurkView } from './world/murk';
 import { PhotoScreen } from './ui/photo';
 import { ArrangeScreen } from './ui/arrange';
-import { COMMODITIES, decayPressure, marketDay } from './systems/economy';
+import { adriftIn, COMMODITIES, decayPressure, marketDay } from './systems/economy';
 import { bestSales } from './systems/trade';
 import { ESCORT, escortLane, escortMeet, escortPay, EscortRun } from './systems/escort';
 import { EventDirector, EVENTS, POD_SCRAP, rescueReward, SCOOP_RANGE, type EventKind } from './systems/events';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
+import { crossedGate, exitPoint, exitSpeed, framePoint, JUMP, JumpRun } from './systems/jump';
 import { Effects } from './systems/fx';
 import { Input } from './systems/input';
 import type { Mission } from './systems/missions';
@@ -53,12 +54,13 @@ import { Menus } from './ui/menus';
 import { StationScreen } from './ui/station';
 import { Asteroids } from './world/asteroids';
 import { nearestSphere, routeAround, segmentBlocked, SPHERES, sunlightAt, type Sphere } from './world/bodies';
-import { BODIES, navPointById, navPoints, POIS, RACES, stationPosition, STATIONS, SUN, type NavPoint } from './world/data';
+import { BODIES, gateIn, GATES, navPointById, navPoints, POIS, RACES, starAt, starOf, starPosition, STARS, stationPosition, stationStar, STATIONS, SUN, systemOf, type NavPoint, type StarDef } from './world/data';
 import { Planets } from './world/planets';
 import { Pois } from './world/pois';
 import { Sky } from './world/sky';
 import { Stations, type Station } from './world/stations';
-import { Sun } from './world/sun';
+import { Gates } from './world/gates';
+import { bakeSunMap, Sun } from './world/sun';
 import { Traffic } from './world/traffic';
 import { typing } from './ui/dom';
 
@@ -103,6 +105,7 @@ class Player implements PlayerCombatant {
 
 const tmpA = new Vector3();
 const tmpB = new Vector3();
+const tmpColor = new Color();
 const tmpC = new Vector3();
 const tmpD = new Vector3();
 /** At rest: what a drifting wreck's smoke inherits. */
@@ -138,6 +141,8 @@ function arrivalRadius(point: NavPoint): number {
       return point.radius + 700;
     case 'race':
       return 600;
+    case 'gate':
+      return JUMP.arrive;
     default:
       return Math.max(700, point.radius);
   }
@@ -153,7 +158,24 @@ export class Game {
 
   // World (created in load()).
   private sky!: Sky;
-  private sun!: Sun;
+  private suns: Sun[] = [];
+  private gates!: Gates;
+  private baker!: Baker;
+  /** The star whose system the ship is in, and whose light everything is in. */
+  private star: StarDef = SUN;
+  /** A jump under way, from the ring to clear sight on the far side. */
+  private jump: JumpRun | null = null;
+  private jumpReady = true;
+  /** Seconds before a ring will take the ship again. */
+  private gateRest = 0;
+  private readonly lastPosition = new Vector3();
+  private jumpWhite!: HTMLElement;
+  private jumpNote!: HTMLElement;
+  /** Where the far gate let the ship out, and when (by the clock on the wall) it began to be held there while the system is made. */
+  private readonly jumpExit = new Vector3();
+  private jumpHeldSince = 0;
+  /** Systems whose worlds are being made right now. */
+  private readonly raising = new Map<string, Promise<void>>();
   private planets!: Planets;
   private asteroids!: Asteroids;
   private stations!: Stations;
@@ -345,13 +367,19 @@ export class Game {
     await nextFrame();
     this.sky = new Sky(baker, flare, profile.starCount, r.pixelRatio);
     r.farScene.add(this.sky.group);
-    this.sun = new Sun(baker, glow, flare);
-    r.farScene.add(this.sun.group);
+    this.baker = baker;
+    const sunMap = bakeSunMap(baker);
+    this.suns = STARS.map((star) => new Sun(sunMap, glow, flare, star));
+    for (const sun of this.suns) r.farScene.add(sun.group);
 
     this.planets = new Planets(r.farScene, profile.planetExtras);
+    // Helion's worlds always, and Carrow's as well for a pilot who is berthed there. Otherwise
+    // Carrow is made in the moment of the first jump, and never for a pilot who does not go.
+    const home = systemOf(this.save.station);
+    const first = BODIES.filter((body) => starOf(body) === SUN || starOf(body) === home);
     await this.planets.build(baker, profile.planetTexture, r.pixelRatio, (done, total) => {
-      progress(0.06 + 0.66 * (done / total), `Surveying ${BODIES[done - 1]?.name ?? 'planets'}`);
-    });
+      progress(0.06 + 0.66 * (done / total), `Surveying ${first[done - 1]?.name ?? 'planets'}`);
+    }, first);
 
     progress(0.74, 'Seeding asteroid fields');
     await nextFrame();
@@ -367,6 +395,7 @@ export class Game {
     await nextFrame();
     this.assets = new ShipAssets(glow, buildEnvironment(r.gl));
     this.stations = new Stations(r.nearScene, this.assets);
+    this.gates = new Gates(r.nearScene, this.assets);
     this.pois = new Pois(r.nearScene, r.farScene, this.assets, glow);
     this.murkView = new MurkView(r.farScene, r.nearScene, glow);
     this.lightning = new Lightning(new Rng(907));
@@ -465,6 +494,7 @@ export class Game {
     r.nearScene.add(this.sunLight, this.shine, this.fill, this.hemi);
     this.ghost = new GhostShip(r.nearScene, p.model.geo.hull);
     this.cameraRig = new CameraRig(r, glow);
+    this.enterSystem(SUN);
     this.cameraRig.mode = this.save.settings.camera;
     this.shipChanged();
 
@@ -472,6 +502,10 @@ export class Game {
     this.ui.appendChild(el('div', 'vignette'));
     this.whiteout = el('div', 'whiteout');
     this.ui.appendChild(this.whiteout);
+    this.jumpWhite = el('div', 'jumpwhite');
+    this.jumpNote = el('span', '', '');
+    this.jumpWhite.appendChild(this.jumpNote);
+    this.ui.appendChild(this.jumpWhite);
     this.hud = new Hud(this.ui);
     this.input = new Input(this.ui, this.save.settings);
     this.buildMenus();
@@ -836,6 +870,7 @@ export class Game {
   }
 
   private enterTitle(): void {
+    this.endJump(false);
     this.mode = 'title';
     this.paused = false;
     this.shipView = false;
@@ -1172,6 +1207,19 @@ export class Game {
     }
   };
 
+  /** Everything that follows the star overhead: the colour of its light, and the sky it hangs in. */
+  private enterSystem(star: StarDef): void {
+    this.star = star;
+    const [r, g, b] = star.tint;
+    this.sunLight.color.setHex(0xfff4e0).multiply(tmpColor.setRGB(r, g, b));
+    this.cameraRig.setSunTint(r, g, b);
+    this.sky.setSystem(STARS.indexOf(star));
+    // The other sun is far beyond sight: do not ask the graphics card about it at all.
+    this.suns.forEach((sun, index) => {
+      sun.group.visible = STARS[index] === star;
+    });
+  }
+
   /** @param frozen move the camera only: the world's clocks stand still */
   private updateCameraAndWorld(cameraDt: number, frozen = false): void {
     const dt = frozen ? 0 : cameraDt;
@@ -1199,7 +1247,11 @@ export class Game {
 
     // Lighting: sun, planetshine from the nearest body, and a weak camera fill
     // so a ship in shadow is still readable on a small screen.
-    const toSun = tmpA.copy(state.position).multiplyScalar(-1).normalize();
+    const star = starAt(state.position);
+    if (star !== this.star) this.enterSystem(star);
+    const toSun = tmpA.subVectors(starPosition(star), state.position);
+    const sunDistance = Math.max(1, toSun.length());
+    toSun.multiplyScalar(1 / sunDistance);
     this.sunLight.position.copy(toSun);
     this.sunLight.intensity = 3 * this.sunlight;
     this.assets.setSun(toSun, this.sunlight);
@@ -1207,7 +1259,7 @@ export class Game {
     // Exposure, as an eye or a camera would set it: stopped down with the sun
     // in view, opened up in a planet's shadow. Eased, so it reads as adapting.
     const facing = Math.max(0, tmpB.set(0, 0, -1).applyQuaternion(camera.quaternion).dot(toSun));
-    const apparent = Math.min(1, (SUN.radius * 16) / Math.max(1, state.position.length()));
+    const apparent = Math.min(1, (star.radius * 16) / sunDistance);
     const glare = Math.pow(facing, 8) * this.sunlight * (0.4 + 0.6 * apparent);
     const exposure = 1 - 0.3 * glare + 0.2 * (1 - this.sunlight);
     r.gl.toneMappingExposure += (exposure - r.gl.toneMappingExposure) * damp(1.6, cameraDt);
@@ -1230,7 +1282,8 @@ export class Game {
 
     camera.updateMatrixWorld();
     this.sky.update(camera);
-    this.sun.update(this.time);
+    for (const sun of this.suns) sun.update(this.time);
+    this.gates.update(dt, this.time, camera.position);
     this.planets.update(dt, camera, r.height);
     this.asteroids.update(this.time, camera, this.sunlight);
     this.stations.update(dt, this.time, camera.position);
@@ -1334,6 +1387,116 @@ export class Game {
     this.transition(() => this.dock(station));
   }
 
+  /** The stations of the system the ship is in: news travels between them, not through the gate. */
+  private localStations(): Station[] {
+    return this.stations.list.filter((station) => stationStar(station.def) === this.star);
+  }
+
+  /** Where the nav computer steers for a destination: the place itself, or this system's gate on the way to it. */
+  private navLeg(nav: NavPoint): NavPoint {
+    if (starAt(nav.pos) === this.star) return nav;
+    return navPointById(gateIn(this.star).id) ?? nav;
+  }
+
+  /** The ring: flown through, it takes the ship; a jump under way is seen through to the far side. */
+  private tendGate(dt: number): void {
+    this.gateRest = Math.max(0, this.gateRest - dt);
+    const run = this.jump;
+    if (run) {
+      const cue = run.update(dt, this.jumpReady);
+      if (cue === 'cross') this.crossGate(run);
+      else if (cue === 'done') this.endJump(true);
+      if (run.stage === 'through' && !this.jumpReady) {
+        // The far system is still being made: the ship waits at the gate rather than flying on blind,
+        // and a wait long enough to notice says what it is for.
+        const state = this.player.state;
+        state.position.copy(this.jumpExit);
+        this.lastPosition.copy(this.jumpExit);
+        // By the wall clock: making worlds leaves few frames, so game time hardly moves while it happens.
+        this.jumpWhite.classList.toggle('long', performance.now() - this.jumpHeldSince > 900);
+      } else {
+        this.jumpWhite.classList.remove('long');
+      }
+      if (this.jump) this.jumpWhite.style.opacity = run.white.toFixed(3);
+      return;
+    }
+    if (this.gateRest > 0 || this.autoDock || this.racing.active || !this.player.alive) return;
+    const gate = gateIn(this.star);
+    if (!crossedGate(gate, this.lastPosition, this.player.state.position)) return;
+    const twin = GATES.find((g) => g.id === gate.twin);
+    if (!twin) return;
+    this.jump = new JumpRun(gate, twin);
+    this.jumpReady = false;
+    this.audio.jump();
+    this.cameraRig.shake(0.5);
+  }
+
+  /** The instant nothing can be seen: the ship is moved to the far gate, and what was round it is left behind. */
+  private crossGate(run: JumpRun): void {
+    const p = this.player;
+    const state = p.state;
+    const left = this.abandonEscort();
+    this.combat.clear();
+    this.endEvent();
+    exitPoint(run.from, run.to, state.position, state.velocity, tmpA);
+    state.position.copy(tmpA);
+    this.jumpExit.copy(tmpA);
+    this.jumpHeldSince = performance.now();
+    state.dropCruise();
+    this.cruiseOn = false;
+    const speed = state.velocity.length();
+    const out = exitSpeed(speed);
+    if (speed > out) state.velocity.multiplyScalar(out / speed);
+    this.lastPosition.copy(state.position);
+    this.cameraRig.reset(state);
+    this.encounterTimer = Math.max(this.encounterTimer, 25);
+    if (left) this.hud.toast(left, 'bad', 5000);
+    const star = STARS.find((s) => s.id === run.to.star) ?? SUN;
+    this.jumpNote.textContent = `Charting the ${star.name} system`;
+    if (this.planets.built.has(star.id)) this.jumpReady = true;
+    else void this.raiseSystem(star);
+  }
+
+  /**
+   * Makes a system's worlds the first time a ship arrives, behind the white of the jump.
+   * Asked twice for the same system, it makes them once; if making them fails, the jump
+   * still lets go, and the next arrival tries again.
+   */
+  private raiseSystem(star: StarDef): Promise<void> {
+    let run = this.raising.get(star.id);
+    if (!run) {
+      const r = this.renderer;
+      const defs = BODIES.filter((body) => starOf(body) === star);
+      const made: Promise<void> = this.planets
+        .build(this.baker, this.profile.planetTexture, r.pixelRatio, () => undefined, defs)
+        .then(() => {
+          r.gl.compile(r.farScene, r.farCamera);
+        })
+        .catch((error: unknown) => console.warn(`Could not chart the ${star.name} system`, error))
+        .finally(() => this.raising.delete(star.id));
+      this.raising.set(star.id, made);
+      run = made;
+    }
+    return run.finally(() => {
+      this.jumpReady = true;
+    });
+  }
+
+  /** Clears a jump away. @param arrived the ship came out the far side, rather than the jump being cut short */
+  private endJump(arrived: boolean): void {
+    const run = this.jump;
+    this.jump = null;
+    this.jumpWhite.style.opacity = '0';
+    this.jumpWhite.classList.remove('long');
+    if (!run || !arrived) return;
+    this.gateRest = JUMP.rest;
+    const star = STARS.find((s) => s.id === run.to.star) ?? SUN;
+    const first = !this.discoveredSet.has(star.id);
+    this.hud.toast(first ? `${star.name} system. Nobody here knows your name yet.` : `${star.name} system`, 'info', first ? 6000 : 3500);
+    this.voice.say('jump');
+    this.writeSave();
+  }
+
   private massLockReason(): string {
     if (this.racing.active) return 'Drive is disabled during a race.';
     if (this.nearestHostile() < 5000) return 'Jammed: hostiles nearby.';
@@ -1395,7 +1558,9 @@ export class Game {
       const gap = state.position.distanceTo(field.center) - field.def.radius - 500;
       limit = Math.min(limit, Math.max(0, gap) * 0.8);
     }
-    const nav = this.nav;
+    // A course to the other system is flown to this one's gate first.
+    const nav = this.nav ? this.navLeg(this.nav) : null;
+    const far = this.nav !== nav ? this.nav : null;
     let navGap = Infinity;
     if (nav) {
       navGap = state.position.distanceTo(nav.pos) - arrivalRadius(nav);
@@ -1413,7 +1578,8 @@ export class Game {
         this.hud.toast(`Cruise disengaged. ${this.massLockReason()}`, 'bad');
       } else if (nav && navGap < 260 && state.cruiseCharge > 0) {
         this.cruiseOn = false;
-        this.hud.toast(nav.type === 'station' ? `Arrived: ${nav.name}. Tap Dock and the autopilot takes you in.` : `Arrived: ${nav.name}`, 'good', nav.type === 'station' ? 4500 : 3200);
+        if (nav.type === 'gate') this.hud.toast(far ? `${nav.name}. Fly through the ring: ${far.name} is on the far side.` : `Arrived: ${nav.name}. Fly through the ring to jump.`, 'good', 5000);
+        else this.hud.toast(nav.type === 'station' ? `Arrived: ${nav.name}. Tap Dock and the autopilot takes you in.` : `Arrived: ${nav.name}`, 'good', nav.type === 'station' ? 4500 : 3200);
         this.audio.chime();
       }
     }
@@ -1428,6 +1594,7 @@ export class Game {
     }
 
     // --- Fly ------------------------------------------------------------------
+    this.lastPosition.copy(state.position);
     if (flight.boost && p.energy <= 1) flight.boost = false;
     const docking = this.autoDock;
     if (docking && (flight.brake || this.racing.active)) this.cancelAutoDock();
@@ -1441,6 +1608,7 @@ export class Game {
     } else {
       stepFlight(state, flight, p.stats, env, dt);
     }
+    this.tendGate(dt);
     if (state.boosting) p.energy = Math.max(0, p.energy - BOOST_DRAIN * dt);
     p.energy = Math.min(p.stats.energy, p.energy + p.stats.energyRegen * dt);
     // What the school needs to know of this frame, and its brief: up for a while at the start of
@@ -1609,6 +1777,9 @@ export class Game {
     for (const poi of this.pois.list) {
       if (poi.radius > 0 && poi.group.visible) this.bounceOff(poi.position, poi.radius);
     }
+    // A gate's frame is metal: the nearest stretch of it is treated as a ball the width of the ring.
+    const gate = this.gates.in(this.star);
+    if (gate.group.visible && !this.jump && framePoint(gate.def, pos, tmpC)) this.bounceOff(tmpC, JUMP.tube);
   }
 
   private bounceOff(center: Vector3, radius: number): void {
@@ -1672,6 +1843,7 @@ export class Game {
    */
   private die(): void {
     const p = this.player;
+    this.endJump(false);
     p.alive = false;
     p.hull = 0;
     this.autoDock = null;
@@ -1766,13 +1938,13 @@ export class Game {
     const wanted = wantedIndex(enemy.bounty);
     const carrier = carrierIndex(enemy.bounty);
     if (carrier >= 0) {
-      // The carrier: the biggest prize going, paid on the spot, and every station hears of it.
+      // The carrier: the biggest prize going, paid on the spot, and every station in the system hears of it.
       const def = carrierAt(carrier);
       if (carrier === save.carriersDown) {
         save.carriersDown++;
         save.credits += def.prize;
         const before = { ...save.standing };
-        for (const station of this.stations.list) gainStanding(save.standing, station.def.id, GAINS.carrier);
+        for (const station of this.localStations()) gainStanding(save.standing, station.def.id, GAINS.carrier);
         this.hud.toast(`The carrier ${def.name} is destroyed · +${credits(def.prize)}`, 'good', 7000);
         this.toastPromotions(before);
         this.audio.chime();
@@ -1781,12 +1953,12 @@ export class Game {
       }
       this.carrierFight = null;
     } else if (wanted >= 0) {
-      // A wanted pirate: paid on the spot, and every station hears of it.
+      // A wanted pirate: paid on the spot, and every station in the system hears of it.
       const paid = collectWanted(save.wantedTaken, wanted);
       if (paid > 0) {
         save.credits += paid;
         const before = { ...save.standing };
-        for (const station of this.stations.list) gainStanding(save.standing, station.def.id, GAINS.wanted);
+        for (const station of this.localStations()) gainStanding(save.standing, station.def.id, GAINS.wanted);
         this.hud.toast(`Wanted: ${enemy.name} brought down · +${credits(paid)}`, 'good', 5000);
         this.toastPromotions(before);
         this.audio.chime();
@@ -1812,7 +1984,8 @@ export class Game {
   private saleLines(): Record<string, string[]> {
     const lines: Record<string, string[]> = {};
     for (const hint of bestSales(this.save, marketDay(this.save.playTime), STATIONS, this.discoveredSet)) {
-      (lines[hint.stationId] ??= []).push(`Best known price for your ${hint.name}: ${hint.price} each at ${hint.stationName}`);
+      const far = systemOf(hint.stationId) !== this.star;
+      (lines[hint.stationId] ??= []).push(`Best known price for your ${hint.name}: ${hint.price} each at ${hint.stationName}${far ? ', through the gate' : ''}`);
     }
     return lines;
   }
@@ -1873,7 +2046,7 @@ export class Game {
   private toastPromotions(before: Readonly<Record<string, number>>): void {
     const lines = this.promotionLines(before);
     // When every station moves at once, one line says it.
-    if (lines.length > 2) this.hud.toast('Word has spread: your standing has risen at every station.', 'good', 5000);
+    if (lines.length > 2) this.hud.toast(`Word has spread: your standing has risen at every station in ${this.star.name}.`, 'good', 5000);
     else for (const line of lines) this.hud.toast(line, 'good', 5000);
   }
 
@@ -2087,7 +2260,7 @@ export class Game {
     // Pods left in a nebula hold what was worth going in there for.
     const rich = this.events.lastRich;
     const wanted = rich ? this.rng.pick(RICH_GOODS) : '';
-    const commodity = COMMODITIES.find((c) => c.id === wanted) ?? this.rng.pick(COMMODITIES);
+    const commodity = COMMODITIES.find((c) => c.id === wanted) ?? this.rng.pick(adriftIn(this.star.id));
     const got = addCargo(save, commodity.id, rich ? this.rng.int(2, 3) : this.rng.int(1, 2), this.player.stats);
     const more = left > 0 ? ` · ${left} to go` : '';
     if (got > 0) {
@@ -2167,6 +2340,9 @@ export class Game {
           break;
         case 'race':
           range = 2500;
+          break;
+        case 'gate':
+          range = JUMP.notice;
           break;
         default:
           range = (POIS.find((poi) => poi.id === point.id)?.scanRange ?? 2500) * scan;
@@ -2323,7 +2499,8 @@ export class Game {
     // The ghost is marked only while it is on screen: it is something to chase, not to navigate by.
     if (this.ghost.showing) hud.marker(camera, this.ghost.position, 'ghost', '', pos.distanceTo(this.ghost.position), false);
     const nav = this.nav;
-    if (nav && !gate) hud.marker(camera, nav.pos, 'nav', nav.name, Math.max(0, pos.distanceTo(nav.pos) - nav.radius), true);
+    const leg = nav ? this.navLeg(nav) : null;
+    if (nav && leg && !gate) hud.marker(camera, leg.pos, 'nav', leg === nav ? nav.name : `${nav.name} · by the gate`, Math.max(0, pos.distanceTo(leg.pos) - leg.radius), true);
     const run = this.escort;
     if (run && this.ward.showing) {
       const at = this.ward.state.position;
@@ -2333,11 +2510,16 @@ export class Game {
       // An escort is flown beside the shuttle, not to where the shuttle is bound.
       if (mission.kind === 'escort' || (nav && mission.target === nav.id)) continue;
       const point = navPointById(mission.target);
-      if (point) hud.marker(camera, point.pos, 'mission', point.name, pos.distanceTo(point.pos), false);
+      // A job in the other system is not pointed at: there is nothing out that way but the dark.
+      if (point && starAt(point.pos) === this.star) hud.marker(camera, point.pos, 'mission', point.name, pos.distanceTo(point.pos), false);
     }
     for (const station of this.stations.list) {
       if (!station.group.visible || (nav && nav.id === station.def.id)) continue;
       hud.marker(camera, station.position, 'station', station.def.name, pos.distanceTo(station.position), false);
+    }
+    for (const ring of this.gates.list) {
+      if (!ring.group.visible || (leg && leg.id === ring.def.id)) continue;
+      hud.marker(camera, ring.position, 'station', ring.def.name, pos.distanceTo(ring.position), false);
     }
     for (const poi of this.pois.list) {
       if (this.discoveredSet.has(poi.def.id)) continue;
@@ -2398,11 +2580,13 @@ export class Game {
       hud.setRace(clock(this.racing.elapsed), showSplit ? this.split.text : '', this.split.ahead);
     } else {
       hud.setRace(null);
-      if (nav) {
-        const gap = Math.max(0, pos.distanceTo(nav.pos) - nav.radius);
-        const closing = state.velocity.dot(tmpA.subVectors(nav.pos, pos).normalize());
+      if (nav && leg) {
+        // To the other system, the figures are for the gate: past it there is no distance to speak of.
+        const gap = Math.max(0, pos.distanceTo(leg.pos) - leg.radius);
+        const closing = state.velocity.dot(tmpA.subVectors(leg.pos, pos).normalize());
+        const figures = closing > 40 ? `${distance(gap)} · ${duration(gap / closing)}` : distance(gap);
         dash.navName = nav.name;
-        dash.navSub = closing > 40 ? `${distance(gap)} · ${duration(gap / closing)}` : distance(gap);
+        dash.navSub = leg === nav ? figures : `${leg.name} ${figures}`;
       }
     }
     hud.setNav(dash.navName, dash.navSub);
@@ -2515,8 +2699,9 @@ export class Game {
     const point = navPointById(id);
     if (!point) return false;
     const p = this.player;
-    const out = tmpA.copy(point.pos).normalize();
+    const out = tmpA.subVectors(point.pos, starPosition(starAt(point.pos)));
     if (out.lengthSq() < 0.5) out.set(0, 0, 1);
+    out.normalize();
     // Arrive on the sunward side so the target is lit.
     p.state.position.copy(point.pos).addScaledVector(out, -(arrivalRadius(point) + gap));
     faceAlong(p.state.quaternion, out);
@@ -2524,6 +2709,9 @@ export class Game {
     p.state.dropCruise();
     this.cruiseOn = false;
     this.cameraRig.reset(p.state);
+    // A system nobody has jumped to yet has no worlds: make them, as the jump would.
+    const star = starAt(point.pos);
+    if (!this.planets.built.has(star.id)) void this.raiseSystem(star);
     return true;
   }
 
@@ -2538,7 +2726,7 @@ export class Game {
     const sphere = SPHERES.find((item) => item.id === id);
     if (!sphere) return false;
     const p = this.player;
-    const sunward = tmpA.copy(sphere.center).multiplyScalar(-1).normalize();
+    const sunward = tmpA.subVectors(starPosition(starAt(sphere.center)), sphere.center).normalize();
     const east = tmpB.crossVectors(WORLD_UP, sunward).normalize();
     const a = (phase * Math.PI) / 180;
     const b = (latitude * Math.PI) / 180;
@@ -2606,6 +2794,7 @@ export class Game {
       wantedTaken: this.save.wantedTaken.length,
       carriersDown: this.save.carriersDown,
       glow: this.renderer.glow.enabled,
+      station: this.save.station,
       carrier: this.carrierFight ? `${this.carrierFight.stage}:${Math.ceil(this.carrierFight.jumpIn)}` : '',
       standing: { ...this.save.standing },
       event: this.events?.active ? `${this.events.active.kind}:${this.events.active.stage}:${this.events.active.pods}` : null,
@@ -2631,6 +2820,9 @@ export class Game {
       menu: this.menus?.open ?? false,
       enemies: this.combat?.enemies.map((x) => `${x.def.kind}:${x.mode}:${Math.round(x.position.distanceTo(p.state.position))}:${Math.round(x.hull)}:${Math.round(x.shield)}`) ?? [],
       territory: territoryAt(p.state.position)?.id ?? null,
+      system: this.star.id,
+      jump: this.jump?.stage ?? '',
+      worlds: this.planets.planets.length,
       energy: p.energy,
       sunlight: this.sunlight,
     };
@@ -2649,6 +2841,24 @@ export class Game {
     const from = tmpA.copy(state.position).addScaledVector(state.forward, distance);
     const velocity = tmpB.copy(state.forward).multiplyScalar(-700).add(state.velocity);
     return this.combat.launchSeeker(from, velocity, null);
+  }
+
+  /** Puts the ship on the axis of this system's gate, facing the ring from `distance` away on the side nearer its star. */
+  debugGate(distance = 1200): boolean {
+    const gate = this.gates.in(this.star);
+    const p = this.player;
+    const side = tmpA.subVectors(starPosition(this.star), gate.position).dot(gate.axis) < 0 ? -1 : 1;
+    const toward = tmpB.copy(gate.axis).multiplyScalar(-side);
+    p.state.position.copy(gate.position).addScaledVector(toward, -distance);
+    faceAlong(p.state.quaternion, toward);
+    p.state.forward.copy(toward);
+    p.state.velocity.set(0, 0, 0);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    this.gateRest = 0;
+    this.lastPosition.copy(p.state.position);
+    this.cameraRig.reset(p.state);
+    return true;
   }
 
   debugSpawn(count: number, faction: FactionId = 'pirate', tier = 1, distance = 1500): number {

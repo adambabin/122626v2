@@ -293,6 +293,36 @@ button {
   opacity: 0;
 }
 
+/* The white of a jump between systems: driven frame by frame, so it can hold while the far side is made ready. */
+#ui > .jumpwhite {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #f3f8ff 55%, #cfe2ff 100%);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 40;
+}
+
+/* Said only when the far system takes long enough to make that the white would look stuck. */
+#ui > .jumpwhite span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 24%;
+  text-align: center;
+  color: rgba(34, 58, 86, 0.72);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  opacity: 0;
+  transition: opacity 0.5s ease;
+}
+
+#ui > .jumpwhite.long span {
+  opacity: 1;
+}
+
 #ui > .whiteout.on {
   animation: whiteout 0.9s ease-out;
 }

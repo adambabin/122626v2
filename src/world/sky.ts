@@ -185,6 +185,14 @@ export class Sky {
     this.starMaterial.uniforms.uPixelRatio!.value = ratio;
   }
 
+  /**
+   * Turns the whole sky for another system: the same stars seen from somewhere
+   * else, so the bright ones and the band of the galaxy are not where they were.
+   */
+  setSystem(index: number): void {
+    this.group.rotation.set(index * 1.1, index * 2.3, index * 0.7);
+  }
+
   update(camera: PerspectiveCamera): void {
     this.group.position.copy(camera.position);
   }

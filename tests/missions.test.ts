@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { navPointById, POIS, stationPosition, STATIONS, stationById } from '../src/world/data';
-import { FACTION_IDS, factionAt } from '../src/systems/factions';
-import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, sanitizeMission, type Mission } from '../src/systems/missions';
+import { navPointById, POIS, STARS, stationPosition, STATIONS, stationById, stationStar, SUN, systemOf } from '../src/world/data';
+import { FACTION_IDS, factionAt, TERRITORIES } from '../src/systems/factions';
+import { FRONTIER_PAY, generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, sanitizeMission, type Mission } from '../src/systems/missions';
 import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 
 const NONE: ReadonlySet<string> = new Set();
@@ -62,6 +62,49 @@ describe('generateBoard', () => {
     }
   });
 
+  it('keeps every job inside the system that posted it', () => {
+    everyBoard((mission) => {
+      expect(systemOf(mission.target), `${mission.from} ${mission.kind} -> ${mission.target}`).toBe(systemOf(mission.from));
+    });
+  });
+
+  it('pays half as much again for the same work in Carrow', () => {
+    expect(FRONTIER_PAY).toBe(1.5);
+    // The same kinds of job, averaged over many days, on either side of the gate.
+    const mean = (star: (typeof STARS)[number], kind: Mission['kind']) => {
+      let sum = 0;
+      let count = 0;
+      everyBoard((mission) => {
+        if (mission.kind !== kind || systemOf(mission.from) !== star) return;
+        sum += mission.reward;
+        count++;
+      });
+      expect(count).toBeGreaterThan(0);
+      return sum / count;
+    };
+    const carrow = STARS.find((star) => star !== SUN)!;
+    for (const kind of ['courier', 'passenger', 'escort', 'survey'] as const) {
+      const ratio = mean(carrow, kind) / mean(SUN, kind);
+      expect(ratio, kind).toBeGreaterThan(1.2);
+      expect(ratio, kind).toBeLessThan(2.4);
+    }
+  });
+
+  it('sends Carrow\'s bounties after Carrow\'s raiders, who are never a pilot\'s first fight', () => {
+    const marks = new Set<string>();
+    everyBoard((mission) => {
+      if (mission.kind !== 'bounty') return;
+      const territory = TERRITORIES.find((t) => t.anchor === mission.target)!;
+      expect(territory, mission.target).toBeDefined();
+      expect(systemOf(territory.anchor)).toBe(systemOf(mission.from));
+      if (systemOf(mission.from) !== SUN) {
+        marks.add(territory.id);
+        expect(territory.tier, territory.id).toBeGreaterThanOrEqual(1);
+      }
+    });
+    expect(marks.size).toBeGreaterThan(1);
+  });
+
   it('offers an escort for a named shuttle leaving that station', () => {
     const names = new Set<string>();
     for (const station of STATIONS) {
@@ -75,8 +118,9 @@ describe('generateBoard', () => {
         expect(escort.target).not.toBe(station.id);
         expect(STATIONS.some((s) => s.id === escort.target)).toBe(true);
         expect(escort.cargo).toBe(0);
-        expect(escort.reward).toBeGreaterThanOrEqual(850);
-        expect(escort.reward).toBeLessThanOrEqual(1250);
+        const premium = stationStar(station) === SUN ? 1 : FRONTIER_PAY;
+        expect(escort.reward).toBeGreaterThanOrEqual(850 * premium);
+        expect(escort.reward).toBeLessThanOrEqual(1250 * premium);
       }
     }
     expect(names.size).toBeGreaterThan(4);
@@ -163,13 +207,15 @@ describe('generateBoard', () => {
   });
 
   it('pays more for longer hauls of the same size', () => {
-    const byCargo = new Map<number, { distance: number; reward: number }[]>();
+    // Like for like: Carrow pays a premium, so its hauls are ranked among themselves.
+    const byCargo = new Map<string, { distance: number; reward: number }[]>();
     everyBoard((mission) => {
       if (mission.kind !== 'delivery') return;
       const distance = stationPosition(stationById(mission.from)).distanceTo(navPointById(mission.target)!.pos);
-      const list = byCargo.get(mission.cargo) ?? [];
+      const key = `${systemOf(mission.from).id}:${mission.cargo}`;
+      const list = byCargo.get(key) ?? [];
       list.push({ distance, reward: mission.reward });
-      byCargo.set(mission.cargo, list);
+      byCargo.set(key, list);
     });
     for (const list of byCargo.values()) {
       list.sort((a, b) => a.distance - b.distance);

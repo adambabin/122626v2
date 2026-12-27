@@ -3,6 +3,7 @@ import type { Renderer } from '../engine/renderer';
 import { damp } from '../engine/rng';
 import type { FlightInput, ShipState } from '../ship/flight';
 import type { ShipModel } from '../ship/shipmesh';
+import { toStar } from '../world/data';
 import { Cockpit, type DashData } from './cockpit';
 
 /**
@@ -47,6 +48,11 @@ export class CameraRig {
   ) {
     this.cockpit = new Cockpit(glow);
     this.cockpit.addTo(renderer.cockpitScene);
+  }
+
+  /** The colour of the light through the canopy: the star outside, against Helion's. */
+  setSunTint(r: number, g: number, b: number): void {
+    this.cockpit.setSunTint(r, g, b);
   }
 
   setGlow(color: number): void {
@@ -151,7 +157,7 @@ export class CameraRig {
       group.rotation.set(state.angular.x * 0.018, state.angular.y * 0.018, state.angular.z * 0.012);
       group.position.set(shakeVec.x * 0.01, shakeVec.y * 0.01, 0);
       // Sun direction in cockpit space.
-      tmp.copy(state.position).multiplyScalar(-1).normalize().applyQuaternion(tmpQ.copy(state.quaternion).invert());
+      toStar(state.position, tmp).normalize().applyQuaternion(tmpQ.copy(state.quaternion).invert());
       this.cockpit.update(tmp, sunlight, input.pitch, input.yaw, input.brake ? 0 : input.throttle);
     } else {
       const wide = this.mode === 1;

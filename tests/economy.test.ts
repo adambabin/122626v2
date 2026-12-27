@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { STATIONS, stationById } from '../src/world/data';
+import { STARS, STATIONS, stationById, stationStar, SUN } from '../src/world/data';
 import { buyPrice, cargoUsed, COMMODITIES, MARKET_DAY_SECONDS, marketBias, marketDay, midPrice, sellPrice } from '../src/systems/economy';
 
 const DAYS = Array.from({ length: 40 }, (_, day) => day);
@@ -81,13 +81,27 @@ describe('prices', () => {
   });
 });
 
+/** The most one unit can make between two stations on any of the days. */
+function bestMargin(pairs: (from: (typeof STATIONS)[number], to: (typeof STATIONS)[number]) => boolean): number {
+  let best = 0;
+  for (const day of DAYS) {
+    for (const from of STATIONS) {
+      for (const to of STATIONS) {
+        if (to === from || !pairs(from, to)) continue;
+        for (const c of COMMODITIES) best = Math.max(best, sellPrice(to, c.id, day) - buyPrice(from, c.id, day));
+      }
+    }
+  }
+  return best;
+}
+
 describe('trade routes', () => {
-  it('always offer a profitable run out of every station', () => {
+  it('always offer a profitable run out of every station, without leaving its system', () => {
     for (const day of DAYS) {
       for (const from of STATIONS) {
         let best = 0;
         for (const to of STATIONS) {
-          if (to === from) continue;
+          if (to === from || stationStar(to) !== stationStar(from)) continue;
           for (const c of COMMODITIES) best = Math.max(best, sellPrice(to, c.id, day) - buyPrice(from, c.id, day));
         }
         expect(best, `${from.id} day ${day}`).toBeGreaterThan(0);
@@ -97,16 +111,48 @@ describe('trade routes', () => {
 
   it('never pay more per unit than a contract of the same effort would', () => {
     // Guards against a runaway money printer: the best margin on one unit stays modest.
-    let best = 0;
-    for (const day of DAYS) {
-      for (const from of STATIONS) {
-        for (const to of STATIONS) {
-          for (const c of COMMODITIES) best = Math.max(best, sellPrice(to, c.id, day) - buyPrice(from, c.id, day));
-        }
-      }
+    for (const star of STARS) {
+      const best = bestMargin((from, to) => stationStar(from) === star && stationStar(to) === star);
+      expect(best, star.id).toBeGreaterThan(20);
+      expect(best, star.id).toBeLessThan(400);
     }
-    expect(best).toBeGreaterThan(20);
-    expect(best).toBeLessThan(400);
+  });
+
+  it('pay better through the gate than any run at home, without running away', () => {
+    const home = bestMargin((from, to) => stationStar(from) === stationStar(to));
+    const out = bestMargin((from, to) => stationStar(from) === SUN && stationStar(to) !== SUN);
+    const back = bestMargin((from, to) => stationStar(from) !== SUN && stationStar(to) === SUN);
+    // Both legs of the long haul carry something worth carrying...
+    expect(out).toBeGreaterThan(100);
+    // ...the way back most of all, and more than the best run inside either system...
+    expect(back).toBeGreaterThan(home * 1.2);
+    // ...but not so much that nothing else is worth doing.
+    expect(Math.max(out, back)).toBeLessThan(home * 2);
+    expect(Math.max(out, back)).toBeLessThan(600);
+  });
+
+  it('make emberglass in Carrow and nowhere else', () => {
+    for (const day of DAYS) {
+      const helion = Math.min(...STATIONS.filter((s) => stationStar(s) === SUN).map((s) => buyPrice(s, 'emberglass', day)));
+      const carrow = Math.max(...STATIONS.filter((s) => stationStar(s) !== SUN).map((s) => buyPrice(s, 'emberglass', day)));
+      expect(carrow, `day ${day}`).toBeLessThan(helion * 0.75);
+    }
+    // Nobody in Helion makes it, so nobody there sells it cheap.
+    for (const station of STATIONS) {
+      if (stationStar(station) === SUN) expect(marketBias(station, 'emberglass'), station.id).not.toBe('cheap');
+      else expect(marketBias(station, 'emberglass'), station.id).toBe('cheap');
+    }
+  });
+
+  it('charge Carrow more for what comes through the gate and less for what it smelts', () => {
+    // The same kind of station on either side, so only the system differs.
+    const pairs = STATIONS.filter((s) => stationStar(s) !== SUN).map((there) => [STATIONS.find((s) => stationStar(s) === SUN && s.kind === there.kind)!, there] as const);
+    expect(pairs.length).toBeGreaterThanOrEqual(3);
+    const mean = (station: (typeof STATIONS)[number], id: string) => DAYS.reduce((sum, day) => sum + midPrice(station, id, day), 0) / DAYS.length;
+    for (const [here, there] of pairs) {
+      for (const id of ['food', 'medicine', 'electronics', 'luxuries', 'water']) expect(mean(there, id), `${there.id} ${id}`).toBeGreaterThan(mean(here, id) * 1.15);
+      for (const id of ['fuel', 'alloys', 'platinum', 'emberglass']) expect(mean(there, id), `${there.id} ${id}`).toBeLessThan(mean(here, id) * 0.9);
+    }
   });
 
   it('cannot be looped at a single station on the same day', () => {

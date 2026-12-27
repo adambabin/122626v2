@@ -188,8 +188,8 @@ describe('weather and polar lights across the system', () => {
   const withAurora = BODIES.filter((body) => body.aurora);
   const withStorms = BODIES.filter((body) => body.storms);
 
-  it('gives polar lights to the homeworld and every gas giant, and to nothing without air', () => {
-    expect(withAurora.map((b) => b.id).sort()).toEqual(['abyss', 'cryon', 'halo', 'meridia', 'tempest']);
+  it('gives polar lights to the living worlds and every gas giant, and to nothing without air', () => {
+    expect(withAurora.map((b) => b.id).sort()).toEqual(['abyss', 'bellows', 'cryon', 'halo', 'meridia', 'sorrel', 'tempest']);
     for (const body of BODIES) if (body.surface === Surface.Gas) expect(body.aurora, body.id).toBeDefined();
     for (const body of withAurora) expect(body.atmosphere, body.id).toBeDefined();
   });

@@ -1075,8 +1075,9 @@ try {
     const after = await state();
     expect(after.credits >= before.credits + 1500, `the bounty should be paid on the spot (${before.credits} -> ${after.credits})`);
     expect(!after.wanted.some((entry) => entry.startsWith(`${index}:`)) && after.wanted.length === 3, 'the board should post the next pirate in their place');
-    // Each station gains 3; the one nearest the earlier rescue already had some.
-    expect(Object.keys(after.standing).length === 6 && Object.entries(after.standing).every(([id, value]) => value === (before.standing[id] ?? 0) + 3), `every station should hear of it: ${JSON.stringify(after.standing)}`);
+    // Each station in Helion gains 3; the one nearest the earlier rescue already had some. News does not cross the gate.
+    expect(Object.keys(after.standing).length === 6 && Object.entries(after.standing).every(([id, value]) => value === (before.standing[id] ?? 0) + 3), `every station in the system should hear of it, and none beyond: ${JSON.stringify(after.standing)}`);
+    expect(!['gatewatch', 'highmarket', 'stokehold'].some((id) => id in after.standing), `Carrow should not have heard: ${JSON.stringify(after.standing)}`);
     // Leave the rocks so the next one does not come looking.
     await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
     await wait(300);
@@ -1496,6 +1497,105 @@ try {
     expect(Math.abs(back - off) < 1.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
     expect(on > back + 0.4, `switching the glow off should take the glow away (${on.toFixed(2)} -> ${back.toFixed(2)})`);
     expect((await glError()) === 0, 'switching the glow off raised a graphics error');
+  });
+
+  await step('flies through the jump gate to Carrow, does business there, and comes home', async () => {
+    const glError = () => page.evaluate(() => window.vg18.renderer.gl.getContext().getError());
+    const chart = async () => {
+      await page.keyboard.press('KeyM');
+      await page.locator('.overlay:not([hidden]) .map-canvas').waitFor({ timeout: 10_000 });
+      return {
+        title: await page.locator('.overlay:not([hidden]) h2').innerText(),
+        other: await page.locator('.overlay:not([hidden]) [aria-label^="Chart of"]').isVisible(),
+        list: await page.locator('.overlay:not([hidden]) .map-list').innerText(),
+      };
+    };
+    const closeChart = async () => {
+      await tap('.overlay:not([hidden]) .map-foot .pill');
+      await until((s) => s.mode === 'flight' && !s.paused, 'the map did not close');
+    };
+    const through = async (to, message) => {
+      await page.evaluate(() => {
+        const game = window.vg18;
+        game.combat.clear();
+        game.debugGate(500);
+        game.input.setThrottle(1);
+      });
+      await until((s) => s.jump !== '', 'flying through the ring did not start a jump', 30_000);
+      await until((s) => s.system === to && s.jump === '', message, 120_000);
+      await page.evaluate(() => window.vg18.input.setThrottle(0));
+    };
+    await glError();
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia', 60000);
+    });
+    const home = await state();
+    expect(home.system === 'helion' && home.jump === '', `the game should start in Helion (${home.system})`);
+
+    // Until something across the gate is known, there is one chart, and the gate is on it.
+    let map = await chart();
+    expect(/helion system/i.test(map.title), `the chart should be Helion's (${map.title})`);
+    expect(!map.other, 'the other chart should not be offered before anything there is known');
+    expect(/helion gate/i.test(map.list) && !/highmarket|carrow gate|sorrel/i.test(map.list), `Helion's chart should list its gate and nothing of Carrow: ${map.list}`);
+    await closeChart();
+
+    // Through the ring: white, then another sun.
+    await through('carrow', 'the jump did not end in Carrow');
+    const there = await state();
+    expect(there.worlds > home.worlds, `Carrow's worlds should have been made on arrival (${home.worlds} -> ${there.worlds})`);
+    expect(there.speed > 20 && there.speed <= 700, `the ship should come out still moving, and not too fast (${there.speed})`);
+    expect(there.voice.said.includes('jump'), `the computer should call the jump: ${there.voice.said}`);
+    const toasts = await page.locator('.toast').allInnerTexts();
+    expect(toasts.some((text) => /carrow system/i.test(text)), `arriving should say where: ${toasts}`);
+    expect((await page.locator('#ui > .jumpwhite').evaluate((node) => getComputedStyle(node).opacity)) === '0', 'the white of the jump should be gone');
+    expect((await glError()) === 0, 'the jump raised a graphics error');
+    await page.screenshot({ path: `${shots}smoke-carrow.png` });
+
+    // Its own chart, and now a way back to Helion's.
+    map = await chart();
+    expect(/carrow system/i.test(map.title), `in Carrow the chart should be Carrow's (${map.title})`);
+    expect(map.other, 'Helion\'s chart should be a tap away');
+    expect(/gatewatch/i.test(map.list) && /highmarket/i.test(map.list) && !/meridia|dustport/i.test(map.list), `Carrow's chart should list Carrow's places only: ${map.list}`);
+    await tap('.overlay:not([hidden]) [aria-label^="Chart of"]');
+    await page.waitForFunction(() => /helion system/i.test(document.querySelector('.overlay:not([hidden]) h2')?.textContent ?? ''), null, { timeout: 5_000 });
+    await closeChart();
+
+    // A course home is flown by way of the gate.
+    await page.evaluate(() => window.vg18.debugSetCourse('meridia-orbital'));
+    await wait(400);
+    const leg = await page.locator('#ui').innerText();
+    expect(/carrow gate/i.test(leg), `a course to Helion should lead to the gate first: ${leg.replace(/\s+/g, ' ').slice(0, 200)}`);
+    await page.evaluate(() => window.vg18.debugSetCourse(null));
+
+    // Dock at Carrow's city: its own work, its own prices.
+    await page.evaluate(() => window.vg18.debugTeleport('highmarket', 200));
+    await page.locator('.btn-dock:not([hidden])').waitFor({ timeout: 20_000 });
+    await tap('.btn-dock');
+    await until((s) => s.mode === 'docked' && s.station === 'highmarket', 'did not dock at Highmarket', 60_000);
+    await tap('.tab[data-tab="contracts"]');
+    const board = await page.locator('.overlay:not([hidden]) .panel-body').innerText();
+    expect(/stokehold|gatewatch/i.test(board), `Highmarket's board should offer work in Carrow: ${board.slice(0, 300)}`);
+    expect(!/meridia orbital|dustport|skydock|ringside|coldharbor|anvil/i.test(board), `Highmarket's board should not send a pilot through the gate: ${board.slice(0, 600)}`);
+    await tap('.tab[data-tab="market"]');
+    const market = await page.locator('.overlay:not([hidden]) .panel-body').innerText();
+    expect(/emberglass/i.test(market), `Carrow's market should sell emberglass: ${market.slice(0, 300)}`);
+    await page.screenshot({ path: `${shots}smoke-carrow-market.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch from Highmarket');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'the departure from Highmarket did not end');
+    expect((await state()).system === 'carrow', 'launching from Highmarket should leave the ship in Carrow');
+
+    // And home again: nothing is made twice.
+    await through('helion', 'the jump home did not end in Helion');
+    const back = await state();
+    expect(back.worlds === there.worlds, `coming home should not make the worlds again (${there.worlds} -> ${back.worlds})`);
+    expect((await glError()) === 0, 'the jump home raised a graphics error');
+    map = await chart();
+    expect(/helion system/i.test(map.title) && map.other, 'back home the chart should be Helion\'s, with Carrow\'s a tap away');
+    await closeChart();
   });
 
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {
