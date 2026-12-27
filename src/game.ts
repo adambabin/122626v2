@@ -26,6 +26,7 @@ import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
+import { weaponById } from './ship/weapons';
 import { PhotoScreen } from './ui/photo';
 import { COMMODITIES, decayPressure, marketDay } from './systems/economy';
 import { bestSales } from './systems/trade';
@@ -728,6 +729,7 @@ export class Game {
     p.model.setConfig(this.save.ship);
     p.stats = computeStats(this.save.ship, this.save.upgrades);
     this.combat.rockBite = rockBite(p.stats.cutters);
+    this.combat.weapon = weaponById(this.save.weapon);
     // The ghost wears whatever ship is flown now; the old hull is gone once the model is rebuilt.
     this.ghost?.setHull(p.model.geo.hull);
     p.radius = Math.max(5, p.model.geo.radius * 0.7);
@@ -1828,7 +1830,7 @@ export class Game {
     const save = this.save;
     this.seen.cargo = Object.values(save.cargo).reduce((sum, units) => sum + units, 0);
     this.seen.missions = save.missions.length;
-    this.seen.kit = save.ownedParts.length + Object.values(save.upgrades).reduce((sum, level) => sum + level, 0);
+    this.seen.kit = save.ownedParts.length + save.ownedWeapons.length + Object.values(save.upgrades).reduce((sum, level) => sum + level, 0);
   }
 
   /** Called after any deal at a station or on the ship screen: what was it? */
@@ -2078,7 +2080,7 @@ export class Game {
     hud.setBars(p.shield / p.stats.shield, p.hull / p.stats.hull, p.energy / p.stats.energy);
     hud.setReticle(camera, tmpA.copy(pos).addScaledVector(state.forward, 4000));
     const target = combat.target;
-    hud.setLead(camera, target ? combat.leadPoint(state, target, tmpB) : null);
+    hud.setLead(camera, target ? combat.aimPoint(state, target, tmpB) : null);
 
     // World markers.
     hud.beginMarkers();
@@ -2296,6 +2298,8 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      weapon: this.save.weapon,
+      beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
       escort: this.escort ? { stage: this.escort.stage, hull: this.escort.hullLeft, progress: this.escort.progress, name: this.escort.name, hunters: this.combat.enemies.filter((enemy) => enemy.huntsWard).length } : null,
       comfort: this.save.missions.filter((m) => m.kind === 'passenger').map((m) => m.comfort),
@@ -2365,7 +2369,7 @@ export class Game {
     const target = this.combat.target;
     if (!target) return false;
     const p = this.player;
-    this.combat.leadPoint(p.state, target, tmpA);
+    this.combat.aimPoint(p.state, target, tmpA);
     p.state.quaternion.setFromUnitVectors(FORWARD, tmpA.sub(p.state.position).normalize());
     return true;
   }

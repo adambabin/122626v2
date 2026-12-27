@@ -1,4 +1,5 @@
 import { MAX_UPGRADE, partById, upgradePrice, type ShipStats, type Slot, type UpgradeId } from '../ship/parts';
+import { WEAPONS, type WeaponId } from '../ship/weapons';
 import type { NavPoint, StationDef } from '../world/data';
 import { buyPrice, cargoUsed, pressureAt, pressureKey, PRESSURE_LIMIT, sellPrice } from './economy';
 import { MAX_ACTIVE_MISSIONS, missionCargo, type Mission, type MissionKind } from './missions';
@@ -85,6 +86,22 @@ export function equipPart(save: SaveData, partId: string, statsWith: (slot: Slot
   if (cargoUsed(save.cargo) + missionCargo(save.missions) > after.cargo) return 'cargo';
   save.ship[part.slot] = partId;
   return 'ok';
+}
+
+/** Buys a weapon. It is not fitted until asked for. */
+export function buyWeapon(save: SaveData, id: WeaponId): boolean {
+  const weapon = WEAPONS[id];
+  if (save.ownedWeapons.includes(id) || save.credits < weapon.price) return false;
+  save.credits -= weapon.price;
+  save.ownedWeapons.push(id);
+  return true;
+}
+
+/** Fits an owned weapon in place of the one fitted, which is kept. */
+export function fitWeapon(save: SaveData, id: WeaponId): boolean {
+  if (!save.ownedWeapons.includes(id) || save.weapon === id) return false;
+  save.weapon = id;
+  return true;
 }
 
 export function buyUpgrade(save: SaveData, id: UpgradeId): boolean {

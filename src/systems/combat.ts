@@ -17,6 +17,7 @@ import { Rng } from '../engine/rng';
 import { alienGeometry } from '../ship/aliengeo';
 import { ShipState, steerToward, stepFlight, type FlightEnv, type FlightInput } from '../ship/flight';
 import { computeStats, DEFAULT_SHIP, noUpgrades, PARTS, type ShipConfig, type ShipStats } from '../ship/parts';
+import { boltLife, WEAPONS, type ShipWeapon } from '../ship/weapons';
 import { loft, ring } from '../ship/shipgeo';
 import { ShipModel, type ShipAssets } from '../ship/shipmesh';
 import type { Asteroids, RockHit } from '../world/asteroids';
@@ -39,7 +40,6 @@ const WOUND_RANGE = 3500;
 const WOUND_AT = new Vector3(0.22, 0.12, 0.35);
 const WOUND_JET = new Vector3(0.74, 0.62, 0.26).normalize();
 const BOLT_SPEED = 2600;
-const BOLT_LIFE = 1.5;
 const MAX_MISSILES = 4;
 /** Enemy missiles in flight at once, and flares burning at once. */
 const MAX_SEEKERS = 4;
@@ -314,6 +314,8 @@ export class Combat {
   private readonly boltDamage = new Float32Array(MAX_BOLTS);
   private readonly boltMine = new Uint8Array(MAX_BOLTS);
   private readonly boltSize = new Float32Array(MAX_BOLTS);
+  /** Share of a player bolt's damage that gets through armour that would turn it. */
+  private readonly boltPierce = new Float32Array(MAX_BOLTS);
   private readonly boltColor = new Float32Array(MAX_BOLTS * 3);
   private boltCount = 0;
   private readonly boltMesh: InstancedMesh;
@@ -336,11 +338,25 @@ export class Combat {
   private fireCooldown = 0;
   /** Half-angle, in radians, within which the player's shots are pulled onto the target. 0 turns aim help off. */
   aimCone = 0.13;
+  /** The guns fitted to the pilot's ship. */
+  weapon: ShipWeapon = WEAPONS.pulse;
+
+  /** True while the pilot's cutting beam is lit. */
+  get beamOn(): boolean {
+    return this.beamLit;
+  }
+
   /** A ship under the pilot's protection. Raiders sent after it leave the pilot alone until the pilot hits them. */
   ward: PlayerCombatant | null = null;
   /** How much harder the player's lasers bite rock (Mining Cutters); set by the game. */
   rockBite = 1;
   private muzzleIndex = 0;
+  /** The pilot's cutting beam, drawn from two gun mounts to the point it reaches. */
+  private readonly playerBeams: Mesh[] = [];
+  private beamTick = 0;
+  private beamLit = false;
+  /** Set each time the beam is fired; a frame that passes without it puts the beam out. */
+  private beamHeld = false;
   private readonly prev = new Vector3();
   private readonly cur = new Vector3();
 
@@ -407,6 +423,15 @@ export class Combat {
       beam.frustumCulled = false;
       scene.add(beam);
       this.beams.push(beam);
+    }
+    // The pilot's own cutting beam, the same way.
+    const ownBeam = new MeshBasicMaterial({ color: WEAPONS.beam.color, blending: AdditiveBlending, transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false });
+    for (let i = 0; i < 2; i++) {
+      const beam = new Mesh(beamGeometry, ownBeam);
+      beam.visible = false;
+      beam.frustumCulled = false;
+      scene.add(beam);
+      this.playerBeams.push(beam);
     }
   }
 
@@ -484,6 +509,7 @@ export class Combat {
     this.boltCount = 0;
     this.boltMesh.count = 0;
     for (const beam of this.beams) beam.visible = false;
+    this.beamOff();
     this.tracking = false;
     this.playerAccel.set(0, 0, 0);
     for (const m of this.missiles) {
@@ -585,11 +611,15 @@ export class Combat {
   // Weapons
   // -------------------------------------------------------------------------
 
-  private addBolt(origin: Vector3, direction: Vector3, inherit: Vector3, damage: number, weapon: WeaponDef | null): void {
+  /**
+   * @param weapon the enemy weapon that fired it; null for the pilot's own shots
+   * @param own the pilot's weapon, for those
+   */
+  private addBolt(origin: Vector3, direction: Vector3, inherit: Vector3, damage: number, weapon: WeaponDef | null, own: ShipWeapon = WEAPONS.pulse): void {
     if (this.boltCount >= MAX_BOLTS) return;
     const i = this.boltCount++;
     const mine = weapon === null;
-    const speed = weapon ? weapon.speed : BOLT_SPEED;
+    const speed = weapon ? weapon.speed : own.speed;
     this.boltPos[i * 3] = origin.x;
     this.boltPos[i * 3 + 1] = origin.y;
     this.boltPos[i * 3 + 2] = origin.z;
@@ -602,17 +632,23 @@ export class Combat {
     this.boltQuat[i * 4 + 2] = tmpQ.z;
     this.boltQuat[i * 4 + 3] = tmpQ.w;
     // Slow shells live long enough to cross the same distance.
-    this.boltLife[i] = weapon ? Math.min(3, (weapon.range * 1.3) / speed) : BOLT_LIFE;
+    this.boltLife[i] = weapon ? Math.min(3, (weapon.range * 1.3) / speed) : boltLife(own);
     this.boltDamage[i] = damage;
     this.boltMine[i] = mine ? 1 : 0;
-    this.boltSize[i] = weapon ? weapon.size : 1;
-    const color = weapon ? tmpColor.setHex(weapon.color) : PLAYER_BOLT;
+    this.boltSize[i] = weapon ? weapon.size : own.size;
+    this.boltPierce[i] = weapon ? 0 : own.pierce;
+    const color = weapon ? tmpColor.setHex(weapon.color) : own.id === 'pulse' ? PLAYER_BOLT : tmpColor.setHex(own.color);
     color.toArray(this.boltColor, i * 3);
     this.boltMesh.setColorAt(i, color);
     this.boltMesh.instanceColor!.needsUpdate = true;
   }
 
   /** Point to aim at so a bolt meets a moving target. */
+  /** Where the pilot should put the nose to hit `target` with the weapon fitted: its lead point, or the target itself for a beam. */
+  aimPoint(shooter: ShipState, target: Target, out: Vector3): Vector3 {
+    return this.weapon.speed > 0 ? this.leadPoint(shooter, target, out, this.weapon.speed) : out.copy(target.position);
+  }
+
   leadPoint(shooter: ShipState, target: Target, out: Vector3, speed = BOLT_SPEED): Vector3 {
     const relVel = tmpA.subVectors(target.velocity, shooter.velocity);
     let t = shooter.position.distanceTo(target.position) / speed;
@@ -627,36 +663,135 @@ export class Combat {
    * touchscreen that small assist is the difference between fun and futile.
    */
   firePlayer(player: PlayerCombatant, dt: number, trigger: boolean): void {
+    const weapon = this.weapon;
+    if (weapon.kind === 'beam') return this.fireBeam(player, dt, trigger);
+    this.beamOff();
     this.fireCooldown -= dt;
     if (!trigger || this.fireCooldown > 0 || !player.alive) return;
-    const cost = 3.2;
+    const cost = weapon.energy;
     if (player.energy < cost) return;
     const muzzles = player.model.geo.muzzles;
     if (muzzles.length === 0) return;
     player.energy -= cost;
-    this.fireCooldown = muzzles.length >= 4 ? 0.14 : 0.19;
+    this.fireCooldown = muzzles.length >= 4 ? weapon.quadGap : weapon.gap;
 
     const state = player.state;
-    const aim = tmpC;
-    let assisted = false;
-    // Aim help: a shot fired close enough to the lead point is pulled onto it.
-    const cone = this.aimCone;
-    const target = cone > 0 ? (this.target ?? this.nearestInCone(state, cone * 1.5, 4500)) : null;
-    if (target) {
-      this.leadPoint(state, target, aim);
-      const toAim = tmpB.subVectors(aim, state.position).normalize();
-      assisted = toAim.dot(state.forward) > Math.cos(cone);
-    }
-    if (!assisted) aim.copy(state.position).addScaledVector(state.forward, 1800);
-
-    for (let k = 0; k < 2; k++) {
+    const aim = this.aimFor(state, tmpC, 4500);
+    for (let k = 0; k < weapon.bolts; k++) {
       const local = muzzles[(this.muzzleIndex + k) % muzzles.length]!;
       const origin = this.cur.copy(local).applyQuaternion(state.quaternion).add(state.position);
       const direction = this.prev.subVectors(aim, origin).normalize();
-      this.addBolt(origin, direction, state.velocity, player.stats.laserDamage, null);
+      this.addBolt(origin, direction, state.velocity, player.stats.laserDamage * weapon.damage, null, weapon);
     }
-    this.muzzleIndex = (this.muzzleIndex + 2) % muzzles.length;
-    this.events.onShot(true, state.position, 0);
+    this.muzzleIndex = (this.muzzleIndex + weapon.bolts) % muzzles.length;
+    this.events.onShot(true, state.position, weapon.sound);
+  }
+
+  /**
+   * The point the pilot's shot is sent towards: the locked target's aim point when the
+   * nose is close enough to it for aim help to take over, otherwise dead ahead.
+   */
+  private aimFor(state: ShipState, out: Vector3, reach: number): Vector3 {
+    const cone = this.aimCone;
+    const target = cone > 0 ? (this.target ?? this.nearestInCone(state, cone * 1.5, reach)) : null;
+    if (target) {
+      this.aimPoint(state, target, out);
+      const toAim = tmpB.subVectors(out, state.position).normalize();
+      if (toAim.dot(state.forward) > Math.cos(cone)) return out;
+    }
+    return out.copy(state.position).addScaledVector(state.forward, 1800);
+  }
+
+  /** The cutting beam: on for as long as the trigger is held and there is energy, hitting the first thing in its path. */
+  private fireBeam(player: PlayerCombatant, dt: number, trigger: boolean): void {
+    const weapon = this.weapon;
+    const cost = weapon.energy * dt;
+    // Starts only with a little in hand, so a drained ship gets short bursts and not a flicker.
+    const able = trigger && player.alive && player.energy >= (this.beamLit ? cost : Math.max(cost, 4));
+    if (!able) return this.beamOff();
+    player.energy -= cost;
+    this.beamLit = true;
+    this.beamHeld = true;
+    const state = player.state;
+    const muzzle = player.model.geo.muzzles[0];
+    const origin = this.cur.copy(state.position).addScaledVector(state.forward, muzzle ? Math.abs(muzzle.z) : player.radius);
+    const direction = this.prev.subVectors(this.aimFor(state, tmpC, weapon.range * 1.2), origin).normalize();
+    let reach = weapon.range;
+    const end = tmpC.copy(origin).addScaledVector(direction, reach);
+
+    // The nearest ship in the path.
+    let struck: Enemy | null = null;
+    for (const enemy of this.enemies) {
+      if (!segmentHitsSphere(origin, end, enemy.position, enemy.radius * 1.25)) continue;
+      const along = Math.max(0, tmpA.subVectors(enemy.position, origin).dot(direction) - enemy.radius);
+      if (along < reach) {
+        reach = along;
+        struck = enemy;
+      }
+    }
+    // A rock or a station nearer than that stops it.
+    let rock: RockHit | null = null;
+    for (let along = 60; along < reach; along += 90) {
+      rock = this.asteroids.overlap(tmpA.copy(origin).addScaledVector(direction, along), 3);
+      if (rock) {
+        reach = along;
+        struck = null;
+        break;
+      }
+    }
+    for (const station of this.stations) {
+      if (!station.group.visible || !segmentHitsSphere(origin, end, station.position, station.radius * 0.5)) continue;
+      const along = Math.max(0, tmpA.subVectors(station.position, origin).dot(direction) - station.radius * 0.5);
+      if (along < reach) {
+        reach = along;
+        struck = null;
+        rock = null;
+      }
+    }
+
+    end.copy(origin).addScaledVector(direction, reach);
+    const damage = player.stats.laserDamage * weapon.damage * dt;
+    // Sparks and the hum come a few times a second, not every frame.
+    this.beamTick -= dt;
+    const tick = this.beamTick <= 0;
+    if (tick) {
+      this.beamTick = 0.1;
+      this.events.onShot(true, state.position, weapon.sound);
+    }
+    if (struck) {
+      if (this.damageEnemy(struck, damage, direction, end, weapon.pierce, !tick)) this.destroyEnemy(struck);
+    } else if (rock) {
+      if (tick) this.fx.spark(end, 0xffd0a0, 1);
+      if (rock.field.damage(rock.index, damage * this.rockBite)) {
+        this.fx.explosion(rock.center, rock.radius * 0.7, undefined, 0xc8a078);
+        this.events.onRockDestroyed(rock);
+      }
+    }
+
+    // Drawn from the gun mounts, so it can be seen from behind the ship as two lines closing on one point.
+    const muzzles = player.model.geo.muzzles;
+    const width = weapon.size * (1 + 0.25 * Math.sin(this.time * 61));
+    for (let i = 0; i < this.playerBeams.length; i++) {
+      const beam = this.playerBeams[i]!;
+      const local = muzzles[i];
+      if (!local && i > 0) {
+        beam.visible = false;
+        continue;
+      }
+      const from = local ? tmpA.copy(local).applyQuaternion(state.quaternion).add(state.position) : tmpA.copy(origin);
+      const span = tmpD.subVectors(end, from);
+      const length = Math.max(1, span.length());
+      beam.position.copy(from).addScaledVector(span, 0.5);
+      beam.quaternion.setFromUnitVectors(FORWARD, span.multiplyScalar(1 / length));
+      beam.scale.set(width, width, length);
+      beam.visible = true;
+    }
+  }
+
+  private beamOff(): void {
+    if (!this.beamLit) return;
+    this.beamLit = false;
+    for (const beam of this.playerBeams) beam.visible = false;
   }
 
   private nearestInCone(state: ShipState, halfAngle: number, range: number): Target | null {
@@ -700,9 +835,16 @@ export class Combat {
    * @param shot unit direction the hit arrived along, for armour; null for hits with no direction
    * @param at where to show the hit
    */
-  private damageEnemy(enemy: Enemy, amount: number, shot: Vector3 | null, at: Vector3): boolean {
-    const through = shot ? armourFactor(enemy.def, shot, enemy.state.forward) : 1;
-    if (through < 1) {
+  /**
+   * @param pierce share of the hit that gets through armour that would otherwise turn it
+   * @param quiet no spark or sound for this hit (a beam lands every frame)
+   */
+  private damageEnemy(enemy: Enemy, amount: number, shot: Vector3 | null, at: Vector3, pierce = 0, quiet = false): boolean {
+    const turned = shot ? armourFactor(enemy.def, shot, enemy.state.forward) : 1;
+    const through = Math.max(turned, pierce);
+    if (quiet) {
+      // Nothing to show this frame.
+    } else if (turned < 1) {
       this.fx.spark(at, 0xcfe8ff, 2.4);
       this.events.onAbility('deflect', at, enemy);
     } else {
@@ -1007,6 +1149,9 @@ export class Combat {
 
   update(dt: number, player: PlayerCombatant): void {
     this.time += dt;
+    // The beam is only on while the trigger is being held; nothing else keeps it lit.
+    if (!this.beamHeld) this.beamOff();
+    this.beamHeld = false;
     if (this.tracking && dt > 0) {
       const change = tmpA.subVectors(player.state.velocity, this.playerLastVelocity).multiplyScalar(1 / dt);
       // A cruise drop-out or a collision is not a manoeuvre to predict from.
@@ -1044,7 +1189,7 @@ export class Combat {
         for (const enemy of this.enemies) {
           if (segmentHitsSphere(prev, cur, enemy.position, enemy.radius * 1.25)) {
             const shot = tmpD.subVectors(cur, prev).normalize();
-            if (this.damageEnemy(enemy, damage, shot, cur)) this.destroyEnemy(enemy);
+            if (this.damageEnemy(enemy, damage, shot, cur, this.boltPierce[i]!)) this.destroyEnemy(enemy);
             spent = true;
             break;
           }
@@ -1090,6 +1235,7 @@ export class Combat {
           this.boltDamage[i] = this.boltDamage[last]!;
           this.boltMine[i] = this.boltMine[last]!;
           this.boltSize[i] = this.boltSize[last]!;
+          this.boltPierce[i] = this.boltPierce[last]!;
           this.boltColor.copyWithin(i * 3, last * 3, last * 3 + 3);
           this.boltMesh.setColorAt(i, tmpColor.fromArray(this.boltColor, i * 3));
           this.boltMesh.instanceColor!.needsUpdate = true;
@@ -1221,6 +1367,7 @@ export class Combat {
     (this.boltMesh.material as MeshBasicMaterial).dispose();
     this.beams[0]?.geometry.dispose();
     this.beams[0]?.material.dispose();
+    (this.playerBeams[0]!.material as MeshBasicMaterial).dispose();
   }
 }
 

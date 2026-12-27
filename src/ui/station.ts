@@ -11,6 +11,7 @@ import {
   type ShipStats,
   type Slot,
 } from '../ship/parts';
+import { WEAPON_IDS, weaponById, weaponChanges, WEAPONS } from '../ship/weapons';
 import { STAT_ROWS, statChanges } from '../ship/compare';
 import { buyPrice, cargoUsed, COMMODITIES, marketBias, pressureAt, pressureFactor, sellPrice } from '../systems/economy';
 import { bestSales } from '../systems/trade';
@@ -24,6 +25,8 @@ import {
   buyCommodity,
   buyPart,
   buyUpgrade,
+  buyWeapon,
+  fitWeapon,
   equipPart,
   freeCargo,
   MISSILE_PRICE,
@@ -90,7 +93,8 @@ export class StationScreen {
   private station: StationDef | null = null;
   private tab: Tab = 'contracts';
   private shipTab: Tab = 'shipyard';
-  private slot: Slot = 'nose';
+  /** The shipyard's sub-tab: a part slot, or the guns. */
+  private slot: Slot | 'weapon' = 'nose';
   private lot = 1;
   private notes: string[] = [];
   /** For suggesting ship names: seeded from the clock, since nothing rides on it. */
@@ -496,18 +500,60 @@ export class StationScreen {
       });
       seg.appendChild(b);
     }
+    seg.appendChild(
+      button(`tab ${this.slot === 'weapon' ? 'on' : ''}`, 'Weapon', () => {
+        this.host.sound('click');
+        this.slot = 'weapon';
+        this.render();
+      }),
+    );
     body.appendChild(seg);
 
-    for (const part of partsForSlot(this.slot)) {
+    // Guns: one fitted at a time, the rest kept. They change how the ship fights, not how it looks.
+    const fittedWeapon = weaponById(save.weapon);
+    for (const id of this.slot === 'weapon' ? WEAPON_IDS : []) {
+      const weapon = WEAPONS[id];
+      const owned = save.ownedWeapons.includes(id);
+      const fitted = save.weapon === id;
+      const row = el('div', 'row weapon');
+      const text = el('div', 'grow');
+      const name = el('div', 'name', weapon.name);
+      if (fitted) add(name, ' ', el('span', 'tag on', 'Fitted'));
+      add(text, name, el('div', 'desc', weapon.blurb), el('div', 'desc', weapon.best));
+      const changes = weaponChanges(fittedWeapon, weapon);
+      if (changes.length) {
+        const line = el('div', 'deltas');
+        for (const change of changes) add(line, el('span', `delta ${change.better === null ? '' : change.better ? 'up' : 'down'}`, `${change.label} ${change.text}`));
+        text.appendChild(line);
+      }
+      row.appendChild(text);
+      if (!owned) {
+        row.appendChild(el('div', 'price', credits(weapon.price)));
+        const buy = button('pill small', 'Buy', () => {
+          if (!buyWeapon(save, id)) return this.act(false);
+          // Buying fits it too; the old guns are kept.
+          fitWeapon(save, id);
+          this.act(true, true);
+        });
+        buy.disabled = save.credits < weapon.price;
+        row.appendChild(buy);
+      } else if (!fitted) {
+        row.appendChild(button('pill small', 'Fit', () => this.act(fitWeapon(save, id), true)));
+      }
+      body.appendChild(row);
+    }
+
+    for (const part of this.slot === 'weapon' ? [] : partsForSlot(this.slot)) {
+      const slot = this.slot as Slot;
       const owned = save.ownedParts.includes(part.id);
-      const fitted = save.ship[this.slot] === part.id;
+      const fitted = save.ship[slot] === part.id;
       const row = el('div', 'row');
       const text = el('div', 'grow');
       const name = el('div', 'name', part.name);
       if (fitted) add(name, ' ', el('span', 'tag on', 'Fitted'));
       add(text, name, el('div', 'desc', part.blurb));
       // Compared with what is fitted now, so the choice is made on numbers and not on a blurb.
-      const changes = fitted ? null : this.changeLine(computeStats({ ...save.ship, [this.slot]: part.id }, save.upgrades));
+      const changes = fitted ? null : this.changeLine(computeStats({ ...save.ship, [slot]: part.id }, save.upgrades));
       if (changes) text.appendChild(changes);
       else if (!fitted) text.appendChild(el('div', 'deltas', 'Handles the same as the part fitted now.'));
       row.appendChild(text);

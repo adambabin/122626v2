@@ -462,7 +462,12 @@ export class Audio {
     if (ctx.currentTime - this.lastShot < (own ? 0.05 : 0.09)) return;
     this.lastShot = ctx.currentTime;
     const volume = own ? 0.13 : 0.1 / (1 + distance / 900);
-    if (own) this.tone('square', 1500, 240, 0.13, volume, 0, true);
+    if (own && kind === 1) {
+      // The pilot's own heavy cannon: a thump with a crack on top.
+      this.tone('sawtooth', 260, 60, 0.3, volume * 1.5, 0, true);
+      this.burst(0.16, volume * 1.2, 1400, 300, 'lowpass');
+    } else if (own && kind === 3) this.tone('sawtooth', 620, 560, 0.09, volume * 0.55, 0, true);
+    else if (own) this.tone('square', 1500, 240, 0.13, volume, 0, true);
     else if (kind === 1) {
       this.tone('sawtooth', 300, 70, 0.34, volume * 1.5, 0, true);
       this.burst(0.2, volume, 900, 200, 'lowpass');

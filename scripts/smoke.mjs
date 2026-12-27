@@ -636,6 +636,68 @@ try {
     expect(total <= mined.capacity, 'mining should never overfill the hold');
   });
 
+  await step('buys a different weapon, fights with it, and fits the old guns back', async () => {
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugCredits(6000);
+      // Open space, well clear of any rock the beam might stop on.
+      game.debugTeleport('meridia', 60000);
+    });
+    const before = await state();
+    expect(before.weapon === 'pulse' && before.beam === false, `a pilot starts on the pulse lasers: ${before.weapon}`);
+    await page.keyboard.press('KeyU');
+    await until((s) => s.shipView, 'ship screen did not open');
+    await tap('.tab[data-tab="shipyard"]');
+    await page.locator('.overlay:not([hidden]) .panel-body .tab', { hasText: /^Weapon$/ }).tap();
+    await wait(200);
+    const rows = page.locator('.overlay:not([hidden]) .row.weapon');
+    expect((await rows.count()) === 3, 'the shipyard should offer three weapons');
+    expect(/Fitted/i.test(await rows.nth(0).innerText()), 'the pulse lasers should be the ones fitted');
+    const beamRow = rows.filter({ hasText: 'Cutting Beam' });
+    expect(/Range .\d+%/.test(await beamRow.innerText()) && /Shot instant/.test(await beamRow.innerText()), 'the beam should say what it changes before any money moves');
+    await page.screenshot({ path: `${shots}smoke-weapons.png` });
+    await beamRow.locator('button').tap();
+    await until((s) => s.weapon === 'beam', 'buying the beam should fit it');
+    const bought = await state();
+    expect(before.credits - bought.credits === 3800, `the beam costs 3,800, not ${before.credits - bought.credits}`);
+    expect(/Fitted/i.test(await rows.filter({ hasText: 'Cutting Beam' }).innerText()), 'the shipyard should show the beam as fitted');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'ship screen did not close');
+
+    // A raider close ahead: hold the trigger and the beam is on it at once.
+    const health = () => page.evaluate(() => window.vg18.combat.enemies.reduce((sum, e) => sum + e.hull + e.shield, 0));
+    await page.evaluate(() => window.vg18.debugSpawn(1, 'pirate', 0, 600));
+    await until((s) => s.hostiles === 1, 'no raider turned up');
+    const fresh = await health();
+    await page.keyboard.press('KeyT');
+    await page.keyboard.down('Space');
+    let lit = false;
+    for (let i = 0; i < 40 && (await health()) >= fresh; i++) {
+      await page.evaluate(() => window.vg18.debugAim());
+      await wait(100);
+      lit ||= (await state()).beam;
+    }
+    await page.screenshot({ path: `${shots}smoke-beam.png` });
+    expect(lit, 'the beam should light while the trigger is held');
+    expect((await health()) < fresh, 'the beam should hurt what it is pointed at');
+    await page.keyboard.up('Space');
+    await until((s) => s.beam === false, 'the beam should go out when the trigger is let go');
+    await page.evaluate(() => window.vg18.combat.clear());
+
+    // The old guns were kept, and going back to them costs nothing.
+    await page.keyboard.press('KeyU');
+    await until((s) => s.shipView, 'ship screen did not open again');
+    await tap('.tab[data-tab="shipyard"]');
+    await page.locator('.overlay:not([hidden]) .panel-body .tab', { hasText: /^Weapon$/ }).tap();
+    await wait(200);
+    await page.locator('.overlay:not([hidden]) .row.weapon', { hasText: 'Pulse Lasers' }).locator('button:has-text("Fit")').tap();
+    await until((s) => s.weapon === 'pulse', 'the pulse lasers should fit back');
+    expect((await state()).credits === bought.credits, 'fitting guns already owned should be free');
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'ship screen did not close the second time');
+  });
+
   await step('takes a missile, then fools the next one with a flare', async () => {
     await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
     await wait(300);

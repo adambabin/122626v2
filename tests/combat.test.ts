@@ -1,8 +1,9 @@
-import { DataTexture, Scene, Vector3 } from 'three';
+import { DataTexture, Scene, Vector3, Quaternion } from 'three';
 import { describe, expect, it } from 'vitest';
 import { ShipState, stepFlight, type FlightEnv, type FlightInput } from '../src/ship/flight';
 import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 import { ShipAssets, ShipModel } from '../src/ship/shipmesh';
+import { WEAPONS, type WeaponId } from '../src/ship/weapons';
 import { Combat, MAX_ENEMIES, type AbilityCue, type CombatEvents, type Enemy, type PlayerCombatant } from '../src/systems/combat';
 import { ESCORT } from '../src/systems/escort';
 import { ENEMIES, FACTION_IDS, wingFor, type FactionId } from '../src/systems/factions';
@@ -552,5 +553,168 @@ describe('raiders sent after a ship the pilot is protecting', () => {
     }
     expect(a.tally.playerShots).toBeGreaterThan(3);
     expect(a.tally.wardHits).toBe(0);
+  });
+});
+
+describe('the pilot\'s choice of weapon', () => {
+  /** Fires `weapon` for `seconds` at a `kind` pinned `distance` dead ahead, facing the pilot, and reports the damage done. */
+  function fire(weapon: WeaponId, seconds: number, distance = 700, faction: FactionId = 'pirate', kind = 'raider', facing = true): { dealt: number; a: ReturnType<typeof arena> } {
+    const a = arena();
+    a.combat.weapon = WEAPONS[weapon];
+    a.combat.aimCone = 0;
+    let enemy: Enemy | undefined;
+    // The big ships only turn out for a pilot with some kills behind them.
+    for (let tier = 0; tier < 4 && !enemy; tier++) {
+      a.combat.clear();
+      enemy = a.combat.spawnWing(faction, ahead(a.player, distance), tier, a.player.state.position).find((e) => e.def.kind === kind);
+    }
+    expect(enemy, kind).toBeDefined();
+    for (const other of [...a.combat.enemies]) if (other !== enemy) other.state.position.set(0, -900_000, 0);
+    const spot = ahead(a.player, distance);
+    const nose = a.player.state.forward.clone().multiplyScalar(facing ? -1 : 1);
+    const turn = new Quaternion().setFromUnitVectors(new Vector3(0, 0, -1), nose);
+    const start = enemy!.hull + enemy!.shield;
+    let lowest = start;
+    for (let t = 0; t < seconds; t += DT) {
+      enemy!.state.position.copy(spot);
+      enemy!.state.velocity.set(0, 0, 0);
+      enemy!.state.quaternion.copy(turn);
+      enemy!.state.forward.copy(nose);
+      enemy!.cooldown = 5;
+      enemy!.sinceHit = 0;
+      a.player.energy = a.player.stats.energy;
+      a.combat.firePlayer(a.player, DT, true);
+      a.combat.update(DT, a.player);
+      for (const other of a.combat.enemies) if (other !== enemy) other.state.position.set(0, -900_000, 0);
+      lowest = enemy!.alive ? Math.min(lowest, enemy!.hull + enemy!.shield) : 0;
+      if (!enemy!.alive) break;
+    }
+    return { dealt: start - lowest, a };
+  }
+
+  it('fires the pulse lasers as it always has', () => {
+    const { dealt, a } = fire('pulse', 1.2);
+    expect(a.tally.playerShots).toBeGreaterThan(4);
+    expect(dealt).toBeGreaterThan(40);
+    expect(a.combat.beamOn).toBe(false);
+  });
+
+  it('lands the beam the instant it is on target, with no bolts in the air', () => {
+    const a = arena();
+    a.combat.weapon = WEAPONS.beam;
+    a.combat.aimCone = 0;
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, 900), 0, a.player.state.position, { count: 1 });
+    enemy!.state.position.copy(ahead(a.player, 900));
+    enemy!.state.velocity.set(0, 0, 0);
+    const before = enemy!.hull + enemy!.shield;
+    a.combat.firePlayer(a.player, DT, true);
+    // One frame, and it is already hurt: nothing had to fly there.
+    expect(enemy!.hull + enemy!.shield).toBeLessThan(before);
+    expect(a.combat.beamOn).toBe(true);
+    expect((a.combat as unknown as { boltCount: number }).boltCount).toBe(0);
+    // Let go, and it is off.
+    a.combat.firePlayer(a.player, DT, false);
+    expect(a.combat.beamOn).toBe(false);
+  });
+
+  it('does about what the figures say, each weapon against the same raider', () => {
+    // A raider has 115 of hull and shield; one second is not enough to kill it with any of them.
+    const pulse = fire('pulse', 1).dealt;
+    const beam = fire('beam', 1).dealt;
+    expect(beam / pulse).toBeGreaterThan(0.6);
+    expect(beam / pulse).toBeLessThan(1.1);
+    // The cannon's damage comes in lumps, so it is measured over longer, against something that lasts.
+    const longPulse = fire('pulse', 4, 700, 'quillid', 'broodmother').dealt;
+    const longCannon = fire('cannon', 4, 700, 'quillid', 'broodmother').dealt;
+    expect(longCannon / longPulse).toBeGreaterThan(0.85);
+    expect(longCannon / longPulse).toBeLessThan(1.45);
+  });
+
+  it('cannot reach with the beam what the pulse lasers can', () => {
+    expect(fire('beam', 1.5, WEAPONS.beam.range + 400).dealt).toBe(0);
+    expect(fire('pulse', 1.5, WEAPONS.beam.range + 400).dealt).toBeGreaterThan(0);
+    expect(fire('beam', 1.5, WEAPONS.beam.range - 300).dealt).toBeGreaterThan(0);
+  });
+
+  it('gets half a cannon shell through Dreth bow armour that turns everything else', () => {
+    // Head on: the bow plating faces the pilot.
+    const pulse = fire('pulse', 3, 700, 'dreth', 'bulwark').dealt;
+    const beam = fire('beam', 3, 700, 'dreth', 'bulwark').dealt;
+    const cannon = fire('cannon', 3, 700, 'dreth', 'bulwark').dealt;
+    expect(cannon).toBeGreaterThan(pulse * 2);
+    expect(cannon).toBeGreaterThan(beam * 2);
+    // From astern there is no armour to get through, and the cannon is only a little ahead.
+    const pulseAstern = fire('pulse', 1.5, 700, 'dreth', 'bulwark', false).dealt;
+    const cannonAstern = fire('cannon', 1.5, 700, 'dreth', 'bulwark', false).dealt;
+    expect(cannonAstern / pulseAstern).toBeLessThan(1.6);
+    // Half the time, and still more than the pulse lasers managed against the bow.
+    expect(pulseAstern).toBeGreaterThan(pulse * 1.5);
+  });
+
+  it('stops the beam for want of energy, and lights it again in bursts', () => {
+    const a = arena();
+    a.combat.weapon = WEAPONS.beam;
+    a.player.energy = 1;
+    let lit = 0;
+    for (let t = 0; t < 1; t += DT) {
+      a.combat.firePlayer(a.player, DT, true);
+      if (a.combat.beamOn) lit++;
+    }
+    // Not enough to start it at all.
+    expect(lit).toBe(0);
+    a.player.energy = 10;
+    for (let t = 0; t < 1; t += DT) {
+      a.combat.firePlayer(a.player, DT, true);
+      if (a.combat.beamOn) lit++;
+    }
+    expect(lit).toBeGreaterThan(10);
+    expect(lit).toBeLessThan(40);
+    expect(a.player.energy).toBeLessThan(1);
+    expect(a.player.energy).toBeGreaterThanOrEqual(0);
+  });
+
+  it('charges the cannon\'s energy by the shot and the beam\'s by the second', () => {
+    const cannon = arena();
+    cannon.combat.weapon = WEAPONS.cannon;
+    cannon.combat.firePlayer(cannon.player, DT, true);
+    expect(cannon.player.energy).toBeCloseTo(cannon.player.stats.energy - WEAPONS.cannon.energy, 6);
+    // The next shell is most of a second away.
+    for (let t = 0; t < 0.5; t += DT) cannon.combat.firePlayer(cannon.player, DT, true);
+    expect(cannon.tally.playerShots).toBe(1);
+
+    const beam = arena();
+    beam.combat.weapon = WEAPONS.beam;
+    for (let t = 0; t < 1 - 1e-9; t += DT) beam.combat.firePlayer(beam.player, DT, true);
+    expect(beam.player.stats.energy - beam.player.energy).toBeCloseTo(WEAPONS.beam.energy, 0);
+  });
+
+  it('puts the beam away when the battle is cleared or the weapon changed', () => {
+    const a = arena();
+    a.combat.weapon = WEAPONS.beam;
+    a.combat.firePlayer(a.player, DT, true);
+    expect(a.combat.beamOn).toBe(true);
+    a.combat.clear();
+    expect(a.combat.beamOn).toBe(false);
+    a.combat.firePlayer(a.player, DT, true);
+    a.combat.weapon = WEAPONS.pulse;
+    a.combat.firePlayer(a.player, DT, false);
+    expect(a.combat.beamOn).toBe(false);
+  });
+
+  it('shows the pilot where to point: ahead of the target for bolts, at it for the beam', () => {
+    const a = arena();
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, 1200), 0, a.player.state.position, { count: 1 });
+    enemy!.state.position.copy(ahead(a.player, 1200));
+    enemy!.state.velocity.set(200, 0, 0);
+    const out = new Vector3();
+    a.combat.weapon = WEAPONS.beam;
+    expect(a.combat.aimPoint(a.player.state, enemy!, out).distanceTo(enemy!.position)).toBe(0);
+    a.combat.weapon = WEAPONS.pulse;
+    const pulseLead = a.combat.aimPoint(a.player.state, enemy!, out).distanceTo(enemy!.position);
+    a.combat.weapon = WEAPONS.cannon;
+    const cannonLead = a.combat.aimPoint(a.player.state, enemy!, out).distanceTo(enemy!.position);
+    expect(pulseLead).toBeGreaterThan(50);
+    // The slower shell has to be put further ahead.
+    expect(cannonLead).toBeGreaterThan(pulseLead * 1.2);
   });
 });

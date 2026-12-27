@@ -1,3 +1,4 @@
+import { isWeaponId, type WeaponId } from '../ship/weapons';
 import type { QualityLevel } from '../engine/quality';
 import { cleanShipName } from '../ship/livery';
 import { DEFAULT_SHIP, MAX_UPGRADE, noUpgrades, PARTS, SLOTS, UPGRADES, validConfig, type ShipConfig, type Upgrades } from '../ship/parts';
@@ -56,6 +57,9 @@ export interface SaveData {
   /** What the pilot calls the ship; empty until they name it. */
   shipName: string;
   ownedParts: string[];
+  /** The guns fitted, and those bought. */
+  weapon: WeaponId;
+  ownedWeapons: WeaponId[];
   upgrades: Upgrades;
   cargo: Record<string, number>;
   missiles: number;
@@ -119,6 +123,8 @@ export function defaultSave(): SaveData {
     shipName: '',
     // Everything free, plus whatever the starter ship is built from.
     ownedParts: [...new Set([...PARTS.filter((p) => p.price === 0).map((p) => p.id), ...SLOTS.map((slot) => DEFAULT_SHIP[slot])])],
+    weapon: 'pulse',
+    ownedWeapons: ['pulse'],
     upgrades: noUpgrades(),
     cargo: {},
     missiles: STARTING_MISSILES,
@@ -178,6 +184,8 @@ export function sanitizeSave(raw: unknown): SaveData {
   save.ship = validConfig(r.ship as Partial<ShipConfig> | undefined);
   save.shipName = cleanShipName(r.shipName);
   save.ownedParts = [...new Set([...base.ownedParts, ...stringList(r.ownedParts, (id) => partIds.has(id))])];
+  save.ownedWeapons = [...new Set<WeaponId>(['pulse', ...stringList(r.ownedWeapons, isWeaponId).filter(isWeaponId)])];
+  save.weapon = isWeaponId(r.weapon) && save.ownedWeapons.includes(r.weapon) ? r.weapon : 'pulse';
   // A ship can only fly parts the pilot owns.
   for (const slot of SLOTS) {
     if (!save.ownedParts.includes(save.ship[slot])) save.ship[slot] = DEFAULT_SHIP[slot];
