@@ -36,6 +36,10 @@ export class CameraRig {
   /** Free-look offset for the docked/title orbit camera. */
   orbitYaw = 0.6;
   orbitPitch = 0.22;
+  /** Where the camera sits relative to a wreck it is watching. */
+  private readonly wreckOffset = new Vector3();
+  private readonly wreckUp = new Vector3();
+  private wrecking = false;
 
   constructor(
     private readonly renderer: Renderer,
@@ -67,12 +71,54 @@ export class CameraRig {
   reset(state: ShipState): void {
     this.lagged.copy(state.quaternion);
     this.initialised = true;
+    this.wrecking = false;
+  }
+
+  /**
+   * After the ship is lost: an outside view that backs away from where it
+   * happened and drifts slowly round it, whichever view the pilot was in.
+   * @param floor a planet or moon the camera must stay above, if the ship went down on one
+   */
+  wreck(dt: number, state: ShipState, radius: number, floor: { center: Vector3; radius: number } | null): void {
+    const { camera } = this.renderer;
+    this.time += dt;
+    this.renderer.cockpitVisible = false;
+    const center = state.position;
+    if (!this.wrecking) {
+      this.wrecking = true;
+      this.wreckUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      this.wreckOffset.copy(camera.position).sub(center);
+      // From the cockpit there is no outside position to start from: take the chase one.
+      if (this.mode === 2 || this.wreckOffset.length() < radius * 1.5) {
+        this.wreckOffset.set(0, 0.34 * radius + 1.2, 1.75 * radius + 5).applyQuaternion(state.quaternion);
+      }
+    }
+    this.fov += (60 - this.fov) * damp(2, dt);
+    this.renderer.setFov(this.fov);
+    const length = this.wreckOffset.length();
+    const target = radius * 5 + 20;
+    this.wreckOffset.applyAxisAngle(this.wreckUp, dt * 0.16).setLength(length + (target - length) * damp(0.75, dt));
+    camera.position.copy(center).add(this.wreckOffset);
+    if (floor) {
+      const clearance = floor.radius + radius * 1.5 + 4;
+      const fromCore = tmp.subVectors(camera.position, floor.center);
+      if (fromCore.length() < clearance) camera.position.copy(floor.center).addScaledVector(fromCore.normalize(), clearance);
+    }
+    camera.up.copy(this.wreckUp);
+    camera.lookAt(center);
+    camera.up.copy(UP);
+    this.trauma = Math.max(0, this.trauma - dt * 1.1);
+    const shake = this.trauma * this.trauma;
+    const t = this.time * 38;
+    camera.rotateX((Math.sin(t * 1.7 + 1) + Math.sin(t * 3.1)) * 0.012 * shake);
+    camera.rotateY((Math.sin(t * 1.3) + Math.sin(t * 2.7)) * 0.012 * shake);
   }
 
   /** In-flight camera. */
   update(dt: number, state: ShipState, model: ShipModel, cruise: number, sunlight: number, input: FlightInput): void {
     const { camera } = this.renderer;
     this.time += dt;
+    this.wrecking = false;
     if (!this.initialised) this.reset(state);
     const cockpit = this.mode === 2;
     this.renderer.cockpitVisible = cockpit;
@@ -121,6 +167,7 @@ export class CameraRig {
   orbit(dt: number, center: Vector3, radius: number, auto: boolean): void {
     const { camera } = this.renderer;
     this.renderer.cockpitVisible = false;
+    this.wrecking = false;
     this.fov += (50 - this.fov) * damp(4, dt);
     this.renderer.setFov(this.fov);
     if (auto) this.orbitYaw += dt * 0.12;

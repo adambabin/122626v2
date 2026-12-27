@@ -98,6 +98,8 @@ export class Pirate implements Target {
   shieldMax: number;
   alive = true;
   boss: boolean;
+  /** Hull colour, which its wreckage keeps. */
+  readonly paint: number;
   /** Mission id this pirate belongs to, if it is a bounty mark. */
   bounty = '';
   mode: AiMode = 'approach';
@@ -111,6 +113,7 @@ export class Pirate implements Target {
 
   constructor(assets: ShipAssets, rng: Rng, boss: boolean, name: string, tier: number) {
     const config = randomPirateConfig(rng);
+    this.paint = config.primary;
     this.model = new ShipModel(assets, config, { singleGlow: true });
     const stats = computeStats(config, noUpgrades());
     // Pirates fly a touch slower than a stock player ship so skill wins.
@@ -398,7 +401,7 @@ export class Combat {
   }
 
   private destroyPirate(pirate: Pirate): void {
-    this.fx.explosion(pirate.position, pirate.radius * (pirate.boss ? 2.4 : 1.6), pirate.velocity);
+    this.fx.detonate(pirate.position, pirate.radius * (pirate.boss ? 1.3 : 0.8), pirate.velocity, pirate.boss ? 22 : 11, pirate.paint);
     this.events.onExplosion(pirate.position, pirate.boss);
     this.events.onPirateDestroyed(pirate);
     this.removePirate(pirate);

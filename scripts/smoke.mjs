@@ -252,6 +252,23 @@ try {
     expect(save.missions.length === 1, `expected 1 active contract, found ${save.missions.length}`);
   });
 
+  await step('loses the ship in a proper explosion and is issued a replacement', async () => {
+    await page.evaluate(() => window.vg18.debugDamage(99_999));
+    await until((s) => s.mode === 'dead', 'the ship survived');
+    // First it tumbles and burns; then it goes up and throws wreckage.
+    const start = Date.now();
+    let fx = await page.evaluate(() => window.vg18.debugFx());
+    while (fx.shards < 20 && Date.now() - start < 15_000) {
+      await wait(100);
+      fx = await page.evaluate(() => window.vg18.debugFx());
+    }
+    expect(fx.shards >= 20 && fx.particles > 40, `no wreckage after the ship went up (${JSON.stringify(fx)})`);
+    await page.screenshot({ path: `${shots}smoke-explosion.png` });
+    await page.locator('.overlay .pill.primary').first().waitFor({ timeout: 30_000 });
+    await tap('.overlay .pill.primary');
+    await until((s) => s.mode === 'docked' && s.hull === 100, 'no replacement ship was issued');
+  });
+
   const onlineErrors = errors.length;
 
   await step('reloads offline from the service worker cache', async () => {

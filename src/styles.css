@@ -284,6 +284,28 @@ button {
   justify-items: start;
 }
 
+/* The flash of the ship going up: the whole screen whites out, then clears. */
+#ui > .whiteout {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 50%, #fff 0%, #fff4e0 40%, #ffc890 100%);
+  opacity: 0;
+}
+
+#ui > .whiteout.on {
+  animation: whiteout 0.9s ease-out;
+}
+
+@keyframes whiteout {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
 /* A readout that has nothing to say is not on screen at all. */
 .hud .off,
 .hud.dash .nav-name,

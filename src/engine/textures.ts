@@ -170,3 +170,31 @@ export function ringTexture(seed: number, color: number, opacity: number): Textu
   tex.needsUpdate = true;
   return tex;
 }
+
+/**
+ * A soft bright ring on black, for shockwaves. Drawn additively, so only the
+ * red channel carries anything: thin and sharp on the outside, feathered
+ * toward the centre, the way an expanding shell of gas looks edge-on.
+ */
+export function shockTexture(size = 128): Texture {
+  const data = new Uint8Array(size * size * 4);
+  const half = size / 2;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x + 0.5 - half, y + 0.5 - half) / half;
+      const outer = Math.max(0, 1 - Math.abs(r - 0.86) / 0.06);
+      const inner = r < 0.86 ? Math.max(0, (r - 0.45) / 0.41) ** 3 * 0.35 : 0;
+      const v = Math.min(255, Math.round((outer * outer + inner) * 255));
+      const i = (y * size + x) * 4;
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = v;
+      data[i + 3] = 255;
+    }
+  }
+  const texture = new DataTexture(data, size, size, RGBAFormat);
+  texture.magFilter = LinearFilter;
+  texture.minFilter = LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}

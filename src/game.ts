@@ -45,6 +45,12 @@ const BOOST_DRAIN = 24;
 const SHIELD_DELAY = 4;
 const AUTOSAVE_SECONDS = 15;
 const VIEW_SHIFT = 0.26;
+/** From the hull failing to the ship going up: long enough to see it tumble, short enough not to drag. */
+const DEATH_FUSE = 0.7;
+/** Smaller blasts along the hull before the big one. */
+const DEATH_POPS = 3;
+/** From the hull failing to the "ship lost" screen. */
+const DEATH_SECONDS = 4.2;
 
 class Player implements PlayerCombatant {
   readonly state = new ShipState();
@@ -155,6 +161,17 @@ export class Game {
   private saveTimer = 0;
   private encounterTimer = 20;
   private deathTimer = 0;
+  /** Seconds since the hull failed; drives the break-up sequence. */
+  private deathClock = 0;
+  private deathStage = 0;
+  private readonly deathSpin = new Vector3();
+  /** The surface the ship went down on, if it crashed rather than being shot. */
+  private readonly crashNormal = new Vector3();
+  private crashed = false;
+  private crashFloor: Sphere | null = null;
+  /** Whether the ship that is now blowing up was lost to a crash. */
+  private crashDeath = false;
+  private whiteout!: HTMLElement;
   private heat = 0;
   private warnTimer = 0;
   private orbitDragged = 0;
@@ -288,6 +305,8 @@ export class Game {
 
     // UI.
     this.ui.appendChild(el('div', 'vignette'));
+    this.whiteout = el('div', 'whiteout');
+    this.ui.appendChild(this.whiteout);
     this.hud = new Hud(this.ui);
     this.input = new Input(this.ui, this.save.settings);
     this.buildMenus();
@@ -796,7 +815,9 @@ export class Game {
     p.model.group.position.copy(state.position);
     p.model.group.quaternion.copy(state.quaternion);
 
-    if ((this.mode === 'flight' || this.mode === 'dead') && !this.shipView) {
+    if (this.mode === 'dead') {
+      this.cameraRig.wreck(cameraDt, state, p.model.geo.radius, this.crashFloor);
+    } else if (this.mode === 'flight' && !this.shipView) {
       this.cameraRig.update(dt, state, p.model, cruise, this.sunlight, this.input.flight);
     } else {
       this.cameraRig.orbit(cameraDt, state.position, p.model.geo.radius, this.orbitDragged <= 0);
@@ -1043,9 +1064,11 @@ export class Game {
       state.dropCruise();
       this.cruiseOn = false;
       if (impact > 25) {
-        this.damagePlayer((impact - 25) * 0.4, null);
         this.audio.bump(Math.min(1, impact / 300));
-        this.fx.spark(pos, 0xffc080, 3);
+        this.fx.impact(tmpB.copy(pos).addScaledVector(normal, -p.radius * 0.7), normal, Math.min(9, 2 + impact / 40), state.velocity);
+        this.crash(normal, body);
+        this.damagePlayer((impact - 25) * 0.4, null);
+        this.crashed = false;
       }
     }
     // Stellar heat.
@@ -1064,9 +1087,11 @@ export class Game {
       state.dropCruise();
       this.cruiseOn = false;
       if (impact > 15) {
-        this.damagePlayer((impact - 15) * 0.3, null);
         this.audio.bump(Math.min(1, impact / 300));
-        this.fx.spark(tmpB.copy(pos).addScaledVector(normal, -p.radius), 0xd0b090, 2.5);
+        this.fx.impact(tmpB.copy(pos).addScaledVector(normal, -p.radius * 0.7), normal, Math.min(8, 2 + impact / 40), state.velocity);
+        this.crash(normal, null);
+        this.damagePlayer((impact - 15) * 0.3, null);
+        this.crashed = false;
       }
     }
 
@@ -1091,9 +1116,19 @@ export class Game {
     p.state.dropCruise();
     this.cruiseOn = false;
     if (impact > 30) {
-      this.damagePlayer((impact - 30) * 0.3, null);
       this.audio.bump(Math.min(1, impact / 300));
+      this.fx.impact(tmpB.copy(pos).addScaledVector(normal, -p.radius * 0.7), normal, Math.min(8, 2 + impact / 40), p.state.velocity);
+      this.crash(normal, null);
+      this.damagePlayer((impact - 30) * 0.3, null);
+      this.crashed = false;
     }
+  }
+
+  /** Notes what the ship has just hit, in case the damage that follows is the end of it. */
+  private crash(normal: Vector3, floor: Sphere | null): void {
+    this.crashNormal.copy(normal);
+    this.crashFloor = floor;
+    this.crashed = true;
   }
 
   private damagePlayer(amount: number, _from: Vector3 | null, silent = false): void {
@@ -1115,18 +1150,30 @@ export class Game {
     if (p.hull <= 0) this.die();
   }
 
+  /**
+   * The hull has failed. The ship does not simply vanish: it tumbles and
+   * breaks up for a moment (updateDead), then goes up.
+   */
   private die(): void {
     const p = this.player;
     p.alive = false;
     p.hull = 0;
     this.mode = 'dead';
-    this.deathTimer = 2.2;
-    this.fx.explosion(p.state.position, 22, p.state.velocity);
-    this.audio.explosion(true);
+    this.deathTimer = DEATH_SECONDS;
+    this.deathClock = 0;
+    this.deathStage = 0;
+    this.crashDeath = this.crashed;
+    if (!this.crashed) this.crashFloor = null;
+    const rng = this.rng;
+    this.deathSpin.set(rng.range(-1, 1), rng.range(-1, 1), rng.range(-1, 1)).normalize().multiplyScalar(rng.range(2.2, 3.6));
+    this.fx.pop(p.state.position, p.radius * 0.8, p.state.velocity);
+    this.audio.shipLost(DEATH_FUSE);
     this.audio.engine(0, 0, 0, false);
+    this.audio.setInterior(false);
     this.cameraRig.shake(1);
-    p.model.group.visible = false;
-    p.state.velocity.multiplyScalar(0.2);
+    p.model.setExteriorVisible(true);
+    p.model.setThrust(0, this.time);
+    p.state.velocity.multiplyScalar(this.crashed ? 0.5 : 0.35);
     p.state.dropCruise();
     this.cruiseOn = false;
     this.hud.setVisible(false);
@@ -1136,7 +1183,30 @@ export class Game {
 
   private updateDead(dt: number): void {
     const p = this.player;
-    p.state.position.addScaledVector(p.state.velocity, dt);
+    const state = p.state;
+    state.position.addScaledVector(state.velocity, dt);
+    this.deathClock += dt;
+    if (this.deathStage < DEATH_POPS) {
+      // Still in one piece, just: out of control, with fires breaking out along the hull.
+      const spin = this.deathSpin.length() * dt;
+      state.quaternion.multiply(tmpQ.setFromAxisAngle(tmpA.copy(this.deathSpin).normalize(), spin)).normalize();
+      if (this.deathClock >= ((this.deathStage + 1) * DEATH_FUSE) / (DEATH_POPS + 1)) {
+        this.deathStage++;
+        const rng = this.rng;
+        const at = tmpA.set(rng.range(-0.5, 0.5), rng.range(-0.2, 0.3), rng.range(-0.8, 0.8)).multiplyScalar(p.radius).applyQuaternion(state.quaternion).add(state.position);
+        this.fx.pop(at, p.radius * 0.6, state.velocity);
+        this.cameraRig.shake(0.5);
+      }
+    } else if (this.deathStage === DEATH_POPS && this.deathClock >= DEATH_FUSE) {
+      this.deathStage++;
+      this.fx.detonate(state.position, p.radius, state.velocity, 30, this.save.ship.primary, this.crashDeath ? this.crashNormal : undefined);
+      p.model.group.visible = false;
+      this.cameraRig.shake(1);
+      // Restart the CSS animation: the screen whites out and clears.
+      this.whiteout.classList.remove('on');
+      void this.whiteout.offsetWidth;
+      this.whiteout.classList.add('on');
+    }
     this.combat.update(dt, p);
     if (this.deathTimer <= 0) return;
     this.deathTimer -= dt;
@@ -1578,6 +1648,11 @@ export class Game {
   }
 
   /** What the sound mixer is putting out right now. */
+  /** How many particles, pieces of wreckage and flashes are in flight. */
+  debugFx(): { particles: number; shards: number; flares: number } {
+    return this.fx.counts;
+  }
+
   debugAudio(): { state: string; rms: number; above250: number; ready: boolean; muted: boolean } {
     return { ...this.audio.debugLevel(), ready: this.audio.ready, muted: this.audio.isMuted };
   }

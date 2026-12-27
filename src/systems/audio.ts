@@ -414,6 +414,38 @@ export class Audio {
     this.tone('sine', big ? 180 : 240, 60, big ? 0.9 : 0.5, volume * 0.8, 0, true);
   }
 
+  /**
+   * The player's ship going up: a crack as the hull fails, pops as it breaks
+   * up, then the detonation and a long tail of crackle. Timed to match the
+   * sequence the game plays (see Game.die).
+   * @param fuse seconds from the first crack to the detonation
+   */
+  shipLost(fuse: number): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== 'running') return;
+    this.burst(0.3, 0.7, 6000, 700);
+    this.tone('square', 520, 110, 0.28, 0.3, 0, true);
+    for (let i = 1; i <= 3; i++) {
+      const at = (fuse * i) / 4;
+      this.burst(0.22, 0.45, 3600, 500, 'lowpass', at);
+      this.tone('sine', 420 - i * 40, 150, 0.2, 0.25, at, true);
+    }
+    // The detonation: a wide-band blast, a body that a phone speaker can carry, and a low end for headphones.
+    this.burst(2.6, 1, 5200, 140, 'lowpass', fuse);
+    this.burst(1.1, 0.6, 1400, 320, 'bandpass', fuse);
+    this.tone('triangle', 620, 150, 0.9, 0.5, fuse, true);
+    this.tone('sine', 190, 42, 1.6, 0.7, fuse, true);
+    // Wreckage ticking and spitting as it cools.
+    for (let i = 0; i < 12; i++) {
+      this.burst(0.05 + Math.random() * 0.08, 0.1 + Math.random() * 0.16, 5000 + Math.random() * 3000, 1800, 'bandpass', fuse + 0.5 + Math.random() * 2.2);
+    }
+    // Everything else falls away for a moment, as if deafened by it.
+    const t = ctx.currentTime + fuse;
+    this.musicBus.gain.cancelScheduledValues(t);
+    this.musicBus.gain.setTargetAtTime(this.musicVolume * 0.25, t, 0.08);
+    this.musicBus.gain.setTargetAtTime(this.musicVolume * 0.9, t + 2.6, 0.9);
+  }
+
   hit(shield: boolean): void {
     if (shield) {
       this.tone('sine', 900, 300, 0.18, 0.18);
