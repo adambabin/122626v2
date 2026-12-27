@@ -11,7 +11,9 @@ import {
   type ShipStats,
   type Slot,
 } from '../ship/parts';
+import { STAT_ROWS, statChanges } from '../ship/compare';
 import { buyPrice, cargoUsed, COMMODITIES, marketBias, sellPrice } from '../systems/economy';
+import { buildLogbook } from '../systems/logbook';
 import { generateBoard, MAX_ACTIVE_MISSIONS, missionCargo, type Mission } from '../systems/missions';
 import {
   abandonMission,
@@ -57,7 +59,7 @@ export interface StationHost {
   sound(kind: 'click' | 'buy' | 'deny'): void;
 }
 
-type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'upgrades';
+type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'upgrades' | 'log';
 /** Tab, label, and whether it is offered docked / in flight. */
 const TABS: readonly [Tab, string, boolean, boolean][] = [
   ['overview', 'Overview', false, true],
@@ -65,6 +67,7 @@ const TABS: readonly [Tab, string, boolean, boolean][] = [
   ['market', 'Market', true, false],
   ['shipyard', 'Shipyard', true, true],
   ['upgrades', 'Upgrades', true, true],
+  ['log', 'Log', true, true],
 ];
 
 export class StationScreen {
@@ -171,6 +174,7 @@ export class StationScreen {
     else if (this.tab === 'contracts' && station) this.renderContracts(station);
     else if (this.tab === 'market' && station) this.renderMarket(station);
     else if (this.tab === 'shipyard') this.renderShipyard();
+    else if (this.tab === 'log') this.renderLog();
     else this.renderUpgrades();
     this.body.scrollTop = scroll;
   }
@@ -217,6 +221,72 @@ export class StationScreen {
       body.appendChild(row);
     }
     body.appendChild(el('p', 'muted', 'Repairs, missiles, trading and new contracts are at stations.'));
+  }
+
+  // --- Logbook ---------------------------------------------------------------
+
+  private renderLog(): void {
+    const log = buildLogbook(this.host.save());
+    const body = this.body;
+
+    const grid = el('div', 'stats');
+    const cell = (label: string, value: string) => {
+      const c = el('div');
+      add(c, el('b', '', value), label);
+      grid.appendChild(c);
+    };
+    cell('Places found', `${log.found}/${log.total}`);
+    cell('Contracts', `${log.contracts}`);
+    cell('Kills', `${log.kills}`);
+    cell('Flight time', log.flown < 3600 ? duration(log.flown) : `${Math.floor(log.flown / 3600)}h ${Math.floor((log.flown % 3600) / 60)}m`);
+    body.appendChild(grid);
+
+    body.appendChild(el('h3', '', 'Who is out there'));
+    for (const faction of log.factions) {
+      if (!faction.met) continue;
+      const row = el('div', 'row');
+      const text = el('div', 'grow');
+      add(text, el('div', 'name', faction.name), el('div', 'desc', faction.blurb), el('div', 'desc tip', faction.tip));
+      const facts = [`Ships: ${faction.ships.join(', ')}`];
+      if (faction.haunts.length) facts.push(`Seen around ${faction.haunts.join(', ')}`);
+      add(text, el('div', 'desc', facts.join(' · ')));
+      add(row, text, el('div', 'price', `${faction.kills} ${faction.kills === 1 ? 'kill' : 'kills'}`));
+      body.appendChild(row);
+    }
+    // The ones not yet met stay a single line: no names, no spoilers.
+    const unmet = log.factions.filter((faction) => !faction.met).length;
+    if (unmet === log.factions.length) body.appendChild(el('p', 'muted', 'Nobody yet. Leave the station lanes and you will not be alone for long.'));
+    else if (unmet > 0) body.appendChild(el('p', 'muted', `${unmet} more ${unmet === 1 ? 'contact' : 'contacts'} not yet met. Other pilots tell stories.`));
+
+    body.appendChild(el('h3', '', 'Race records'));
+    for (const race of log.races) {
+      const row = el('div', `row ${race.known ? '' : 'unknown'}`);
+      const text = el('div', 'grow');
+      if (!race.known) {
+        add(text, el('div', 'name', 'Undiscovered course'), el('div', 'desc', 'Find its start gate to race it.'));
+        row.appendChild(text);
+      } else {
+        const name = el('div', 'name', race.name);
+        if (race.medal !== 'none') add(name, ' ', el('span', `tag medal ${race.medal}`, race.medal));
+        const goal = race.next ? `${race.next.medal[0]!.toUpperCase()}${race.next.medal.slice(1)} needs ${duration(race.next.time)}` : 'Nothing left to beat but yourself.';
+        add(text, name, el('div', 'desc', race.best === null ? `Not flown yet. ${goal}` : goal));
+        add(row, text, el('div', 'price', race.best === null ? '—' : `${race.best.toFixed(1)}s`));
+      }
+      body.appendChild(row);
+    }
+
+    for (const group of log.groups) {
+      body.appendChild(el('h3', '', `${group.title} ${group.found.length}/${group.total}`));
+      for (const place of group.found) {
+        const row = el('div', 'row');
+        const text = el('div', 'grow');
+        add(text, el('div', 'name', place.name), el('div', 'desc', place.blurb));
+        row.appendChild(text);
+        body.appendChild(row);
+      }
+      const missing = group.total - group.found.length;
+      if (missing > 0) body.appendChild(el('p', 'muted', `${missing} still to find.`));
+    }
   }
 
   // --- Contracts -------------------------------------------------------------
@@ -318,15 +388,17 @@ export class StationScreen {
       add(c, el('b', '', value), label);
       grid.appendChild(c);
     };
-    cell('Top speed', `${Math.round(stats.maxSpeed)}`);
-    cell('Thrust', `${Math.round(stats.accel)}`);
-    cell('Agility', `${Math.round(stats.pitchRate * 80)}`);
-    cell('Firepower', `${Math.round(stats.laserDamage * 10) / 10}`);
-    cell('Shield', `${Math.round(stats.shield)}`);
-    cell('Hull', `${Math.round(stats.hull)}`);
-    cell('Power', `${Math.round(stats.energy)}`);
-    cell('Cargo', `${stats.cargo}`);
+    for (const row of STAT_ROWS) if (!row.hidden) cell(row.label, `${row.value(stats)}`);
     return grid;
+  }
+
+  /** What fitting or buying something would do to the ship, as green and red figures. */
+  private changeLine(to: ShipStats): HTMLElement | null {
+    const changes = statChanges(this.host.stats(), to);
+    if (changes.length === 0) return null;
+    const line = el('div', 'deltas');
+    for (const change of changes) add(line, el('span', `delta ${change.better ? 'up' : 'down'}`, `${change.label} ${change.text}`));
+    return line;
   }
 
   private renderShipyard(): void {
@@ -353,6 +425,10 @@ export class StationScreen {
       const name = el('div', 'name', part.name);
       if (fitted) add(name, ' ', el('span', 'tag on', 'Fitted'));
       add(text, name, el('div', 'desc', part.blurb));
+      // Compared with what is fitted now, so the choice is made on numbers and not on a blurb.
+      const changes = fitted ? null : this.changeLine(computeStats({ ...save.ship, [this.slot]: part.id }, save.upgrades));
+      if (changes) text.appendChild(changes);
+      else if (!fitted) text.appendChild(el('div', 'deltas', 'Handles the same as the part fitted now.'));
       row.appendChild(text);
       if (!owned) {
         row.appendChild(el('div', 'price', credits(part.price)));
@@ -420,6 +496,10 @@ export class StationScreen {
       const name = el('div', 'name', upgrade.name);
       add(name, ' ', el('span', 'pips', '●'.repeat(level) + '○'.repeat(MAX_UPGRADE - level)));
       add(text, name, el('div', 'desc', upgrade.blurb));
+      if (level < MAX_UPGRADE) {
+        const next = this.changeLine(computeStats(save.ship, { ...save.upgrades, [upgrade.id]: level + 1 }));
+        if (next) text.appendChild(next);
+      }
       row.appendChild(text);
       if (level < MAX_UPGRADE) {
         const price = upgradePrice(upgrade.id, level);

@@ -23,7 +23,7 @@ For full screen, tap **Share → Add to Home Screen** and start it from the icon
 | Missile, target (above them) | Only on screen while hostiles are near. Homing missile at the locked target; cycle targets. |
 | Cruise (bottom centre) | Cruise drive for crossing the system. Set a course on the map and it steers itself and drops out on arrival. |
 | Dock | Appears anywhere near a station (about 4 km). One tap and the autopilot flies the ship round to the port and in; brake cancels. Touching a station gently docks too. |
-| Ship (top right) | Your ship: parts, upgrades and paint, without docking. Repairs, missiles and trading stay station services. |
+| Ship (top right) | Your ship: parts, upgrades and paint, without docking. Every part and upgrade shows what it would change before you pay. The Log tab keeps places found, factions met and how to fight them, and race records. Repairs, missiles and trading stay station services. |
 | View | Chase, wide, or the cockpit, where the readouts move onto the dashboard |
 | Map | System map. Close it with the cross, "Back to flight", or by setting a course. |
 | Pause | Resume with the big button, the cross, or a tap outside the sheet |

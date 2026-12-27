@@ -197,7 +197,18 @@ try {
     for (const tab of ['shipyard', 'upgrades', 'overview']) {
       await tap(`.tab[data-tab="${tab}"]`);
       await wait(150);
+      // Every part and upgrade on offer says what it would change, before any money moves.
+      if (tab !== 'overview') {
+        const shown = await page.locator('.panel-body .delta').count();
+        expect(shown >= 4, `the ${tab} tab should show what each choice changes (found ${shown})`);
+      }
     }
+    await tap('.tab[data-tab="log"]');
+    await wait(150);
+    const logText = await page.locator('.panel-body').innerText();
+    expect(/Places found/i.test(logText) && /Who is out there/i.test(logText) && /Race records/i.test(logText), 'the logbook should list places, factions and race records');
+    await page.screenshot({ path: `${shots}smoke-log.png` });
+    await tap('.tab[data-tab="overview"]');
     expect(await page.locator('.tab[data-tab="market"]').isHidden(), 'the market should only be offered when docked');
     await page.screenshot({ path: `${shots}smoke-ship.png` });
     await tap('.float-action:has-text("Back to flight")');

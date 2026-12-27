@@ -1372,6 +1372,48 @@ p {
   font-size: calc(var(--u) * 1.6);
 }
 
+.row.unknown .name {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.row .desc.tip {
+  color: var(--ink);
+}
+
+.tag.medal.gold {
+  color: #ffd76a;
+  border-color: rgba(255, 215, 106, 0.6);
+}
+
+.tag.medal.silver {
+  color: #d5dde6;
+  border-color: rgba(213, 221, 230, 0.55);
+}
+
+.tag.medal.bronze {
+  color: #e0975c;
+  border-color: rgba(224, 151, 92, 0.6);
+}
+
+.deltas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--u) * 0.5) calc(var(--u) * 1.4);
+  margin-top: calc(var(--u) * 0.6);
+  font-size: calc(var(--u) * 1.4);
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.delta.up {
+  color: var(--accent-2);
+}
+
+.delta.down {
+  color: var(--danger);
+}
+
 .pips {
   letter-spacing: 3px;
   color: var(--accent);
