@@ -3,6 +3,7 @@ import type { FlightInput } from '../ship/flight';
 import { icon, type IconName } from '../ui/icons';
 import type { Settings } from './save';
 import { PadReader, pickPad, type PadFrame } from './gamepad';
+import { typing } from '../ui/dom';
 
 /**
  * Player input: on-screen touch controls (the default on iPhone), optional
@@ -323,6 +324,8 @@ export class Input {
   private bindKeyboard(): void {
     const taps: Record<string, Action> = { KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist', KeyU: 'ship' };
     window.addEventListener('keydown', (event) => {
+      // Letters typed into the ship's name are not flight commands.
+      if (typing(event)) return;
       if (event.repeat || event.metaKey || event.ctrlKey) return;
       this.keys.add(event.code);
       const action = taps[event.code];

@@ -356,6 +356,36 @@ try {
     await page.evaluate(() => { delete navigator.getGamepads; });
   });
 
+  await step('paints a pattern on the hull and names the ship', async () => {
+    await page.keyboard.press('u');
+    await until((s) => s.shipView, 'the ship screen did not open');
+    await page.locator('.tab[data-tab="shipyard"]').click();
+    const hull = () => page.evaluate(() => window.vg18.player.model.geo.hull.getAttribute('position').count);
+    const plain = await hull();
+    await page.locator('.seg.patterns button', { hasText: 'Bands' }).click();
+    await until((s) => s.pattern === 'bands', 'the pattern was not applied');
+    expect((await hull()) > plain, 'the banded hull should have been rebuilt with its paint lines cut in');
+
+    // Typing a name must not fly the ship: "m" would otherwise open the map and "p" pause.
+    const field = page.locator('.name-field');
+    await field.click();
+    await page.keyboard.type('  camp <Mop>  ');
+    await page.keyboard.press('Enter');
+    await until((s) => s.shipName === 'camp Mop', 'the name was not kept, or not cleaned');
+    const typed = await state();
+    expect(!typed.map && typed.shipView, 'typing a name should not trigger flight keys');
+    expect((await page.locator('.overlay.clear:not([hidden]) .panel-head h2').first().innerText()).toLowerCase() === 'camp mop', 'the ship screen should carry the name');
+    await page.locator('.naming .pill', { hasText: 'Suggest' }).click();
+    await until((s) => s.shipName !== 'camp Mop' && s.shipName.length > 5, 'no name was suggested');
+
+    // It all survives a save.
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find((key) => key.includes('vg18')))));
+    expect(saved.ship.pattern === 'bands' && saved.shipName.length > 5, `pattern and name should be saved: ${saved.ship.pattern} / ${saved.shipName}`);
+    await page.locator('.seg.patterns button', { hasText: 'Plain' }).click();
+    await page.keyboard.press('Escape');
+    await until((s) => !s.shipView && !s.paused, 'the ship screen did not close');
+  });
+
   await step('takes a photo: free camera, pinch to zoom, a real picture', async () => {
     await page.locator('.btn-pause').tap();
     await page.locator('.tile', { hasText: 'Photo' }).tap();

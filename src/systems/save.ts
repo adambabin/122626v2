@@ -1,4 +1,5 @@
 import type { QualityLevel } from '../engine/quality';
+import { cleanShipName } from '../ship/livery';
 import { DEFAULT_SHIP, MAX_UPGRADE, noUpgrades, PARTS, SLOTS, UPGRADES, validConfig, type ShipConfig, type Upgrades } from '../ship/parts';
 import { navPoints, STATIONS } from '../world/data';
 import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
@@ -48,6 +49,8 @@ export interface SaveData {
   version: number;
   credits: number;
   ship: ShipConfig;
+  /** What the pilot calls the ship; empty until they name it. */
+  shipName: string;
   ownedParts: string[];
   upgrades: Upgrades;
   cargo: Record<string, number>;
@@ -104,6 +107,7 @@ export function defaultSave(): SaveData {
     version: SAVE_VERSION,
     credits: 2500,
     ship: { ...DEFAULT_SHIP },
+    shipName: '',
     // Everything free, plus whatever the starter ship is built from.
     ownedParts: [...new Set([...PARTS.filter((p) => p.price === 0).map((p) => p.id), ...SLOTS.map((slot) => DEFAULT_SHIP[slot])])],
     upgrades: noUpgrades(),
@@ -161,6 +165,7 @@ export function sanitizeSave(raw: unknown): SaveData {
   const save: SaveData = { ...base };
   save.credits = Math.round(num(r.credits, base.credits, 0, 1e9));
   save.ship = validConfig(r.ship as Partial<ShipConfig> | undefined);
+  save.shipName = cleanShipName(r.shipName);
   save.ownedParts = [...new Set([...base.ownedParts, ...stringList(r.ownedParts, (id) => partIds.has(id))])];
   // A ship can only fly parts the pilot owns.
   for (const slot of SLOTS) {

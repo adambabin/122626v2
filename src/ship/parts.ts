@@ -1,3 +1,4 @@
+import { patternById, type PatternId } from './livery';
 /**
  * The modular ship catalogue: every part a pilot can bolt on, what it costs
  * and how it changes the way the ship flies. Pure data + maths, no rendering.
@@ -88,6 +89,8 @@ export interface ShipConfig {
   primary: number;
   secondary: number;
   glow: number;
+  /** Where the accent colour goes on the fuselage. Absent on ships that never had one: plain. */
+  pattern?: PatternId;
 }
 
 export const DEFAULT_SHIP: Readonly<ShipConfig> = {
@@ -99,6 +102,7 @@ export const DEFAULT_SHIP: Readonly<ShipConfig> = {
   primary: 0xd9dde2,
   secondary: 0xc8452c,
   glow: 0x58c8ff,
+  pattern: 'plain',
 };
 
 export const PAINTS: readonly { name: string; color: number }[] = [
@@ -233,5 +237,6 @@ export function validConfig(raw: Partial<ShipConfig> | undefined): ShipConfig {
     const value = raw[key];
     if (typeof value === 'number' && Number.isFinite(value)) config[key] = value & 0xffffff;
   }
+  config.pattern = patternById(raw.pattern).id;
   return config;
 }

@@ -9,6 +9,7 @@ import {
 } from 'three';
 import { mergeGeometries, toCreasedNormals } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { ShipConfig } from './parts';
+import { accentAt, patternById, patternCuts, PATTERNS, type PatternDef } from './livery';
 
 /**
  * Procedural ship modelling. Every part is built from a handful of lofted
@@ -222,6 +223,8 @@ export class Builder {
     readonly primary: Color,
     readonly secondary: Color,
     readonly glow: Color,
+    /** Where the accent colour goes on the fuselage, beyond what each part paints anyway. */
+    readonly pattern: PatternDef = PATTERNS[0]!,
   ) {}
 
   add(geometry: BufferGeometry, color: Color, layer: Layer = 'hull', crease = 0.75): void {
@@ -244,7 +247,8 @@ export class Builder {
   }
 
   /** Lofted fuselage section; consecutive stations sharing a colour merge into one skin. */
-  tube(stations: { z: number; rx: number; ry: number; cy?: number; color?: Color }[], n: number, exp: number, capStart = true, capEnd = true): void {
+  tube(sections: { z: number; rx: number; ry: number; cy?: number; color?: Color }[], n: number, exp: number, capStart = true, capEnd = true): void {
+    const stations = this.painted(sections);
     const loops = stations.map((s) => ring(s.z, s.rx, s.ry, n, exp, s.cy ?? 0));
     let start = 0;
     while (start < stations.length - 1) {
@@ -256,6 +260,36 @@ export class Builder {
       this.add(loft(loops.slice(start, end + 1), first && capStart, last && capEnd), color);
       start = end;
     }
+  }
+
+  /**
+   * Applies the livery pattern to a fuselage: a new section is cut in
+   * wherever the paint changes, on the straight line between its neighbours
+   * so the shape is untouched, and each stretch the part left in hull colour
+   * takes the accent where the pattern says so.
+   */
+  private painted(sections: { z: number; rx: number; ry: number; cy?: number; color?: Color }[]): { z: number; rx: number; ry: number; cy?: number; color?: Color }[] {
+    const cuts = patternCuts(this.pattern);
+    if (!cuts.length) return sections;
+    const out: { z: number; rx: number; ry: number; cy?: number; color?: Color }[] = [];
+    for (let i = 0; i < sections.length; i++) {
+      const a = sections[i]!;
+      out.push({ ...a });
+      const b = sections[i + 1];
+      if (!b || !(b.z > a.z)) continue;
+      for (const cut of cuts) {
+        // Too close to an existing section to be worth a sliver of skin.
+        if (cut <= a.z + 0.05 || cut >= b.z - 0.05) continue;
+        const t = (cut - a.z) / (b.z - a.z);
+        out.push({ z: cut, rx: a.rx + (b.rx - a.rx) * t, ry: a.ry + (b.ry - a.ry) * t, cy: (a.cy ?? 0) + ((b.cy ?? 0) - (a.cy ?? 0)) * t, color: a.color });
+      }
+    }
+    // A section's colour covers the skin from it to the next one: judge that stretch by its middle.
+    for (let i = 0; i < out.length - 1; i++) {
+      const section = out[i]!;
+      if (!section.color && accentAt(this.pattern, (section.z + out[i + 1]!.z) / 2)) section.color = this.secondary;
+    }
+    return out;
   }
 
   nozzle(x: number, y: number, z: number, r: number): void {
@@ -671,7 +705,7 @@ function buildTail(b: Builder, id: string, body: BodyInfo): void {
 }
 
 export function buildShipGeometry(config: ShipConfig): ShipGeometry {
-  const builder = new Builder(new Color(config.primary), new Color(config.secondary), new Color(config.glow));
+  const builder = new Builder(new Color(config.primary), new Color(config.secondary), new Color(config.glow), patternById(config.pattern));
   const body = buildBody(builder, config.body);
   buildNose(builder, config.nose, body);
   buildWings(builder, config.wings, body);

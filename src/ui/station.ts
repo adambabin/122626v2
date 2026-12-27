@@ -35,6 +35,8 @@ import {
 } from '../systems/progress';
 import { MAX_MISSILES, type SaveData } from '../systems/save';
 import { navPointById, STATIONS, type StationDef } from '../world/data';
+import { cleanShipName, NAME_MAX, patternById, PATTERNS, randomShipName } from '../ship/livery';
+import { Rng } from '../engine/rng';
 import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
 
 /**
@@ -86,6 +88,8 @@ export class StationScreen {
   private slot: Slot = 'nose';
   private lot = 1;
   private notes: string[] = [];
+  /** For suggesting ship names: seeded from the clock, since nothing rides on it. */
+  private readonly rng = new Rng(Date.now() & 0xffff);
   private readonly closeButton: HTMLButtonElement;
   private readonly launchButton: HTMLButtonElement;
   private readonly backButton: HTMLButtonElement;
@@ -144,7 +148,7 @@ export class StationScreen {
     this.station = null;
     this.notes = [];
     this.tab = this.shipTab;
-    this.title.textContent = 'Your ship';
+    this.title.textContent = this.host.save().shipName || 'Your ship';
     this.present();
   }
 
@@ -512,7 +516,61 @@ export class StationScreen {
     };
     swatches('Hull paint', 'primary', PAINTS);
     swatches('Accent paint', 'secondary', PAINTS);
+
+    // Where the accent colour goes on the fuselage.
+    body.appendChild(el('h3', '', 'Pattern'));
+    const patterns = el('div', 'seg patterns');
+    for (const pattern of PATTERNS) {
+      const b = button(patternById(save.ship.pattern).id === pattern.id ? 'on' : '', pattern.name, () => {
+        save.ship.pattern = pattern.id;
+        this.host.sound('click');
+        this.host.shipChanged();
+        this.host.changed();
+        this.render();
+      });
+      b.setAttribute('aria-label', `Pattern: ${pattern.name}`);
+      patterns.appendChild(b);
+    }
+    body.appendChild(patterns);
+
     swatches('Engine glow', 'glow', GLOWS);
+
+    // A name, typed or drawn from a hat.
+    body.appendChild(el('h3', '', 'Name'));
+    const naming = el('div', 'naming');
+    const field = el('input', 'name-field');
+    field.type = 'text';
+    field.maxLength = NAME_MAX;
+    field.placeholder = 'Name your ship';
+    field.value = save.shipName;
+    field.autocomplete = 'off';
+    field.spellcheck = false;
+    field.enterKeyHint = 'done';
+    field.setAttribute('aria-label', 'Ship name');
+    const keep = () => {
+      const name = cleanShipName(field.value);
+      field.value = name;
+      if (name === save.shipName) return;
+      save.shipName = name;
+      if (!this.station) this.title.textContent = name || 'Your ship';
+      this.host.changed();
+    };
+    field.addEventListener('change', keep);
+    field.addEventListener('blur', () => {
+      keep();
+      // iOS can leave the page scrolled up after the keyboard goes away.
+      window.scrollTo(0, 0);
+    });
+    field.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') field.blur();
+    });
+    const roll = button('pill small', 'Suggest', () => {
+      this.host.sound('click');
+      field.value = randomShipName(this.rng);
+      keep();
+    });
+    add(naming, field, roll);
+    body.appendChild(naming);
   }
 
   private equip(partId: string): 'ok' | 'unowned' | 'cargo' {

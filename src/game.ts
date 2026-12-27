@@ -44,6 +44,7 @@ import { Sky } from './world/sky';
 import { Stations, type Station } from './world/stations';
 import { Sun } from './world/sun';
 import { Traffic } from './world/traffic';
+import { typing } from './ui/dom';
 
 /**
  * The game: owns every system, runs the frame loop and holds the small state
@@ -495,6 +496,11 @@ export class Game {
     // Keys that close things. Flight keys are handled by Input, but that only
     // runs while flying, and a menu must never need the mouse to get out of.
     window.addEventListener('keydown', (event) => {
+      // Typing the ship's name: Escape leaves the text box, and nothing else is a command.
+      if (typing(event)) {
+        if (event.code === 'Escape') (event.target as HTMLElement).blur();
+        return;
+      }
       if (event.repeat || event.metaKey || event.ctrlKey) return;
       const code = event.code;
       if (code === 'Escape') {
@@ -1698,7 +1704,7 @@ export class Game {
         const reward = rescueReward(this.eventTier);
         save.credits += reward;
         this.eventProps.depart();
-        this.hud.toast(`The freighter is safe and under way · +${credits(reward)}`, 'good', 4500);
+        this.hud.toast(`The freighter is safe and under way${save.shipName ? `. Its captain thanks the ${save.shipName}` : ''} · +${credits(reward)}`, 'good', 4500);
         // The nearest station hears who saved its freighter.
         let nearest = this.stations.list[0]!;
         for (const station of this.stations.list) if (station.position.distanceToSquared(pos) < nearest.position.distanceToSquared(pos)) nearest = station;
@@ -1935,6 +1941,8 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      shipName: this.save.shipName,
+      pattern: this.save.ship.pattern ?? 'plain',
       pressure: { ...this.save.pressure },
       wanted: wantedBoard(this.save.wantedTaken).map((w) => `${w.index}:${w.name}:${w.haunt}`),
       wantedTaken: this.save.wantedTaken.length,

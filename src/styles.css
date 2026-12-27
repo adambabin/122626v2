@@ -1822,3 +1822,49 @@ input[type='range']::-webkit-slider-thumb {
   margin: calc(var(--u) * 0.4) 0;
   font-size: calc(var(--u) * 1.4);
 }
+
+/* --- Livery ----------------------------------------------------------------- */
+
+.seg.patterns {
+  display: inline-flex;
+  margin: calc(var(--u) * 0.6) 0;
+}
+
+.seg.patterns button {
+  min-height: 40px;
+  padding: 0 calc(var(--u) * 1.8);
+}
+
+.naming {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 1);
+  padding: calc(var(--u) * 0.6) 0 calc(var(--u) * 1.2);
+}
+
+.name-field {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 calc(var(--u) * 1.4);
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: rgba(10, 20, 34, 0.72);
+  color: inherit;
+  font: inherit;
+  /* 16px or more, or iOS zooms the page when the field is tapped. */
+  font-size: 16px;
+  /* The one place in the game where text may be selected and typed. */
+  -webkit-user-select: text;
+  user-select: text;
+  touch-action: manipulation;
+}
+
+.name-field:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.name-field::placeholder {
+  color: var(--dim);
+}

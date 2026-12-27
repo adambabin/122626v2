@@ -45,6 +45,12 @@ if (typeof window !== 'undefined') {
   );
 }
 
+/** True when a key press belongs to a text box being typed in, not to the game. */
+export function typing(event: Event): boolean {
+  const target = event.target;
+  return target instanceof HTMLInputElement && target.type === 'text';
+}
+
 /**
  * Calls `handler` when the element is pressed.
  * @param instant act the moment the finger lands (close and resume buttons) instead of when it lifts.
