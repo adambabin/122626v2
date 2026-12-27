@@ -142,7 +142,7 @@ function richSave(): SaveData {
   save.credits = 48_250;
   save.ownedParts.push('ion', 'hauler', 'bubble');
   save.ship = { ...DEFAULT_SHIP, engines: 'ion', body: 'hauler', nose: 'bubble', primary: 0x2c58b0, glow: 0xb070ff };
-  save.upgrades = { engine: 3, shield: 2, hull: 1, weapon: 5, cargo: 4, cruise: 0 };
+  save.upgrades = { engine: 3, shield: 2, hull: 1, weapon: 5, cargo: 4, cruise: 0, mining: 1 };
   save.cargo = { ore: 7, luxuries: 2 };
   save.missiles = 6;
   save.hull = 0.62;
@@ -296,7 +296,7 @@ describe('sanitizeSave', () => {
 
   it('clamps upgrade levels', () => {
     const save = sanitizeSave({ upgrades: { engine: 99, shield: -3, hull: 2.6, weapon: 'max', cargo: 4 } });
-    expect(save.upgrades).toEqual({ engine: MAX_UPGRADE, shield: 0, hull: 3, weapon: 0, cargo: 4, cruise: 0 });
+    expect(save.upgrades).toEqual({ engine: MAX_UPGRADE, shield: 0, hull: 3, weapon: 0, cargo: 4, cruise: 0, mining: 0 });
   });
 
   it('keeps only real, positive, whole cargo', () => {

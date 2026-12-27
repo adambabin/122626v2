@@ -497,6 +497,29 @@ try {
     await until((s) => s.event === null && s.hostiles === 0 && s.credits >= credits + 500, 'the rescue was not paid', 10_000);
   });
 
+  await step('mines a rock for what it holds', async () => {
+    // Break the nearest rocks of a field directly, as a few seconds of laser fire would.
+    const mined = await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.cargo = {};
+      const field = game.asteroids.fields.find((f) => !f.def.ice);
+      const got = [];
+      for (let index = 0; index < 40 && got.length < 12; index++) {
+        const radius = field.radii[index];
+        if (!(radius > 0)) continue;
+        const before = JSON.stringify(game.save.cargo);
+        const center = field.rockCenter(index, new game.player.state.position.constructor());
+        if (field.damage(index, 1e9)) game.combat.events.onRockDestroyed({ field, index, center, radius });
+        if (JSON.stringify(game.save.cargo) !== before) got.push(index);
+      }
+      return { cargo: { ...game.save.cargo }, rocks: got.length, capacity: game.player.stats.cargo };
+    });
+    const total = Object.values(mined.cargo).reduce((sum, n) => sum + n, 0);
+    expect(mined.rocks > 0 && total > 0, `breaking rocks should fill the hold: ${JSON.stringify(mined)}`);
+    expect(Object.keys(mined.cargo).every((id) => id === 'ore' || id === 'platinum'), `a rock field should give ore or platinum: ${JSON.stringify(mined.cargo)}`);
+    expect(total <= mined.capacity, 'mining should never overfill the hold');
+  });
+
   await step('hunts a wanted pirate, and the stations think better of the pilot', async () => {
     const before = await state();
     expect(before.wanted.length === 3 && before.wantedTaken === 0, `three pirates should be posted to start with, not ${before.wanted}`);

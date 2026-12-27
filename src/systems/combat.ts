@@ -291,6 +291,8 @@ export class Combat {
   private fireCooldown = 0;
   /** Half-angle, in radians, within which the player's shots are pulled onto the target. 0 turns aim help off. */
   aimCone = 0.13;
+  /** How much harder the player's lasers bite rock (Mining Cutters); set by the game. */
+  rockBite = 1;
   private muzzleIndex = 0;
   private readonly prev = new Vector3();
   private readonly cur = new Vector3();
@@ -891,7 +893,7 @@ export class Combat {
         const rock = this.asteroids.overlap(cur, 2);
         if (rock) {
           this.fx.spark(cur, 0xffd0a0, 1);
-          if (mine && rock.field.damage(rock.index, damage)) {
+          if (mine && rock.field.damage(rock.index, damage * this.rockBite)) {
             this.fx.explosion(rock.center, rock.radius * 0.7, undefined, 0xc8a078);
             this.events.onRockDestroyed(rock);
           }

@@ -15,6 +15,7 @@ import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
 import { dragOrbit, photoName, pinchDistance, stepDistance } from './systems/photo';
+import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
@@ -312,9 +313,15 @@ export class Game {
       onEnemyDestroyed: (enemy) => this.enemyDestroyed(enemy),
       onAbility: (cue, at) => this.audio.ability(cue, at.distanceTo(this.player.state.position)),
       onRockDestroyed: (hit) => {
-        const ore = addCargo(this.save, 'ore', hit.radius > 24 ? 2 : 1, this.player.stats);
-        if (ore > 0) this.hud.toast(`+${ore} Raw Ore`, 'good');
-        else this.hud.toast('Hold full');
+        // What the rock held depends on the rock, not on luck at the moment it broke.
+        const found = lode(hit.field.def.id, hit.index, hit.radius, hit.field.def.ice, this.player.stats.cutters);
+        const name = COMMODITIES.find((c) => c.id === found.commodityId)!.name;
+        const got = addCargo(this.save, found.commodityId, found.units, this.player.stats);
+        if (got === 0) this.hud.toast(found.rich ? `Hold full: a ${name} vein left behind` : 'Hold full');
+        else if (found.rich) {
+          this.hud.toast(`Struck a vein: +${got} ${name}`, 'good', 3500);
+          this.audio.chime();
+        } else this.hud.toast(`+${got} ${name}`, 'good');
       },
       onShot: (byPlayer, at, sound) => this.audio.laser(byPlayer, at.distanceTo(this.player.state.position), sound),
       onExplosion: (at, big) => {
@@ -623,6 +630,7 @@ export class Game {
     const energy = p.stats ? p.energy / p.stats.energy : 1;
     p.model.setConfig(this.save.ship);
     p.stats = computeStats(this.save.ship, this.save.upgrades);
+    this.combat.rockBite = rockBite(p.stats.cutters);
     p.radius = Math.max(5, p.model.geo.radius * 0.7);
     p.hull = fraction * p.stats.hull;
     p.shield = shield * p.stats.shield;

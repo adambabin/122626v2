@@ -127,7 +127,7 @@ export const GLOWS: readonly { name: string; color: number }[] = [
   { name: 'Crimson', color: 0xff4a5a },
 ];
 
-export type UpgradeId = 'engine' | 'shield' | 'hull' | 'weapon' | 'cargo' | 'cruise';
+export type UpgradeId = 'engine' | 'shield' | 'hull' | 'weapon' | 'cargo' | 'cruise' | 'mining';
 export type Upgrades = Record<UpgradeId, number>;
 
 export const MAX_UPGRADE = 5;
@@ -139,10 +139,11 @@ export const UPGRADES: readonly { id: UpgradeId; name: string; blurb: string; ba
   { id: 'weapon', name: 'Laser Focus', blurb: '+15% weapon damage per level.', basePrice: 1000 },
   { id: 'cargo', name: 'Cargo Racks', blurb: '+4 cargo units per level.', basePrice: 600 },
   { id: 'cruise', name: 'Cruise Drive', blurb: '+15% cruise speed per level.', basePrice: 1200 },
+  { id: 'mining', name: 'Mining Cutters', blurb: 'Lasers break rock 50% faster per level, and free more from each one.', basePrice: 500 },
 ];
 
 export function noUpgrades(): Upgrades {
-  return { engine: 0, shield: 0, hull: 0, weapon: 0, cargo: 0, cruise: 0 };
+  return { engine: 0, shield: 0, hull: 0, weapon: 0, cargo: 0, cruise: 0, mining: 0 };
 }
 
 /** Price to go from `level` to `level + 1`. */
@@ -168,6 +169,8 @@ export interface ShipStats {
   energyRegen: number;
   cargo: number;
   laserDamage: number;
+  /** Mining Cutters level: how fast the lasers break rock and how much they free. */
+  cutters: number;
   /** Top cruise-drive speed in open space, units/s. */
   cruiseSpeed: number;
   /** Multiplier on discovery scan ranges. */
@@ -187,6 +190,7 @@ const BASE: ShipStats = {
   energyRegen: 16,
   cargo: 0,
   laserDamage: 12,
+  cutters: 0,
   cruiseSpeed: 52_000,
   scan: 1,
 };
@@ -220,6 +224,7 @@ export function computeStats(config: ShipConfig, upgrades: Upgrades): ShipStats 
     energyRegen: BASE.energyRegen * m.energy,
     cargo: Math.round(m.cargo + 4 * upgrades.cargo),
     laserDamage: BASE.laserDamage * m.firepower * (1 + 0.15 * upgrades.weapon),
+    cutters: upgrades.mining ?? 0,
     cruiseSpeed: BASE.cruiseSpeed * m.cruise * (1 + 0.15 * upgrades.cruise),
     scan: m.scan,
   };

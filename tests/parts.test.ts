@@ -198,6 +198,7 @@ describe('upgrades', () => {
     engine: ['maxSpeed', 'boostSpeed', 'accel'],
     shield: ['shield'],
     hull: ['hull'],
+    mining: ['cutters'],
     weapon: ['laserDamage'],
     cargo: ['cargo'],
     cruise: ['cruiseSpeed'],

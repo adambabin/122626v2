@@ -1,4 +1,5 @@
 import type { ShipStats } from './parts';
+import { rockBite } from '../systems/mining';
 
 /**
  * What the ship screen shows about a ship, and what would change if a part
@@ -27,6 +28,7 @@ export const STAT_ROWS: readonly StatRow[] = [
   { label: 'Cargo', value: (s) => s.cargo },
   { label: 'Cruise', value: (s) => s.cruiseSpeed, relative: true, hidden: true },
   { label: 'Sensors', value: (s) => s.scan, relative: true, hidden: true },
+  { label: 'Rock cutting', value: (s) => rockBite(s.cutters), relative: true, hidden: true },
 ];
 
 export interface StatChange {

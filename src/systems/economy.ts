@@ -21,18 +21,19 @@ export const COMMODITIES: readonly Commodity[] = [
   { id: 'fuel', name: 'Fuel Cells', base: 110 },
   { id: 'alloys', name: 'Alloys', base: 160 },
   { id: 'medicine', name: 'Medicine', base: 240 },
+  { id: 'platinum', name: 'Platinum Ore', base: 300 },
   { id: 'electronics', name: 'Electronics', base: 320 },
   { id: 'luxuries', name: 'Luxuries', base: 520 },
 ];
 
 /** Price multipliers by station type. Below 1 = produced here, above 1 = in demand. */
 const MARKET: Readonly<Record<StationKind, Readonly<Record<string, number>>>> = {
-  hub: { water: 1.0, food: 0.95, ore: 1.25, fuel: 1.05, alloys: 1.1, medicine: 0.82, electronics: 0.8, luxuries: 1.1 },
-  industrial: { water: 1.2, food: 1.2, ore: 1.35, fuel: 1.1, alloys: 0.72, medicine: 1.15, electronics: 1.05, luxuries: 1.0 },
-  mining: { water: 1.3, food: 1.35, ore: 0.58, fuel: 1.2, alloys: 1.15, medicine: 1.3, electronics: 1.25, luxuries: 1.1 },
-  refinery: { water: 0.75, food: 1.25, ore: 1.0, fuel: 0.6, alloys: 1.2, medicine: 1.2, electronics: 1.2, luxuries: 1.2 },
-  resort: { water: 1.1, food: 1.3, ore: 0.9, fuel: 1.1, alloys: 0.95, medicine: 1.1, electronics: 1.15, luxuries: 1.5 },
-  science: { water: 1.2, food: 1.45, ore: 0.9, fuel: 1.3, alloys: 1.2, medicine: 1.4, electronics: 1.4, luxuries: 1.25 },
+  hub: { platinum: 1.1, water: 1.0, food: 0.95, ore: 1.25, fuel: 1.05, alloys: 1.1, medicine: 0.82, electronics: 0.8, luxuries: 1.1 },
+  industrial: { platinum: 1.3, water: 1.2, food: 1.2, ore: 1.35, fuel: 1.1, alloys: 0.72, medicine: 1.15, electronics: 1.05, luxuries: 1.0 },
+  mining: { platinum: 0.8, water: 1.3, food: 1.35, ore: 0.58, fuel: 1.2, alloys: 1.15, medicine: 1.3, electronics: 1.25, luxuries: 1.1 },
+  refinery: { platinum: 1.15, water: 0.75, food: 1.25, ore: 1.0, fuel: 0.6, alloys: 1.2, medicine: 1.2, electronics: 1.2, luxuries: 1.2 },
+  resort: { platinum: 1.2, water: 1.1, food: 1.3, ore: 0.9, fuel: 1.1, alloys: 0.95, medicine: 1.1, electronics: 1.15, luxuries: 1.5 },
+  science: { platinum: 1.35, water: 1.2, food: 1.45, ore: 0.9, fuel: 1.3, alloys: 1.2, medicine: 1.4, electronics: 1.4, luxuries: 1.25 },
 };
 
 /** Seconds of flight time per market day. */
