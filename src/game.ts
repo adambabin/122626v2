@@ -13,6 +13,7 @@ import { CAMERA_MODES, CameraRig } from './systems/camera';
 import type { DashData } from './systems/cockpit';
 import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
+import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
 import { marketDay } from './systems/economy';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
@@ -46,6 +47,10 @@ const FORWARD = new Vector3(0, 0, -1);
 const BOOST_DRAIN = 24;
 const SHIELD_DELAY = 4;
 const AUTOSAVE_SECONDS = 15;
+/** Where the player's hull damage shows: aft and off to one side of the centre line. */
+const PLAYER_WOUND = new Vector3(1.5, 0.8, 1.8);
+/** The way out of the breach, in the ship's own frame: up and to the side. */
+const WOUND_JET = new Vector3(0.74, 0.62, 0.26).normalize();
 /** After a launch, how long before the station just left offers docking again. */
 const LAUNCH_QUIET_SECONDS = 7;
 const VIEW_SHIFT = 0.26;
@@ -160,6 +165,7 @@ export class Game {
   /** Station the approach computer is flying the ship into, if it has the ship. */
   private autoDock: Station | null = null;
   private autoDockTime = 0;
+  private readonly wound = new DamageEmitter();
   /** Seconds since leaving a station: the Dock control stays out of the way just after a launch. */
   private sinceLaunch = 99;
   private dockedAt: Station | null = null;
@@ -1073,7 +1079,22 @@ export class Game {
     this.bank += (-flight.yaw * 0.55 - this.bank) * Math.min(1, dt * 5);
     p.model.visual.rotation.set(flight.pitch * 0.06, 0, this.bank);
     const thrust = state.cruising ? 1.8 : state.boosting ? 1.5 : flight.brake ? 0 : flight.throttle;
-    p.model.setThrust(thrust, this.time);
+    const health = p.hull / p.stats.hull;
+    p.model.setThrust(thrust * engineFlicker(health, this.time), this.time);
+    // A hurt ship shows it. Not from the cockpit: the pilot cannot see their own tail.
+    if (health < SPARK_BELOW) {
+      const wound = this.wound.step(health, dt);
+      if (this.cameraRig.mode !== 2 && !state.cruising) {
+        if (wound.worsened) this.fx.spark(state.position, 0xffc890, 2.6);
+        if (wound.vent || wound.fire || wound.sparks) {
+          tmpA.copy(PLAYER_WOUND).applyQuaternion(state.quaternion).add(state.position);
+          tmpB.copy(WOUND_JET).applyQuaternion(state.quaternion);
+          this.fx.wound(tmpA, state.velocity, tmpB, 1, wound.vent, wound.fire, wound.sparks);
+        }
+      }
+    } else {
+      this.wound.reset();
+    }
     this.audio.engine(flight.brake ? 0 : flight.throttle, state.boosting ? 1 : 0, state.cruiseCharge, true);
 
     // --- Docking --------------------------------------------------------------

@@ -50,6 +50,8 @@ What there is to do:
   - **Nacre** at Nyx, the Obelisk and the Lantern: living crystal. Shards jump when hit; a Prism drains weapon power and shields with a beam.
 
   Each faction's leaders are hunted through bounty contracts. Nobody attacks near a station, or a ship passing through at cruise.
+
+  Damage shows. A hull below 60 % sparks, below 35 % it vents gas, and below 15 % it burns and its engines stutter. The same is true of every enemy, so a kill can be read before it happens.
 - **Race** — three gate courses with bronze, silver and gold times.
 - **Build your ship** — five slots (cockpit, fuselage, wings, engines, tail) with 21 parts between them, hull paint, accent and engine-glow colours, and six upgrade tracks.
 

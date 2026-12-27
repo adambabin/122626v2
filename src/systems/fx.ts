@@ -420,6 +420,33 @@ export class Effects {
     }
   }
 
+  /**
+   * What a wounded hull gives off: gas jetting out of the breach and trailing
+   * behind, flame licking along the hull, and sparks. Counts come from a
+   * DamageEmitter; `scale` ~ ship radius / 8; `jet` is the way out of the hull.
+   */
+  wound(at: Vector3, velocity: Vector3, jet: Vector3, scale: number, vent: number, fire: number, sparks: number): void {
+    const rng = this.rng;
+    const tmp = this.tmp;
+    for (let i = 0; i < vent; i++) {
+      const push = rng.range(10, 22) * scale;
+      tmp.set(rng.gauss(), rng.gauss(), rng.gauss()).multiplyScalar(3 * scale).addScaledVector(jet, push);
+      // The gas keeps most of the ship's speed, not all of it, so a moving ship leaves a trail.
+      this.spawn(at.x, at.y, at.z, velocity.x * 0.86 + tmp.x, velocity.y * 0.86 + tmp.y, velocity.z * 0.86 + tmp.z, rng.range(0.9, 1.7), 2.4 * scale, 9 * scale, 0.4, 0.43, 0.5);
+    }
+    for (let i = 0; i < fire; i++) {
+      tmp.set(rng.gauss(), rng.gauss(), rng.gauss()).multiplyScalar(4 * scale).addScaledVector(jet, rng.range(2, 9) * scale);
+      this.spawn(at.x, at.y, at.z, velocity.x * 0.95 + tmp.x, velocity.y * 0.95 + tmp.y, velocity.z * 0.95 + tmp.z, rng.range(0.3, 0.65), 3.6 * scale, 4 * scale, 1, rng.range(0.3, 0.6), 0.08);
+    }
+    for (let i = 0; i < sparks; i++) {
+      this.spawn(at.x, at.y, at.z, velocity.x, velocity.y, velocity.z, 0.14, 7 * scale, 8 * scale, 1, 0.9, 0.7);
+      for (let k = 0; k < 5; k++) {
+        tmp.set(rng.gauss(), rng.gauss(), rng.gauss()).multiplyScalar(22 * scale).addScaledVector(jet, 26 * scale);
+        this.spawn(at.x, at.y, at.z, velocity.x + tmp.x, velocity.y + tmp.y, velocity.z + tmp.z, rng.range(0.25, 0.7), 1.5 * scale, 0, 1, 0.82, 0.5);
+      }
+    }
+  }
+
   /** A single soft puff (missile smoke, warp flashes). */
   puff(at: Vector3, size: number, life: number, color: number, velocity?: Vector3): void {
     const c = this.tmpColor.setHex(color);

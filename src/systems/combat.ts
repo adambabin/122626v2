@@ -22,6 +22,7 @@ import { ShipModel, type ShipAssets } from '../ship/shipmesh';
 import type { Asteroids, RockHit } from '../world/asteroids';
 import { SPHERES } from '../world/bodies';
 import type { Station } from '../world/stations';
+import { DamageEmitter, engineFlicker, SPARK_BELOW } from './damage';
 import { armourFactor, blinkPoint, ENEMIES, FACTIONS, toughness, wingFor, type AbilityDef, type EnemyDef, type EnemyKind, type FactionId, type WeaponDef } from './factions';
 import type { Effects } from './fx';
 
@@ -31,6 +32,11 @@ export const MAX_ENEMIES = 12;
 const MAX_BEAMS = 3;
 /** Share of a lance's charge-up left when its aim is fixed. */
 const LANCE_LOCK = 0.4;
+/** Beyond this a wounded enemy is a speck: its smoke is not worth the particles. */
+const WOUND_RANGE = 3500;
+/** Where the damage shows, in ship radii: off-centre and aft, so it reads from behind and from the side. */
+const WOUND_AT = new Vector3(0.22, 0.12, 0.35);
+const WOUND_JET = new Vector3(0.74, 0.62, 0.26).normalize();
 const BOLT_SPEED = 2600;
 const BOLT_LIFE = 1.5;
 const MAX_MISSILES = 4;
@@ -154,6 +160,7 @@ export class Enemy implements Target {
   /** Seconds the drain beam has been held on the player. */
   beamTime = 0;
   muzzle = 0;
+  readonly wound = new DamageEmitter();
   readonly breakPoint = new Vector3();
   readonly input: FlightInput = { pitch: 0, yaw: 0, roll: 0, throttle: 1, boost: false, brake: false, assist: true, cruise: false };
   /** The glow that warns a lance is about to fire. */
@@ -813,7 +820,17 @@ export class Combat {
     enemy.model.group.position.copy(state.position);
     enemy.model.group.quaternion.copy(state.quaternion);
     enemy.model.visual.rotation.z = -state.angular.y * 0.5;
-    enemy.model.setThrust(state.boosting ? 1.6 : 0.9, this.time);
+    // A hurt ship shows it: sparks, then venting gas, then fire and a stuttering drive.
+    const health = enemy.hull / enemy.hullMax;
+    enemy.model.setThrust((state.boosting ? 1.6 : 0.9) * engineFlicker(health, this.time + enemy.radius), this.time);
+    if (health < SPARK_BELOW && distance < WOUND_RANGE) {
+      const wound = enemy.wound.step(health, dt, 0.7);
+      if (wound.vent || wound.fire || wound.sparks) {
+        tmpA.copy(WOUND_AT).multiplyScalar(enemy.radius).applyQuaternion(state.quaternion).add(state.position);
+        tmpB.copy(WOUND_JET).applyQuaternion(state.quaternion);
+        this.fx.wound(tmpA, state.velocity, tmpB, enemy.radius / 8, wound.vent, wound.fire, wound.sparks);
+      }
+    }
 
     // Lose interest if the player has left the area.
     enemy.farTime = distance > 32_000 ? enemy.farTime + dt : 0;
