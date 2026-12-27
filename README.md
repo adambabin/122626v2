@@ -61,6 +61,7 @@ What there is to do:
   Each faction's leaders are hunted through bounty contracts. Nobody attacks near a station, or a ship passing through at cruise.
 
   Damage shows. A hull below 60 % sparks, below 35 % it vents gas, and below 15 % it burns and its engines stutter. The same is true of every enemy, so a kill can be read before it happens.
+- **Answer what turns up** — out in open space a freighter may call for help (fight off its attackers for a reward), or cargo pods may be found adrift (fly through them to scoop them into the hold). One thing at a time, never during a fight or a race, and never on a station's doorstep.
 - **Race** — three gate courses with bronze, silver and gold times.
 - **Build your ship** — five slots (cockpit, fuselage, wings, engines, tail) with 21 parts between them, hull paint, accent and engine-glow colours, and six upgrade tracks.
 

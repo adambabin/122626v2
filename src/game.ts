@@ -15,7 +15,9 @@ import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
 import { moodFor } from './systems/score';
-import { marketDay } from './systems/economy';
+import { EventProps } from './world/eventprops';
+import { COMMODITIES, marketDay } from './systems/economy';
+import { EventDirector, EVENTS, POD_SCRAP, rescueReward, SCOOP_RANGE, type EventKind } from './systems/events';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
 import { Input } from './systems/input';
@@ -78,6 +80,8 @@ class Player implements PlayerCombatant {
 const tmpA = new Vector3();
 const tmpB = new Vector3();
 const tmpC = new Vector3();
+/** At rest: what a drifting wreck's smoke inherits. */
+const ZERO = new Vector3();
 const tmpQ = new Quaternion();
 const tmpM = new Matrix4();
 const ORIGIN = new Vector3();
@@ -130,6 +134,11 @@ export class Game {
   private stations!: Stations;
   private pois!: Pois;
   private traffic!: Traffic;
+  private events!: EventDirector;
+  private eventProps!: EventProps;
+  /** Tier of the raiders in the current rescue: sets what it pays. */
+  private eventTier = 0;
+  private readonly eventWound = new DamageEmitter();
   private fx!: Effects;
   private combat!: Combat;
   private racing!: Racing;
@@ -279,6 +288,8 @@ export class Game {
     this.pois = new Pois(r.nearScene, r.farScene, this.assets, glow);
     this.fx = new Effects(r.nearScene, glow, profile.dustCount, r.pixelRatio);
     this.traffic = new Traffic(r.nearScene, this.assets, this.stations, this.fx, 8);
+    this.eventProps = new EventProps(r.nearScene, this.assets, glow);
+    this.events = new EventDirector(this.rng);
 
     progress(0.9, 'Fuelling your ship');
     await nextFrame();
@@ -609,6 +620,7 @@ export class Game {
     this.shipView = false;
     this.audio.setInterior(false);
     this.combat.clear();
+    this.endEvent();
     this.racing.abort('');
     this.map.hide();
     this.stationUi.hide();
@@ -675,6 +687,7 @@ export class Game {
   private dock(station: Station, extraNotes: string[] = []): void {
     const save = this.save;
     this.combat.clear();
+    this.endEvent();
     this.racing.abort('Docked');
     const notes = [...extraNotes];
     for (const mission of completeDeliveries(save, station.def.id)) {
@@ -903,6 +916,7 @@ export class Game {
     this.asteroids.update(this.time, camera, this.sunlight);
     this.stations.update(dt, this.time, camera.position);
     this.traffic.update(dt, this.time, camera.position);
+    this.eventProps.update(dt, this.time);
     this.pois.update(dt, this.time, camera.position);
     this.fx.update(dt, camera, state.velocity, cruise);
   }
@@ -1116,6 +1130,22 @@ export class Game {
     }
     this.audio.engine(flight.brake ? 0 : flight.throttle, state.boosting ? 1 : 0, state.cruiseCharge, true);
 
+    // --- Random events: pods are scooped by flying through them -----------------
+    const event = this.events.active;
+    if (event?.kind === 'salvage') {
+      // Reach a little further at speed, so a fast pass between two frames still counts.
+      const pod = this.eventProps.podNear(state.position, SCOOP_RANGE + state.speed * dt * 0.5);
+      if (pod >= 0) this.scoopPod(pod);
+    } else if (this.eventProps.stricken && state.position.distanceToSquared(this.eventProps.position) < 4000 * 4000) {
+      const wound = this.eventWound.step(0.25, dt, 0.8);
+      if (wound.vent || wound.sparks) {
+        const hull = this.eventProps.freighter.group;
+        tmpA.set(4, 6, 10).applyQuaternion(hull.quaternion).add(hull.position);
+        tmpB.set(0.5, 0.8, 0.2).normalize().applyQuaternion(hull.quaternion);
+        this.fx.wound(tmpA, ZERO, tmpB, 2.2, wound.vent, 0, wound.sparks);
+      }
+    }
+
     // --- Docking --------------------------------------------------------------
     const refusal = dockRefusal(nearStation.distance, nearStation.station.radius, state.cruising, hostileRange, this.racing.active !== null);
     this.sinceLaunch += dt;
@@ -1312,6 +1342,7 @@ export class Game {
     for (const mission of result.failed) lines.push(`Contract failed: ${mission.title}.`);
     this.writeSave();
     this.combat.clear();
+    this.endEvent();
     this.menus.showDeath(lines);
   }
 
@@ -1372,6 +1403,43 @@ export class Game {
       out.copy(body.center).addScaledVector(up.normalize(), body.radius + 900);
     }
     return out;
+  }
+
+  /** Puts a new event's props out ahead of the ship, a little off to one side, and announces it. */
+  private placeEvent(kind: EventKind, distance: number): void {
+    const state = this.player.state;
+    const at = this.arrivalPoint(distance, tmpA);
+    // Off the nose, so it is something to turn toward rather than fly straight into.
+    tmpB.set(1, 0, 0).applyQuaternion(state.quaternion);
+    at.addScaledVector(tmpB, this.rng.range(-0.3, 0.3) * distance);
+    if (kind === 'distress') this.eventProps.showDistress(at, this.rng);
+    else this.eventProps.showSalvage(at, this.rng);
+    this.eventWound.reset();
+    this.hud.toast(EVENTS[kind].call, 'info', 5500);
+    this.audio.chime();
+  }
+
+  private scoopPod(index: number): void {
+    const save = this.save;
+    const at = this.eventProps.takePod(index);
+    const left = this.events.scoop();
+    const commodity = this.rng.pick(COMMODITIES);
+    const got = addCargo(save, commodity.id, this.rng.int(1, 2), this.player.stats);
+    const more = left > 0 ? ` · ${left} to go` : '';
+    if (got > 0) {
+      this.hud.toast(`Scooped ${got} ${commodity.name}${more}`, 'good');
+    } else {
+      save.credits += POD_SCRAP;
+      this.hud.toast(`Hold full: pod sold for scrap · +${credits(POD_SCRAP)}${more}`, 'good');
+    }
+    this.fx.spark(at, 0xffc85a, 2.2);
+    this.audio.chime();
+  }
+
+  /** Clears any event in progress without comment (docking, death, back to the title). */
+  private endEvent(): void {
+    this.events.active = null;
+    this.eventProps.hide();
   }
 
   private discover(id: string): void {
@@ -1474,6 +1542,32 @@ export class Game {
         }
       }
     }
+    // Random events: a call for help, or cargo adrift. One at a time, and never on top of a station.
+    {
+      const conditions = { flying: p.alive, cruising: p.state.cruising, racing: this.racing.active !== null, docking: this.autoDock !== null, hostiles: this.combat.hostileCount, clear: !nearStation(pos) };
+      const distance = this.events.active ? pos.distanceTo(this.eventProps.position) : Infinity;
+      const outcome = this.events.update(dt, conditions, distance, this.combat.hostileCount);
+      if (outcome.type === 'start') {
+        this.placeEvent(outcome.kind, this.rng.range(EVENTS[outcome.kind].distance[0], EVENTS[outcome.kind].distance[1]));
+      } else if (outcome.type === 'arrived') {
+        // Whoever holds this ground did it; in open space, pirates.
+        const faction = territoryAt(pos)?.faction ?? 'pirate';
+        this.eventTier = Math.min(2, Math.floor(save.kills / 8));
+        this.combat.spawnWing(faction, this.eventProps.position, this.eventTier, pos, { count: 2 });
+        this.announce(faction, 'They break off the freighter and turn on you');
+      } else if (outcome.type === 'won') {
+        const reward = rescueReward(this.eventTier);
+        save.credits += reward;
+        this.eventProps.depart();
+        this.hud.toast(`The freighter is safe and under way · +${credits(reward)}`, 'good', 4500);
+        this.audio.chime();
+      } else if (outcome.type === 'lapsed') {
+        this.eventProps.hide();
+        this.hud.toast(EVENTS[outcome.kind].gone);
+      } else if (outcome.type === 'dropped') {
+        this.eventProps.hide();
+      }
+    }
     if (this.combat.target && !this.combat.target.alive) this.combat.target = null;
     // Auto-lock the first hostile so new players always have a target.
     if (!this.combat.target && this.combat.hostileCount > 0) this.combat.cycleTarget(pos);
@@ -1539,6 +1633,12 @@ export class Game {
       if (this.discoveredSet.has(poi.def.id)) continue;
       const d = pos.distanceTo(poi.position);
       if (d < poi.def.scanRange * 8) hud.marker(camera, poi.position, 'unknown', 'Unknown signal', d, false);
+    }
+    const happening = this.events.active;
+    if (happening) {
+      // Pods are marked one at a time, nearest first, so the marker leads through all of them.
+      const at = happening.kind === 'salvage' ? (this.eventProps.nearestPod(pos, tmpC) ?? this.eventProps.position) : this.eventProps.position;
+      hud.marker(camera, at, 'mission', EVENTS[happening.kind].label, pos.distanceTo(at), true);
     }
     const course = !this.racing.active ? this.racing.nearbyCourse(pos, 12_000) : null;
     if (course && !(nav && nav.id === course.def.id)) hud.marker(camera, course.gates[0]!.position, 'gate', course.def.name, pos.distanceTo(course.gates[0]!.position), false);
@@ -1690,6 +1790,8 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      event: this.events?.active ? `${this.events.active.kind}:${this.events.active.stage}:${this.events.active.pods}` : null,
+      cargo: Object.values(this.save.cargo).reduce((sum, n) => sum + n, 0),
       frameGap: this.frameGap,
       hostiles: this.combat?.hostileCount ?? 0,
       nav: this.nav?.id ?? null,
@@ -1711,6 +1813,12 @@ export class Game {
       energy: p.energy,
       sunlight: this.sunlight,
     };
+  }
+
+  /** Starts a random event `distance` ahead, whatever the timer says. */
+  debugEvent(kind: EventKind, distance = 1500): void {
+    this.events.begin(kind);
+    this.placeEvent(kind, distance);
   }
 
   /** Spawns hostiles ahead: `count` raiders for pirates, or that faction's wing for the tier. */

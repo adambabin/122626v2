@@ -337,6 +337,55 @@ try {
     await page.evaluate(() => { delete navigator.getGamepads; });
   });
 
+  await step('scoops cargo adrift and answers a distress call', async () => {
+    // Out in open space: nothing of the kind happens on a station's doorstep.
+    await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
+    await wait(500);
+    const cargo = (await state()).cargo;
+    await page.evaluate(() => window.vg18.debugEvent('salvage', 900));
+    await until((s) => s.event === 'salvage:call:3', 'the cargo pods never appeared');
+    expect((await page.locator('.marker:visible').allInnerTexts()).some((text) => /Cargo adrift/i.test(text)), 'the pods should be marked');
+    // Fly at each pod in turn, as a pilot following the marker would.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      window.__seek = setInterval(() => {
+        const ship = game.player.state;
+        const Vec = ship.position.constructor;
+        const at = game.eventProps.nearestPod(ship.position, new Vec());
+        if (!at) return;
+        const way = at.clone().sub(ship.position).normalize();
+        ship.quaternion.setFromUnitVectors(new Vec(0, 0, -1), way);
+        ship.forward.copy(way);
+        ship.velocity.copy(way).multiplyScalar(220);
+        ship.speed = 220;
+      }, 30);
+    });
+    await until((s) => s.event === null, 'the pods were never all scooped', 40_000);
+    await page.evaluate(() => clearInterval(window.__seek));
+    const after = await state();
+    expect(after.cargo > cargo || after.credits > 0, 'scooping pods should fill the hold or pay scrap');
+
+    const credits = after.credits;
+    await page.evaluate(() => window.vg18.debugEvent('distress', 3400));
+    await until((s) => s.event === 'distress:call:0', 'the distress call never came');
+    expect((await state()).hostiles === 0, 'the raiders should wait for the pilot to arrive');
+    await page.evaluate(() => {
+      const game = window.vg18;
+      const ship = game.player.state;
+      const way = game.eventProps.position.clone().sub(ship.position).normalize();
+      ship.position.copy(game.eventProps.position).addScaledVector(way, -500);
+      ship.velocity.set(0, 0, 0);
+    });
+    await until((s) => s.event === 'distress:fight:0' && s.hostiles === 2, 'arriving did not start the fight', 10_000);
+    await page.screenshot({ path: `${shots}smoke-distress.png` });
+    await page.evaluate(() => {
+      const game = window.vg18;
+      // As a killing shot does it: the damage, then the kill it reports.
+      for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+    });
+    await until((s) => s.event === null && s.hostiles === 0 && s.credits >= credits + 500, 'the rescue was not paid', 10_000);
+  });
+
   await step('meets each alien faction in its own ships, and they use their abilities', async () => {
     const wings = { quillid: ['broodmother', 'needle'], dreth: ['bulwark', 'lancer'], nacre: ['prism', 'shard'] };
     for (const [faction, kinds] of Object.entries(wings)) {
