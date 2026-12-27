@@ -16,6 +16,8 @@ import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApp
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
 import { dragOrbit, photoName, pinchDistance, stepDistance } from './systems/photo';
 import { beepGap, flareState, wouldFool } from './systems/flares';
+import { formatDelta, splitDelta } from './systems/ghost';
+import { GhostShip } from './world/ghostship';
 import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
@@ -178,6 +180,9 @@ export class Game {
   /** The closest missile hunting the ship, refreshed each frame. */
   private readonly seeker = { distance: 0, closing: 0 };
   private beepTimer = 0;
+  private ghost!: GhostShip;
+  /** The gap to the best run at the last gate, and the moment it stops being shown. */
+  private split = { text: '', ahead: true, until: 0 };
   /** The flare hint is given once a session, the first time a missile comes. */
   private flareHinted = false;
   private readonly markSeeker = (at: Vector3): void => {
@@ -357,19 +362,39 @@ export class Game {
       onStart: (race) => {
         this.cruiseOn = false;
         this.audio.gate(false);
-        this.hud.toast(`${race.name}: GO!`, 'good');
+        const best = this.save.raceGhost[race.id];
+        this.hud.toast(best ? `${race.name}: GO! Your best: ${clock(best.time)}` : `${race.name}: GO!`, 'good');
+        this.ghost.start(best, this.racing.active!.gates[0]!.position);
+        this.split.until = 0;
       },
-      onGate: () => this.audio.gate(false),
+      onGate: (index, _total, elapsed) => {
+        this.audio.gate(false);
+        const course = this.racing.active;
+        const delta = course ? splitDelta(this.save.raceGhost[course.def.id], index - 1, elapsed) : null;
+        if (delta === null) return;
+        this.split.text = formatDelta(delta);
+        this.split.ahead = delta <= 0;
+        this.split.until = this.time + 2.5;
+      },
       onFinish: (result) => {
         this.audio.gate(true);
+        this.ghost.stop();
         this.save.credits += result.prize;
-        if (result.best) this.save.raceBest[result.race.id] = result.time;
+        const previous = this.save.raceBest[result.race.id];
+        if (result.best) {
+          this.save.raceBest[result.race.id] = result.time;
+          this.save.raceGhost[result.race.id] = result.run;
+        }
         const medal = result.medal === 'none' ? 'Finished' : `${result.medal.toUpperCase()} medal`;
         this.hud.toast(`${medal} · ${clock(result.time)} · +${credits(result.prize)}`, 'good');
-        if (result.best) this.hud.toast('New personal best');
+        if (result.best) this.hud.toast(previous === undefined ? 'First time on the board. Your ghost flies it with you next time.' : `New personal best, by ${(previous - result.time).toFixed(2)}s`, 'good', 4000);
+        else if (previous !== undefined) this.hud.toast(`${(result.time - previous).toFixed(2)}s off your best`);
         this.writeSave();
       },
-      onAbort: (reason) => this.hud.toast(`Race abandoned: ${reason}`, 'bad'),
+      onAbort: (reason) => {
+        this.ghost.stop();
+        this.hud.toast(`Race abandoned: ${reason}`, 'bad');
+      },
     });
 
     // Player ship + lights.
@@ -377,6 +402,7 @@ export class Game {
     p.model = new ShipModel(this.assets, this.save.ship);
     r.nearScene.add(p.model.group);
     r.nearScene.add(this.sunLight, this.shine, this.fill, this.hemi);
+    this.ghost = new GhostShip(r.nearScene, p.model.geo.hull);
     this.cameraRig = new CameraRig(r, glow);
     this.cameraRig.mode = this.save.settings.camera;
     this.shipChanged();
@@ -661,6 +687,8 @@ export class Game {
     p.model.setConfig(this.save.ship);
     p.stats = computeStats(this.save.ship, this.save.upgrades);
     this.combat.rockBite = rockBite(p.stats.cutters);
+    // The ghost wears whatever ship is flown now; the old hull is gone once the model is rebuilt.
+    this.ghost?.setHull(p.model.geo.hull);
     p.radius = Math.max(5, p.model.geo.radius * 0.7);
     p.hull = fraction * p.stats.hull;
     p.shield = shield * p.stats.shield;
@@ -1257,6 +1285,7 @@ export class Game {
     this.combat.firePlayer(p, dt, input.fire && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
     this.racing.update(dt, state.position, save.raceBest);
+    if (this.racing.active) this.ghost.update(this.racing.elapsed, this.renderer.camera.position, dt);
 
     // --- Ship visuals ---------------------------------------------------------
     // Bank into turns: purely cosmetic, the physics never sees it.
@@ -1850,6 +1879,8 @@ export class Game {
       hud.marker(camera, enemy.position, enemy === target ? 'locked' : 'hostile', enemy === target ? enemy.name : '', pos.distanceTo(enemy.position), true);
     }
     combat.forEachInbound(this.markSeeker);
+    // The ghost is marked only while it is on screen: it is something to chase, not to navigate by.
+    if (this.ghost.showing) hud.marker(camera, this.ghost.position, 'ghost', '', pos.distanceTo(this.ghost.position), false);
     const nav = this.nav;
     if (nav && !gate) hud.marker(camera, nav.pos, 'nav', nav.name, Math.max(0, pos.distanceTo(nav.pos) - nav.radius), true);
     for (const mission of this.save.missions) {
@@ -1915,7 +1946,8 @@ export class Game {
     if (this.racing.active) {
       dash.navName = this.racing.active.def.name;
       dash.navSub = `Gate ${this.racing.next} / ${this.racing.active.gates.length}`;
-      hud.setRace(clock(this.racing.elapsed));
+      const showSplit = this.time < this.split.until;
+      hud.setRace(clock(this.racing.elapsed), showSplit ? this.split.text : '', this.split.ahead);
     } else {
       hud.setRace(null);
       if (nav) {
@@ -2027,6 +2059,9 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      ghost: this.ghost.showing,
+      ghosts: Object.keys(this.save.raceGhost),
+      raceBest: { ...this.save.raceBest },
       inbound: this.combat.inbound,
       fooled: this.combat.fooledCount,
       flareCooldown: this.combat.flareCooldown,

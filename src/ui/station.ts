@@ -266,9 +266,17 @@ export class StationScreen {
     if (unmet === log.factions.length) body.appendChild(el('p', 'muted', 'Nobody yet. Leave the station lanes and you will not be alone for long.'));
     else if (unmet > 0) body.appendChild(el('p', 'muted', `${unmet} more ${unmet === 1 ? 'contact' : 'contacts'} not yet met. Other pilots tell stories.`));
 
-    body.appendChild(el('h3', '', 'Race records'));
+    // The medals wall: three discs a course, lit as they are won.
+    const won = log.races.reduce((sum, race) => sum + medalCount(race.medal), 0);
+    body.appendChild(el('h3', '', `Medals ${won}/${log.races.length * 3}`));
+    body.appendChild(el('p', 'medal-wall', won === log.races.length * 3 ? 'Every medal on every course. Now beat your own ghost.' : 'Bronze, silver and gold on every course. Your best run flies each course with you as a ghost.'));
     for (const race of log.races) {
-      const row = el('div', `row ${race.known ? '' : 'unknown'}`);
+      const row = el('div', `row race ${race.known ? '' : 'unknown'}`);
+      const discs = el('span', 'medal-discs');
+      const earned = medalCount(race.medal);
+      (['bronze', 'silver', 'gold'] as const).forEach((medal, i) => discs.appendChild(el('i', i < earned ? `won ${medal}` : medal)));
+      discs.setAttribute('aria-label', race.medal === 'none' ? 'No medal yet' : `${race.medal} medal`);
+      row.appendChild(discs);
       const text = el('div', 'grow');
       if (!race.known) {
         add(text, el('div', 'name', 'Undiscovered course'), el('div', 'desc', 'Find its start gate to race it.'));
@@ -648,4 +656,9 @@ export class StationScreen {
       body.appendChild(row);
     }
   }
+}
+
+/** How many of a course's three medals a result has won: gold means all three. */
+function medalCount(medal: 'gold' | 'silver' | 'bronze' | 'none'): number {
+  return medal === 'gold' ? 3 : medal === 'silver' ? 2 : medal === 'bronze' ? 1 : 0;
 }

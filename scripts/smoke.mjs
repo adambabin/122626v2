@@ -211,6 +211,50 @@ try {
     await until((s) => s.nav !== null && !s.map && !s.paused, 'course was not set, or the map stayed open');
   });
 
+  await step('races a course, then races its own ghost', async () => {
+    const before = await state();
+    // Hops the ship through the gates in order, a few frames apart: a race flown by the book.
+    const fly = (frames, stopAt = 99) =>
+      page.evaluate(
+        async ({ frames, stopAt }) => {
+          const game = window.vg18;
+          const course = game.racing.courses.find((c) => c.def.id === 'meridia-circuit');
+          const frame = () => new Promise((done) => requestAnimationFrame(done));
+          const hop = async (to) => {
+            game.player.state.position.copy(to);
+            game.player.state.velocity.set(0, 0, 0);
+            for (let i = 0; i < frames; i++) await frame();
+          };
+          let gates = 0;
+          for (const gate of course.gates) {
+            if (gates++ >= stopAt) break;
+            await hop(gate.position.clone().addScaledVector(gate.normal, -30));
+            await hop(gate.position.clone().addScaledVector(gate.normal, 30));
+          }
+        },
+        { frames, stopAt },
+      );
+    await fly(3);
+    await until((s) => s.raceBest['meridia-circuit'] > 0, 'the race never finished');
+    const first = await state();
+    expect(first.ghosts.includes('meridia-circuit'), 'the first finish should leave a ghost to race');
+    expect(first.credits > before.credits, 'the race should pay');
+    expect(!first.ghost && first.racing === null, 'no ghost should fly once the race is over');
+    // Again, slower, and only part of the way round: the ghost is out on the course ahead.
+    await fly(5, 5);
+    const mid = await state();
+    expect(mid.racing === 'meridia-circuit' && mid.ghost, 'the ghost should fly the second run');
+    expect((await page.locator('.race').getAttribute('data-split')) === 'behind', 'a slower run should show as behind at the gate');
+    expect(/\+\d+\.\d\d/.test(await page.locator('.race').innerText()), 'the gap to the best run should be shown in seconds');
+    // Finish it: slower than the best, so the record and its ghost stand.
+    await fly(5);
+    await until((s) => s.racing === null, 'the second run never finished');
+    const second = await state();
+    expect(second.raceBest['meridia-circuit'] === first.raceBest['meridia-circuit'], 'a slower run should not replace the best');
+    expect(second.credits > first.credits && second.credits - first.credits < first.credits - before.credits, 'a repeat run should pay a small fee, not the purse again');
+    expect(!second.ghost, 'the ghost should be gone after the finish');
+  });
+
   await step('opens the ship screen in flight and changes the ship', async () => {
     await tap('.btn-small[aria-label="Ship and upgrades"]');
     await until((s) => s.shipView && s.paused, 'ship screen did not open');
@@ -226,7 +270,8 @@ try {
     await tap('.tab[data-tab="log"]');
     await wait(150);
     const logText = await page.locator('.panel-body').innerText();
-    expect(/Places found/i.test(logText) && /Who is out there/i.test(logText) && /Race records/i.test(logText), 'the logbook should list places, factions and race records');
+    expect(/Places found/i.test(logText) && /Who is out there/i.test(logText) && /Medals 3\/15/i.test(logText), 'the logbook should list places, factions and the medals won');
+    expect((await page.locator('.medal-discs i').count()) === 15 && (await page.locator('.medal-discs i.won').count()) === 3, 'the medals wall should show three discs a course, with the gold run lighting all three of its own');
     await page.screenshot({ path: `${shots}smoke-log.png` });
     await tap('.tab[data-tab="overview"]');
     expect(await page.locator('.tab[data-tab="market"]').isHidden(), 'the market should only be offered when docked');

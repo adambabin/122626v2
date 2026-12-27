@@ -1,8 +1,9 @@
-import { Vector3 } from 'three';
+import { Scene, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 import { raceOrigin, RACES, type RaceDef } from '../src/world/data';
-import { buildGates, courseLength, medalFor, passedGate, payoutFor, prizeFor, type Gate, type Medal } from '../src/systems/racing';
+import { ghostAt, splitDelta } from '../src/systems/ghost';
+import { buildGates, courseLength, medalFor, passedGate, payoutFor, prizeFor, Racing, type Gate, type Medal, type RaceResult } from '../src/systems/racing';
 
 const stock = computeStats(DEFAULT_SHIP, noUpgrades());
 const MEDALS: readonly [number, number, number] = [30, 40, 60];
@@ -254,5 +255,116 @@ describe('course tuning', () => {
       expect(length).toBeGreaterThan(5000);
       expect(length).toBeLessThan(40_000);
     }
+  });
+});
+
+describe('a race flown from start to finish', () => {
+  /** Flies straight from gate to gate at a steady speed, 60 frames a second. */
+  function fly(racing: Racing, def: RaceDef, speed: number, best: Record<string, number>): void {
+    const gates = buildGates(def);
+    const position = gates[0]!.position.clone().addScaledVector(gates[0]!.normal, -300);
+    const dt = 1 / 60;
+    racing.update(dt, position, best);
+    const targets = [...gates.map((g) => g.position), gates[gates.length - 1]!.position.clone().addScaledVector(gates[gates.length - 1]!.normal, 200)];
+    for (const target of targets) {
+      for (let guard = 0; guard < 100_000; guard++) {
+        const to = target.clone().sub(position);
+        const distance = to.length();
+        if (distance < speed * dt) {
+          position.copy(target);
+          racing.update(dt, position, best);
+          break;
+        }
+        position.addScaledVector(to, (speed * dt) / distance);
+        racing.update(dt, position, best);
+      }
+    }
+  }
+
+  function track(): { racing: Racing; results: RaceResult[]; gates: { index: number; total: number; elapsed: number }[]; starts: string[]; aborts: string[] } {
+    const results: RaceResult[] = [];
+    const gates: { index: number; total: number; elapsed: number }[] = [];
+    const starts: string[] = [];
+    const aborts: string[] = [];
+    const racing = new Racing(new Scene(), {
+      onStart: (def) => starts.push(def.id),
+      onGate: (index, total, elapsed) => gates.push({ index, total, elapsed }),
+      onFinish: (result) => results.push(result),
+      onAbort: (reason) => aborts.push(reason),
+    });
+    return { racing, results, gates, starts, aborts };
+  }
+
+  it('finishes every course, with a time, a medal and a run to race against', () => {
+    for (const def of RACES) {
+      const t = track();
+      fly(t.racing, def, 450, {});
+      expect(t.starts, def.id).toEqual([def.id]);
+      expect(t.aborts, def.id).toEqual([]);
+      expect(t.results, def.id).toHaveLength(1);
+      const result = t.results[0]!;
+      // Straight lines between gates are a little shorter than the curve.
+      expect(result.time).toBeGreaterThan((courseLength(def) * 0.9) / 450);
+      expect(result.time).toBeLessThan(courseLength(def) / 450 + 1);
+      expect(result.medal, def.id).toBe(medalFor(result.time, def.medals));
+      expect(result.best).toBe(true);
+      // Every gate after the start is called with the clock, in order.
+      expect(t.gates.map((g) => g.index)).toEqual(Array.from({ length: def.gates - 2 }, (_, i) => i + 2));
+      expect(t.gates.every((g, i) => i === 0 || g.elapsed > t.gates[i - 1]!.elapsed)).toBe(true);
+      // The run: a split for every gate after the start, the last one being the finish.
+      expect(result.run.time).toBe(result.time);
+      expect(result.run.splits).toHaveLength(def.gates - 1);
+      expect(result.run.splits[result.run.splits.length - 1]).toBe(result.time);
+      expect(result.run.path.length / 3).toBeGreaterThan(result.time / 0.25);
+      expect(result.run.path.slice(0, 3).every((n) => Math.abs(n) <= 8)).toBe(true);
+    }
+  });
+
+  it('plays the run back along the course it was flown on', () => {
+    const def = RACES[0]!;
+    const t = track();
+    fly(t.racing, def, 450, {});
+    const run = t.results[0]!.run;
+    const gates = buildGates(def);
+    const at = new Vector3();
+    // At each split the ghost is at that gate.
+    run.splits.forEach((split, i) => {
+      expect(ghostAt(run, split, gates[0]!.position, at)).toBe(true);
+      expect(at.distanceTo(gates[i + 1]!.position), `gate ${i + 1}`).toBeLessThan(40);
+    });
+  });
+
+  it('knows a faster run from a slower one', () => {
+    const def = RACES[0]!;
+    const first = track();
+    fly(first.racing, def, 400, {});
+    const slow = first.results[0]!;
+    const second = track();
+    fly(second.racing, def, 480, { [def.id]: slow.time });
+    const fast = second.results[0]!;
+    expect(fast.best).toBe(true);
+    expect(fast.time).toBeLessThan(slow.time);
+    // Against the slow ghost, the fast run is ahead at every gate and pulling away.
+    const deltas = fast.run.splits.map((split, i) => splitDelta(slow.run, i + 1, split)!);
+    expect(deltas.every((delta) => delta < 0)).toBe(true);
+    expect(deltas[deltas.length - 1]).toBeLessThan(deltas[0]!);
+    const third = track();
+    fly(third.racing, def, 300, { [def.id]: fast.time });
+    expect(third.results[0]!.best).toBe(false);
+  });
+
+  it('keeps no run from a race that was abandoned', () => {
+    const def = RACES[0]!;
+    const t = track();
+    const gates = buildGates(def);
+    const position = gates[0]!.position.clone().addScaledVector(gates[0]!.normal, -100);
+    t.racing.update(1 / 60, position, {});
+    position.copy(gates[0]!.position).addScaledVector(gates[0]!.normal, 50);
+    t.racing.update(1 / 60, position, {});
+    expect(t.starts).toEqual([def.id]);
+    t.racing.abort('Docked');
+    expect(t.aborts).toEqual(['Docked']);
+    expect(t.racing.active).toBeNull();
+    expect(t.results).toEqual([]);
   });
 });

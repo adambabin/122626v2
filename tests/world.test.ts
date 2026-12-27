@@ -84,6 +84,7 @@ describe('world data', () => {
     expect(Object.keys(RACE_ORIGINS).sort()).toEqual(RACES.map((r) => r.id).sort());
     for (const origin of Object.values(RACE_ORIGINS)) {
       if (origin.anchor === 'station') expect(() => stationById(origin.id)).not.toThrow();
+      else if (origin.anchor === 'body') expect(() => bodyById(origin.id)).not.toThrow();
       else expect(() => fieldById(origin.id)).not.toThrow();
     }
   });
@@ -333,6 +334,23 @@ describe('race courses in the world', () => {
         const distance = gates[0]!.position.distanceTo(station);
         expect(distance).toBeGreaterThan(800);
         expect(distance).toBeLessThan(5000);
+      } else if (origin.anchor === 'body') {
+        // A ring course: every gate between the ring's edges, and close to its plane.
+        const body = bodyById(origin.id);
+        expect(body.rings, race.id).toBeDefined();
+        const centre = bodyPosition(origin.id);
+        const normal = new Vector3(0, 1, 0).applyAxisAngle(new Vector3(0, 0, 1), (body.tilt * Math.PI) / 180);
+        for (const gate of gates) {
+          const from = gate.position.clone().sub(centre);
+          const height = from.dot(normal);
+          const radial = from.addScaledVector(normal, -height).length();
+          expect(radial, race.id).toBeGreaterThan(body.rings!.inner);
+          expect(radial, race.id).toBeLessThan(body.rings!.outer);
+          expect(Math.abs(height), race.id).toBeLessThan(600);
+        }
+        // The course really does stitch through the ring: it changes side several times.
+        const sides = gates.map((gate) => Math.sign(gate.position.clone().sub(centre).dot(normal)));
+        expect(sides.filter((side, i) => i > 0 && side !== 0 && sides[i - 1] !== 0 && side !== sides[i - 1]).length, race.id).toBeGreaterThanOrEqual(4);
       } else {
         const field = fieldById(origin.id);
         const centre = new Vector3().fromArray(field.center);

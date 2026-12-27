@@ -367,15 +367,32 @@ export const RACES: readonly RaceDef[] = [
     gates: 15, gateRadius: 55, medals: [38, 49, 68], prize: 3000,
     blurb: 'Skims the ice boulders inside Halo\'s rings at full burn. Members only — until you win.',
   },
+  {
+    id: 'trojan-dash', name: 'Trojan Dash',
+    path: [[0, 0, 0], [2060, 400, -1290], [4470, -300, -1810], [6880, 500, -770], [8430, -200, 1460], [8170, 400, 4130], [6190, -400, 6190], [3440, 300, 7310], [770, -100, 6620]],
+    gates: 16, gateRadius: 80, medals: [56, 75, 104], prize: 3600,
+    blurb: 'The long one: wide gates and big rocks, right across the Tempest Trojans. Pirate country, so keep an eye out before the start.',
+  },
+  {
+    id: 'cryon-skim', name: 'Cryon Ring Skim',
+    path: [[0, 0, 0], [350, -320, 2300], [-400, 260, 4700], [450, -340, 7200], [-350, 300, 9700], [400, -260, 12200], [0, 220, 14600]],
+    gates: 15, gateRadius: 60, medals: [42, 54, 74], prize: 4000,
+    blurb: 'Stitches up and down through Cryon\'s dark rings, six crossings in under a minute. The Dreth do not approve.',
+  },
 ];
 
 /** Where each race's first gate sits in the world. */
-export const RACE_ORIGINS: Readonly<Record<string, { anchor: 'station' | 'field'; id: string; offset: [number, number, number]; heading?: number }>> = {
+export const RACE_ORIGINS: Readonly<Record<string, { anchor: 'station' | 'field' | 'body'; id: string; offset: [number, number, number]; heading?: number }>> = {
   // `heading` turns a station course (degrees, 0 = straight out from the planet). This one is
   // swung aside so it clears both Meridia and its moon Luneth by a wide margin.
   'meridia-circuit': { anchor: 'station', id: 'meridia-orbital', offset: [1500, 300, -800], heading: -45 },
   'shard-slalom': { anchor: 'field', id: 'shards-a', offset: [1500, 0, -2500] },
   'ringfall-run': { anchor: 'field', id: 'halo-ice', offset: [-2300, 0, -2300] },
+  // Laid across the field so the middle of the course passes through its heart.
+  'trojan-dash': { anchor: 'field', id: 'trojans', offset: [-4270, 0, -2740] },
+  // A planet anchor works in the plane of the planet's rings: x out from the planet, y off the
+  // ring plane, z along the ring. This one runs along the middle of Cryon's rings.
+  'cryon-skim': { anchor: 'body', id: 'cryon', offset: [36_000, 0, -7300] },
 };
 
 const DEG = Math.PI / 180;
@@ -422,6 +439,7 @@ export function raceOrigin(raceId: string, out = new Vector3()): Vector3 {
   const origin = RACE_ORIGINS[raceId];
   if (!origin) throw new Error(`Unknown race: ${raceId}`);
   if (origin.anchor === 'station') stationPosition(stationById(origin.id), out);
+  else if (origin.anchor === 'body') out.copy(bodyPosition(origin.id));
   else out.fromArray(fieldById(origin.id).center);
   return out.add(raceLocal(raceId, origin.offset));
 }
@@ -438,8 +456,9 @@ export function raceLocal(raceId: string, local: readonly [number, number, numbe
   const origin = RACE_ORIGINS[raceId];
   out.set(local[0], local[1], local[2]);
   if (!origin) return out;
-  if (origin.anchor === 'field') {
-    const tilt = fieldById(origin.id).tilt ?? 0;
+  if (origin.anchor === 'field' || origin.anchor === 'body') {
+    // Rings and ring fields share their planet's tilt.
+    const tilt = origin.anchor === 'field' ? (fieldById(origin.id).tilt ?? 0) : bodyById(origin.id).tilt;
     if (tilt) out.applyAxisAngle(Z_AXIS, tilt * DEG);
   } else {
     const station = stationById(origin.id);

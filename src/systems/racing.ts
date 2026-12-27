@@ -12,6 +12,7 @@ import {
   type Scene,
 } from 'three';
 import { raceLocal, raceOrigin, RACES, type RaceDef } from '../world/data';
+import { GhostRecorder, type GhostRun } from './ghost';
 
 /**
  * Time-trial racing. Each course is a string of ring gates through a scenic
@@ -87,11 +88,14 @@ export interface RaceResult {
   medal: Medal;
   prize: number;
   best: boolean;
+  /** The run as flown, to race against next time. */
+  run: GhostRun;
 }
 
 export interface RaceEvents {
   onStart(race: RaceDef): void;
-  onGate(index: number, total: number): void;
+  /** @param elapsed the race clock as the gate was passed */
+  onGate(index: number, total: number, elapsed: number): void;
   onFinish(result: RaceResult): void;
   onAbort(reason: string): void;
 }
@@ -120,6 +124,7 @@ export class Racing {
   private readonly prev = new Vector3();
   private havePrev = false;
   private dirty = true;
+  private readonly recorder = new GhostRecorder();
 
   constructor(
     scene: Scene,
@@ -152,6 +157,7 @@ export class Racing {
     if (!this.active) return;
     this.active = null;
     this.dirty = true;
+    this.recorder.cancel();
     this.events.onAbort(reason);
   }
 
@@ -197,15 +203,18 @@ export class Racing {
           this.next = 1;
           this.elapsed = 0;
           this.dirty = true;
+          this.recorder.start(show.gates[0]!.position, position);
           this.events.onStart(show.def);
         }
       } else {
         this.elapsed += dt;
+        this.recorder.sample(this.elapsed, position);
         const course = this.active;
         const gate = course.gates[this.next]!;
         if (passedGate(this.prev, position, gate, course.def.gateRadius)) {
           this.next++;
           this.dirty = true;
+          this.recorder.gate(this.elapsed);
           if (this.next >= course.gates.length) {
             const medal = medalFor(this.elapsed, course.def.medals);
             const previous = bestTimes[course.def.id];
@@ -215,11 +224,12 @@ export class Racing {
               medal,
               prize: payoutFor(this.elapsed, previous, course.def),
               best: previous === undefined || this.elapsed < previous,
+              run: this.recorder.finish(this.elapsed, position),
             };
             this.active = null;
             this.events.onFinish(result);
           } else {
-            this.events.onGate(this.next, course.gates.length);
+            this.events.onGate(this.next, course.gates.length, this.elapsed);
           }
         } else if (position.distanceTo(gate.position) > 9000) {
           this.abort('Left the course');

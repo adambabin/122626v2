@@ -19,7 +19,7 @@ export type HudMode = 'minimal' | 'full';
 /** How long a gauge stays up after it last moved, in milliseconds. */
 const LINGER_MS = 3500;
 
-export type MarkerKind = 'nav' | 'mission' | 'hostile' | 'locked' | 'missile' | 'gate' | 'station' | 'unknown';
+export type MarkerKind = 'nav' | 'mission' | 'hostile' | 'locked' | 'missile' | 'ghost' | 'gate' | 'station' | 'unknown';
 
 interface MarkerEl {
   root: HTMLDivElement;
@@ -232,9 +232,16 @@ export class Hud {
     setText(this.navSub, name === null ? '' : sub);
   }
 
-  setRace(text: string | null): void {
+  /**
+   * @param split the gap to the pilot's best run at the last gate ("−0.42"), or '' for none
+   * @param ahead whether that gap is in the pilot's favour
+   */
+  setRace(text: string | null, split = '', ahead = true): void {
     this.raceEl.hidden = text === null;
-    if (text !== null) setText(this.raceEl, text);
+    if (text === null) return;
+    setText(this.raceEl, split ? `${text}  ${split}` : text);
+    const state = split ? (ahead ? 'ahead' : 'behind') : '';
+    if (this.raceEl.dataset.split !== state) this.raceEl.dataset.split = state;
   }
 
   setWarning(text: string | null): void {

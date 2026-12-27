@@ -1,10 +1,11 @@
 import type { QualityLevel } from '../engine/quality';
 import { cleanShipName } from '../ship/livery';
 import { DEFAULT_SHIP, MAX_UPGRADE, noUpgrades, PARTS, SLOTS, UPGRADES, validConfig, type ShipConfig, type Upgrades } from '../ship/parts';
-import { navPoints, STATIONS } from '../world/data';
+import { navPoints, RACES, STATIONS } from '../world/data';
 import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
 import { sanitizeMission, type Mission } from './missions';
 import { FACTION_IDS, type FactionId } from './factions';
+import { cleanGhost, type GhostRun } from './ghost';
 
 /**
  * Persistent player progress. Everything is plain JSON in localStorage (which
@@ -67,6 +68,8 @@ export interface SaveData {
   taken: string[];
   missionsDone: number;
   raceBest: Record<string, number>;
+  /** The pilot's best run on each course, to race against. */
+  raceGhost: Record<string, GhostRun>;
   kills: number;
   /** Kills by faction, for the record and for what comes of it later. */
   killsBy: Record<FactionId, number>;
@@ -123,6 +126,7 @@ export function defaultSave(): SaveData {
     taken: [],
     missionsDone: 0,
     raceBest: {},
+    raceGhost: {},
     kills: 0,
     killsBy: { pirate: 0, quillid: 0, dreth: 0, nacre: 0 },
     met: [],
@@ -205,6 +209,13 @@ export function sanitizeSave(raw: unknown): SaveData {
     if (navIds.has(key) && Number.isFinite(time)) raceBest[key] = time;
   }
   save.raceBest = raceBest;
+  const raceGhost: Record<string, GhostRun> = {};
+  const rawGhost = (r.raceGhost && typeof r.raceGhost === 'object' ? r.raceGhost : {}) as Record<string, unknown>;
+  for (const race of RACES) {
+    const run = cleanGhost(rawGhost[race.id]);
+    if (run) raceGhost[race.id] = run;
+  }
+  save.raceGhost = raceGhost;
   save.kills = Math.round(num(r.kills, 0, 0, 1e6));
   const rawKills = (r.killsBy ?? {}) as Record<string, unknown>;
   for (const faction of FACTION_IDS) save.killsBy[faction] = Math.round(num(rawKills[faction], 0, 0, 1e6));

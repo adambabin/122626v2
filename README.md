@@ -23,7 +23,7 @@ For full screen, tap **Share → Add to Home Screen** and start it from the icon
 | Missile, target (above them) | Only on screen while hostiles are near. Homing missile at the locked target; cycle targets. |
 | Cruise (bottom centre) | Cruise drive for crossing the system. Set a course on the map and it steers itself and drops out on arrival. |
 | Dock | Appears anywhere near a station (about 4 km). One tap and the autopilot flies the ship round to the port and in; brake cancels. Touching a station gently docks too. |
-| Ship (top right) | Your ship: parts, upgrades and paint, without docking. Every part and upgrade shows what it would change before you pay. The Log tab keeps places found, factions met and how to fight them, and race records. Repairs, missiles and trading stay station services. |
+| Ship (top right) | Your ship: parts, upgrades and paint, without docking. Every part and upgrade shows what it would change before you pay. The Log tab keeps places found, factions met and how to fight them, and a medals wall for the race courses. Repairs, missiles and trading stay station services. |
 | View | Chase, wide, or the cockpit, where the readouts move onto the dashboard |
 | Map | System map. Close it with the cross, "Back to flight", or by setting a course. |
 | Pause | Resume with the big button, the cross, or a tap outside the sheet |
@@ -69,7 +69,7 @@ What there is to do:
 - **Trade with care** — your own trading moves a station's prices: each unit you sell there makes the next worth a little less (down to −30%), each unit you buy makes the next dearer, and the price drifts back over a few minutes of flying. The market shows what you have moved, and names a station you have found that pays more for what is in your hold; the map says the same when you pick a destination.
 - **Earn a name** — each station keeps its own opinion of you. Finishing its contracts, delivering to it, saving a freighter nearby and bringing down wanted pirates raise your standing there (Stranger, Known, Trusted, Honoured); it never falls. Higher standing pays 5 to 15% more on that station's contracts and gives 1 to 3% better prices on its market.
 - **Hunt the wanted** — every contract board posts three named pirates with rising bounties. No contract is needed: go where they were last seen, bring them down, and the bounty is paid on the spot. A worse one takes their place.
-- **Race** — three gate courses with bronze, silver and gold times.
+- **Race** — five gate courses with bronze, silver and gold times: around Meridia Orbital, through the Shard Fields, inside Halo's rings, a long dash across the Tempest Trojans, and a run that stitches up and down through Cryon's rings. Your best run on each course is kept and flies it with you next time as a pale ghost of your own ship, and the clock shows the gap to it at every gate. The Log tab has a medals wall.
 - **Take pictures** — Photo, on the pause sheet, freezes everything and clears the screen. Drag to swing the camera round the ship, pinch (or − and +) to move in and out, hide the ship for a clean view of a planet, then press the shutter. On an iPhone the picture goes to the share sheet (Save Image puts it in Photos); elsewhere it downloads.
 - **Build your ship** — five slots (cockpit, fuselage, wings, engines, tail) with 21 parts between them, hull paint, accent and engine-glow colours, and six upgrade tracks.
 

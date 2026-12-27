@@ -421,6 +421,15 @@ button {
   letter-spacing: 0.06em;
 }
 
+/* The gap to the pilot's own best run, shown for a moment after each gate. */
+.race[data-split='ahead'] {
+  color: var(--good, #7dffb0);
+}
+
+.race[data-split='behind'] {
+  color: var(--danger);
+}
+
 .warning {
   margin-top: calc(var(--u) * 0.6);
   font-size: calc(var(--u) * 1.6);
@@ -652,6 +661,15 @@ button {
   width: 16px;
   height: 16px;
   margin: -8px 0 -8px -8px;
+}
+
+/* The pilot's best run: small and pale, a thing to chase rather than a thing to read. */
+.marker.ghost > i {
+  border-color: rgba(127, 224, 255, 0.85);
+  background: rgba(127, 224, 255, 0.18);
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 -4.5px -4.5px;
 }
 
 .marker.missile > i {
@@ -1489,6 +1507,43 @@ p {
 
 .row .desc.tip {
   color: var(--ink);
+}
+
+.medal-wall {
+  margin: 0 0 calc(var(--u) * 0.8);
+  color: var(--muted, rgba(255, 255, 255, 0.6));
+  font-size: calc(var(--u) * 1.5);
+}
+
+.medal-discs {
+  display: inline-flex;
+  gap: 5px;
+  margin-right: calc(var(--u) * 1.2);
+  flex: none;
+}
+
+.medal-discs i {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.medal-discs i.won.bronze {
+  border-color: #d08a52;
+  background: radial-gradient(circle at 35% 30%, #f0b584, #a8622f);
+}
+
+.medal-discs i.won.silver {
+  border-color: #d5dde6;
+  background: radial-gradient(circle at 35% 30%, #ffffff, #98a4b0);
+}
+
+.medal-discs i.won.gold {
+  border-color: #ffd866;
+  background: radial-gradient(circle at 35% 30%, #fff1b0, #d99a1c);
+  box-shadow: 0 0 8px rgba(255, 216, 102, 0.6);
 }
 
 .tag.medal.gold {
