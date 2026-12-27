@@ -19,7 +19,9 @@ import {
   STATIONS,
   SUN,
 } from '../src/world/data';
+import { Rng } from '../src/engine/rng';
 import { buildGates } from '../src/systems/racing';
+import { portHeading } from '../src/world/stations';
 
 const sphere = (id: string): Sphere => SPHERES.find((s) => s.id === id)!;
 const meridia = sphere('meridia');
@@ -173,6 +175,42 @@ describe('world layout', () => {
     }
   });
 
+  it('parks planet-side stations over the day side, in full sunlight', () => {
+    for (const station of STATIONS) {
+      if (!station.body) continue;
+      const pos = stationPosition(station);
+      const centre = bodyPosition(station.body);
+      const sunward = centre.clone().negate().normalize();
+      const phase = pos.clone().sub(centre).normalize().dot(sunward);
+      expect(phase, station.id).toBeGreaterThan(Math.cos((60 * Math.PI) / 180));
+      expect(sunlightAt(pos), station.id).toBe(1);
+    }
+  });
+
+  it('points each docking port past its planet, with the lit side in view', () => {
+    for (const station of STATIONS) {
+      const pos = stationPosition(station);
+      const heading = portHeading(station, pos, new Rng(station.seed));
+      expect(heading.length(), station.id).toBeCloseTo(1, 9);
+      if (!station.body) continue;
+      const body = bodyById(station.body);
+      const toBody = bodyPosition(station.body).clone().sub(pos);
+      const distance = toBody.length();
+      const off = Math.acos(heading.dot(toBody.clone().normalize()));
+      // Flying straight out of the port misses the surface with room to spare...
+      expect(Math.sin(off) * distance, station.id).toBeGreaterThanOrEqual(body.radius * 1.2);
+      // ...and the planet still reaches well into a phone's field of view.
+      const limb = off - Math.asin(body.radius / distance);
+      expect(limb, station.id).toBeLessThan((35 * Math.PI) / 180);
+      // The horizon the port looks along leans toward the sun.
+      const sunward = bodyPosition(station.body).clone().negate().normalize();
+      const side = heading.clone().addScaledVector(toBody.normalize(), -heading.dot(toBody)).normalize();
+      expect(side.dot(sunward), station.id).toBeGreaterThan(0);
+      // The sun itself stays out of frame, so the opening view is not glare.
+      expect(Math.acos(heading.dot(sunward)), station.id).toBeGreaterThan((68 * Math.PI) / 180);
+    }
+  });
+
   it('keeps stations outside the asteroid fields', () => {
     for (const station of STATIONS) {
       for (const field of FIELDS) {
@@ -218,7 +256,7 @@ describe('world layout', () => {
   });
 
   it('fits inside the playable volume', () => {
-    for (const point of navPoints()) expect(point.pos.length(), point.id).toBeLessThan(1_200_000);
+    for (const point of navPoints()) expect(point.pos.length(), point.id).toBeLessThan(1_800_000);
   });
 });
 
@@ -400,8 +438,8 @@ describe('nearestSphere', () => {
 });
 
 describe('segmentBlocked', () => {
-  const near = meridia.center.clone().addScaledVector(across, 30_000);
-  const far = meridia.center.clone().addScaledVector(across, -30_000);
+  const near = meridia.center.clone().addScaledVector(across, meridia.radius * 7);
+  const far = meridia.center.clone().addScaledVector(across, -meridia.radius * 7);
 
   it('is blocked straight through a planet, in either direction', () => {
     expect(segmentBlocked(near, far)).toBe(true);
@@ -416,9 +454,9 @@ describe('segmentBlocked', () => {
   });
 
   it('is clear when the segment stops short of the planet or points away', () => {
-    const short = meridia.center.clone().addScaledVector(across, 12_000);
+    const short = meridia.center.clone().addScaledVector(across, meridia.radius * 2.8);
     expect(segmentBlocked(near, short)).toBe(false);
-    expect(segmentBlocked(near, near.clone().addScaledVector(across, 50_000))).toBe(false);
+    expect(segmentBlocked(near, near.clone().addScaledVector(across, meridia.radius * 12))).toBe(false);
     expect(segmentBlocked(near, near)).toBe(false);
   });
 
@@ -428,8 +466,9 @@ describe('segmentBlocked', () => {
   });
 
   it('sees the sun', () => {
-    expect(segmentBlocked(new Vector3(-90_000, 30_000, 0), new Vector3(90_000, -30_000, 0))).toBe(true);
-    expect(segmentBlocked(new Vector3(-90_000, 30_000, 0), new Vector3(90_000, 60_000, 0))).toBe(false);
+    const r = SUN.radius;
+    expect(segmentBlocked(new Vector3(-6 * r, 2 * r, 0), new Vector3(6 * r, -2 * r, 0))).toBe(true);
+    expect(segmentBlocked(new Vector3(-6 * r, 2 * r, 0), new Vector3(6 * r, 4 * r, 0))).toBe(false);
   });
 
   it('is clear across open space', () => {
@@ -491,15 +530,15 @@ describe('routeAround', () => {
   });
 
   it('goes direct to a destination that is itself a planet', () => {
-    const from = meridia.center.clone().addScaledVector(level, 80_000).add(new Vector3(0, 9000, 0));
+    const from = meridia.center.clone().addScaledVector(level, meridia.radius * 19).add(new Vector3(0, meridia.radius * 2.1, 0));
     expect(routeAround(from, meridia.center, out)).toBeNull();
     expect(out.equals(meridia.center)).toBe(true);
   });
 
   it('detours round a planet that blocks the way', () => {
-    const lift = new Vector3(0, 1500, 0);
-    const from = meridia.center.clone().addScaledVector(level, 70_000).add(lift);
-    const to = meridia.center.clone().addScaledVector(level, -70_000).sub(lift);
+    const lift = new Vector3(0, meridia.radius * 0.36, 0);
+    const from = meridia.center.clone().addScaledVector(level, meridia.radius * 16).add(lift);
+    const to = meridia.center.clone().addScaledVector(level, -meridia.radius * 16).sub(lift);
     expect(segmentBlocked(from, to)).toBe(true);
     const blocker = routeAround(from, to, out);
     expect(blocker?.id).toBe('meridia');
@@ -512,16 +551,16 @@ describe('routeAround', () => {
 
   it('gives a wide berth even on a path that would only graze the planet', () => {
     const lift = new Vector3(0, meridia.radius * 1.3, 0);
-    const from = meridia.center.clone().addScaledVector(level, 70_000).add(lift);
-    const to = meridia.center.clone().addScaledVector(level, -70_000).add(lift);
+    const from = meridia.center.clone().addScaledVector(level, meridia.radius * 16).add(lift);
+    const to = meridia.center.clone().addScaledVector(level, -meridia.radius * 16).add(lift);
     expect(segmentBlocked(from, to)).toBe(false);
     expect(routeAround(from, to, out)?.id).toBe('meridia');
     expect(out.y).toBeGreaterThan(meridia.center.y + meridia.radius * 3);
   });
 
   it('detours round the sun with extra room for the heat', () => {
-    const from = new Vector3(-200_000, 500, 300);
-    const to = new Vector3(200_000, 0, 0);
+    const from = new Vector3(-SUN.radius * 14, 500, 300);
+    const to = new Vector3(SUN.radius * 14, 0, 0);
     const blocker = routeAround(from, to, out);
     expect(blocker?.isStar).toBe(true);
     expect(out.length()).toBeGreaterThan(SUN.radius * 4);
@@ -536,8 +575,8 @@ describe('routeAround', () => {
   });
 
   it('still finds a way when the path runs dead through the centre (level flight)', () => {
-    const from = meridia.center.clone().addScaledVector(level, 60_000);
-    const to = meridia.center.clone().addScaledVector(level, -60_000);
+    const from = meridia.center.clone().addScaledVector(level, meridia.radius * 14);
+    const to = meridia.center.clone().addScaledVector(level, -meridia.radius * 14);
     expect(routeAround(from, to, out)?.id).toBe('meridia');
     expect(segmentBlocked(from, out)).toBe(false);
     expect(segmentBlocked(out, to)).toBe(false);
@@ -546,8 +585,8 @@ describe('routeAround', () => {
   // Regression: a path through a body's exact centre has no "nearest side", and the sideways
   // fallback must not be parallel to the path itself (it once was, for vertical flight).
   it('still finds a way when the path runs dead through the centre (vertical flight)', () => {
-    const from = meridia.center.clone().add(new Vector3(0, 60_000, 0));
-    const to = meridia.center.clone().add(new Vector3(0, -60_000, 0));
+    const from = meridia.center.clone().add(new Vector3(0, meridia.radius * 14, 0));
+    const to = meridia.center.clone().add(new Vector3(0, -meridia.radius * 14, 0));
     expect(routeAround(from, to, out)?.id).toBe('meridia');
     expect(segmentBlocked(from, out)).toBe(false);
     expect(segmentBlocked(out, to)).toBe(false);
@@ -557,8 +596,8 @@ describe('routeAround', () => {
     // From beyond Luneth, through Luneth, then through Meridia.
     const luneth = sphere('luneth');
     const direction = meridia.center.clone().sub(luneth.center).normalize();
-    const from = luneth.center.clone().addScaledVector(direction, -60_000);
-    const to = meridia.center.clone().addScaledVector(direction, 60_000);
+    const from = luneth.center.clone().addScaledVector(direction, -meridia.radius * 14);
+    const to = meridia.center.clone().addScaledVector(direction, meridia.radius * 14);
     expect(routeAround(from, to, out)?.id).toBe('luneth');
     expect(routeAround(to, from, out)?.id).toBe('meridia');
   });
@@ -596,11 +635,11 @@ describe('routeAround', () => {
 
   it('honours a custom clearance', () => {
     const lift = new Vector3(0, meridia.radius * 2.5, 0);
-    const from = meridia.center.clone().addScaledVector(level, 70_000).add(lift);
-    const to = meridia.center.clone().addScaledVector(level, -70_000).add(lift);
+    const from = meridia.center.clone().addScaledVector(level, meridia.radius * 16).add(lift);
+    const to = meridia.center.clone().addScaledVector(level, -meridia.radius * 16).add(lift);
     expect(routeAround(from, to, out, 3)?.id).toBe('meridia');
     const tight = routeAround(from, to, out, 1.2);
-    // With a tight clearance the minimum 6000-unit margin still applies: 2.5 radii = 10,500 > 4200 + 6000.
+    // With a tight clearance the minimum 6000-unit margin still applies, and 2.5 radii clears radius + 6000.
     expect(tight).toBeNull();
     expect(out.equals(to)).toBe(true);
   });

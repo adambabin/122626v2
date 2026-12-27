@@ -25,7 +25,7 @@ import { Menus } from './ui/menus';
 import { StationScreen } from './ui/station';
 import { Asteroids } from './world/asteroids';
 import { nearestSphere, routeAround, sunlightAt, type Sphere } from './world/bodies';
-import { BODIES, navPointById, navPoints, POIS, RACES, stationPosition, STATIONS, type NavPoint } from './world/data';
+import { BODIES, navPointById, navPoints, POIS, RACES, stationPosition, STATIONS, SUN, type NavPoint } from './world/data';
 import { Planets } from './world/planets';
 import { Pois } from './world/pois';
 import { Sky } from './world/sky';
@@ -90,7 +90,8 @@ function arrivalRadius(point: NavPoint): number {
       return point.radius * 2.8;
     case 'planet':
     case 'moon':
-      return point.radius * 1.9;
+      // Close enough that the body fills the view from top to bottom.
+      return point.radius * 1.7;
     case 'station':
       return 1000;
     case 'field':
@@ -834,7 +835,7 @@ export class Game {
     // Exposure, as an eye or a camera would set it: stopped down with the sun
     // in view, opened up in a planet's shadow. Eased, so it reads as adapting.
     const facing = Math.max(0, tmpB.set(0, 0, -1).applyQuaternion(camera.quaternion).dot(toSun));
-    const apparent = Math.min(1, 220_000 / Math.max(1, state.position.length()));
+    const apparent = Math.min(1, (SUN.radius * 16) / Math.max(1, state.position.length()));
     const glare = Math.pow(facing, 8) * this.sunlight * (0.4 + 0.6 * apparent);
     const exposure = 1 - 0.3 * glare + 0.2 * (1 - this.sunlight);
     r.gl.toneMappingExposure += (exposure - r.gl.toneMappingExposure) * damp(1.6, cameraDt);

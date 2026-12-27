@@ -17,7 +17,7 @@ import { Rng } from '../engine/rng';
 import { Builder, box, DARK, disc, GLASS, loft, plain, ring, STEEL, type Layer } from '../ship/shipgeo';
 import type { ShipAssets } from '../ship/shipmesh';
 import { segmentBlocked } from './bodies';
-import { stationPosition, STATIONS, type StationDef, type StationKind } from './data';
+import { bodyById, bodyPosition, stationPosition, STATIONS, type StationDef, type StationKind } from './data';
 
 const HULL = new Color(0xb9bec6);
 const HULL_WARM = new Color(0xc9b99a);
@@ -255,6 +255,33 @@ function buildStation(def: StationDef): StationModel {
   return { builder: b, radius, port };
 }
 
+/**
+ * Which way a station's docking port faces. Beside a planet the port looks
+ * along the horizon toward the sunlit side, so every launch opens on a lit
+ * planet filling one side of the view; the heading is kept shallow enough
+ * that flying straight out clears the surface by a quarter of a radius.
+ */
+export function portHeading(def: StationDef, position: Vector3, rng: Rng, out = new Vector3()): Vector3 {
+  if (!def.body) return out.set(rng.gauss(), rng.gauss() * 0.4, rng.gauss()).normalize();
+  const body = bodyById(def.body);
+  const centre = bodyPosition(def.body);
+  const toBody = new Vector3().subVectors(centre, position);
+  const distance = toBody.length() / body.radius;
+  toBody.normalize();
+  // The part of the horizon that leans toward the sun is the lit one.
+  const sunward = centre.clone().negate().normalize();
+  const side = sunward.clone().addScaledVector(toBody, -sunward.dot(toBody));
+  if (side.lengthSq() < 0.04) {
+    // Right over the noon point every horizon is lit: take a level one.
+    side.crossVectors(toBody, new Vector3(0, 1, 0));
+    if (side.dot(sunward) < 0) side.negate();
+  }
+  side.normalize();
+  const clear = Math.asin(Math.min(1, 1.25 / distance));
+  const angle = Math.max(clear, (55 * Math.PI) / 180);
+  return out.copy(toBody).multiplyScalar(Math.cos(angle)).addScaledVector(side, Math.sin(angle)).normalize();
+}
+
 export class Station {
   readonly group = new Group();
   readonly position = new Vector3();
@@ -283,7 +310,7 @@ export class Station {
 
     const rng = new Rng(def.seed * 13 + 5);
     this.group.position.copy(this.position);
-    this.group.quaternion.setFromUnitVectors(new Vector3(0, 0, 1), new Vector3(rng.gauss(), rng.gauss() * 0.4, rng.gauss()).normalize());
+    this.group.quaternion.setFromUnitVectors(new Vector3(0, 0, -1), portHeading(def, this.position, rng));
 
     // A bright strobe so the station can be picked out from far away.
     const material = new SpriteMaterial({ map: assets.glow, color: 0xbfe6ff, blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false });

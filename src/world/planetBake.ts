@@ -243,6 +243,11 @@ uniform float uAtmo;
 uniform float uBump;
 uniform vec2 uTexel;
 uniform vec3 uAxis;
+uniform sampler2D uNoise;
+uniform vec2 uNoiseScale;
+uniform float uDetail;
+uniform float uDetailWarp;
+uniform float uDetailGrain;
 #ifdef USE_CLOUDS
 uniform sampler2D uClouds;
 uniform float uCloudShift;
@@ -267,10 +272,56 @@ varying vec2 vUv;
 varying vec3 vNormal;
 varying vec3 vViewPos;
 
+// Four-tap cubic B-spline lookup. Plain bilinear magnification shows the
+// texel grid as stair-steps along every coastline and cloud edge; this gives
+// rounded contours for three extra reads, and only runs up close.
+vec4 smoothTex(sampler2D map, vec2 uv, vec2 texel) {
+  vec2 st = uv / texel - 0.5;
+  vec2 i = floor(st);
+  vec2 f = st - i;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+  vec2 w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+  vec2 w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+  vec2 w3 = f3 / 6.0;
+  vec2 g0 = w0 + w1;
+  vec2 g1 = 1.0 - g0;
+  vec2 p0 = (i - 0.5 + w1 / g0) * texel;
+  vec2 p1 = (i + 1.5 + w3 / g1) * texel;
+  return g0.y * (g0.x * texture2D(map, p0) + g1.x * texture2D(map, vec2(p1.x, p0.y)))
+       + g1.y * (g0.x * texture2D(map, vec2(p0.x, p1.y)) + g1.x * texture2D(map, p1));
+}
+
 void main() {
-  vec4 tex = texture2D(uMap, vUv);
+  // Up close one texel covers many pixels. A tiling noise nudges the lookups
+  // so edges wander like coastlines and cloud wisps, and adds grain and fine
+  // relief below what the baked map can hold.
+  vec2 uvMap = vUv;
+  vec2 uvCloud = vUv;
+  float grain = 0.5;
+  vec2 micro = vec2(0.0);
+  vec4 tex;
+  if (uDetail > 0.0) {
+    vec4 n1 = texture2D(uNoise, vUv * uNoiseScale);
+    vec4 n2 = texture2D(uNoise, vUv * uNoiseScale * 6.3 + n1.rg * 0.3);
+    vec2 push = (n1.rg - 0.5) * 2.0 + (n2.rg - 0.5);
+    uvMap += push * uTexel * uDetail * uDetailWarp;
+    uvCloud += push * uTexel * uDetail * (uDetailWarp + 0.8);
+    grain = n1.b * 0.4 + n2.b * 0.35 + n2.a * 0.25;
+    micro = (n2.rg - 0.5) * uDetail;
+    tex = mix(texture2D(uMap, uvMap), smoothTex(uMap, uvMap, uTexel), min(1.0, uDetail * 3.0));
+  } else {
+    tex = texture2D(uMap, uvMap);
+  }
   vec3 albedo = tex.rgb * tex.rgb;
   float h = tex.a;
+  // Open water stays glassy; everything else takes the grain.
+  #ifdef USE_SPEC
+    float rough = 0.2 + 0.8 * smoothstep(0.505, 0.53, h);
+  #else
+    float rough = 1.0;
+  #endif
+  albedo *= 1.0 + (grain - 0.5) * uDetailGrain * uDetail * rough * 2.0;
   vec3 Ng = normalize(vNormal);
   vec3 V = normalize(-vViewPos);
   vec3 N = Ng;
@@ -279,17 +330,17 @@ void main() {
     // stay smooth under magnification (screen-space derivatives of a
     // bilinear texture are blocky), and the sphere gives us the tangent
     // frame for free: east = axis × N, north = N × east.
-    float hE = texture2D(uMap, vUv + vec2(uTexel.x, 0.0)).a;
-    float hW = texture2D(uMap, vUv - vec2(uTexel.x, 0.0)).a;
-    float hN = texture2D(uMap, vUv + vec2(0.0, uTexel.y)).a;
-    float hS = texture2D(uMap, vUv - vec2(0.0, uTexel.y)).a;
+    float hE = texture2D(uMap, uvMap + vec2(uTexel.x, 0.0)).a;
+    float hW = texture2D(uMap, uvMap - vec2(uTexel.x, 0.0)).a;
+    float hN = texture2D(uMap, uvMap + vec2(0.0, uTexel.y)).a;
+    float hS = texture2D(uMap, uvMap - vec2(0.0, uTexel.y)).a;
     vec3 east = cross(uAxis, Ng);
     float cosLat = max(length(east), 0.08);
     east /= cosLat;
     vec3 north = cross(Ng, east);
     float dU = (hE - hW) / (2.0 * uTexel.x * 6.2832 * cosLat);
     float dV = (hN - hS) / (2.0 * uTexel.y * 3.1416);
-    N = normalize(Ng - uBump * (dU * east + dV * north));
+    N = normalize(Ng - uBump * (dU * east + dV * north) - (micro.x * east + micro.y * north) * uDetailGrain * rough * 1.6);
   #endif
   float ndlG = dot(Ng, uSunDir);
   float wrap = uAtmo * 0.14;
@@ -313,7 +364,13 @@ void main() {
     col += vec3(1.0, 0.95, 0.85) * pow(max(dot(Ng, H), 0.0), 80.0) * water * uSpec * step(0.0, ndlG);
   #endif
   #ifdef USE_CLOUDS
-    float c = texture2D(uClouds, vec2(vUv.x + uCloudShift, vUv.y)).r;
+    vec2 cuv = vec2(uvCloud.x + uCloudShift, uvCloud.y);
+    float c = texture2D(uClouds, cuv).r;
+    if (uDetail > 0.0) {
+      c = mix(c, smoothTex(uClouds, cuv, uTexel).r, min(1.0, uDetail * 3.0));
+      // Re-cut the soft edge against the grain so banks end in wisps.
+      c = mix(c, smoothstep(0.28, 0.72, c + (grain - 0.5) * 0.9), uDetail * 0.85);
+    }
     float cloudLit = clamp((ndlG + wrap) / (1.0 + wrap), 0.0, 1.0);
     col = mix(col, uCloudColor * (0.78 * cloudLit), c * 0.94);
   #endif
@@ -322,7 +379,7 @@ void main() {
   float fres = pow(1.0 - max(dot(Ng, V), 0.0), 3.0);
   col += uAtmoColor * (fres * 0.85 + 0.04) * uAtmo * smoothstep(-0.25, 0.35, ndlG) * shadow;
   #ifdef USE_EMIS
-    float e = texture2D(uEmis, vUv).r;
+    float e = texture2D(uEmis, uvMap).r;
     float night = mix(1.0, smoothstep(0.08, -0.14, ndlG), uEmisNight);
     #ifdef USE_CLOUDS
       e *= 1.0 - c * 0.85;

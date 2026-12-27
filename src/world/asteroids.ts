@@ -27,6 +27,8 @@ const CELL = 420;
 /** Rocks at or below this radius can be broken up with lasers (mining). */
 export const MINEABLE_RADIUS = 42;
 const VISIBLE_RANGE = 75_000;
+/** The main belt, between Rustfall and Tempest. Three of the asteroid fields are its densest clumps. */
+const BELT_RADIUS = 500_000;
 
 const ROCK_BAKE = /* glsl */ `
 ${NOISE_GLSL}
@@ -346,14 +348,14 @@ export class Asteroids {
     const positions = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
       const a = rng.range(0, Math.PI * 2);
-      const r = 300_000 + rng.gauss() * 14_000;
+      const r = BELT_RADIUS + rng.gauss() * 22_000;
       positions[i * 3] = Math.cos(a) * r;
       positions[i * 3 + 1] = rng.gauss() * 8000;
       positions[i * 3 + 2] = Math.sin(a) * r;
     }
     const beltGeometry = new BufferGeometry();
     beltGeometry.setAttribute('position', new BufferAttribute(positions, 3));
-    beltGeometry.boundingSphere = new BoundingSphere(new Vector3(), 400_000);
+    beltGeometry.boundingSphere = new BoundingSphere(new Vector3(), BELT_RADIUS * 1.4);
     this.belt = new Points(
       beltGeometry,
       new ShaderMaterial({

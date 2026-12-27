@@ -198,3 +198,55 @@ export function shockTexture(size = 128): Texture {
   texture.needsUpdate = true;
   return texture;
 }
+
+/**
+ * Tileable noise for close-up planet detail. R and G are two independent
+ * smooth fields (used to nudge texture lookups), B is broad mottling and A is
+ * fine grain. Built once on the CPU; a few hundred kilobytes.
+ */
+export function detailTexture(size = 256, seed = 91): Texture {
+  const data = new Uint8Array(size * size * 4);
+  const rng = new Rng(seed);
+  const field = new Float32Array(size * size);
+  const layer = (channel: number, octaves: readonly (readonly [number, number])[]): void => {
+    field.fill(0);
+    let total = 0;
+    for (const [period, weight] of octaves) {
+      const lattice = new Float32Array(period * period);
+      for (let i = 0; i < lattice.length; i++) lattice[i] = rng.next();
+      const cell = size / period;
+      for (let y = 0; y < size; y++) {
+        const fy = y / cell;
+        const y0 = Math.floor(fy);
+        const ty = fy - y0;
+        const sy = ty * ty * (3 - 2 * ty);
+        const r0 = (y0 % period) * period;
+        const r1 = ((y0 + 1) % period) * period;
+        for (let x = 0; x < size; x++) {
+          const fx = x / cell;
+          const x0 = Math.floor(fx);
+          const tx = fx - x0;
+          const sx = tx * tx * (3 - 2 * tx);
+          const c0 = x0 % period;
+          const c1 = (x0 + 1) % period;
+          const top = lattice[r0 + c0]! + (lattice[r0 + c1]! - lattice[r0 + c0]!) * sx;
+          const bottom = lattice[r1 + c0]! + (lattice[r1 + c1]! - lattice[r1 + c0]!) * sx;
+          field[y * size + x]! += (top + (bottom - top) * sy) * weight;
+        }
+      }
+      total += weight;
+    }
+    for (let i = 0; i < field.length; i++) data[i * 4 + channel] = Math.round((field[i]! / total) * 255);
+  };
+  layer(0, [[8, 1], [16, 0.5], [32, 0.25]]);
+  layer(1, [[8, 1], [16, 0.5], [32, 0.25]]);
+  layer(2, [[16, 1], [32, 0.6], [64, 0.36]]);
+  layer(3, [[32, 1], [64, 0.7], [128, 0.5]]);
+  const tex = new DataTexture(data, size, size, RGBAFormat, UnsignedByteType);
+  tex.wrapS = tex.wrapT = RepeatWrapping;
+  tex.minFilter = LinearMipmapLinearFilter;
+  tex.magFilter = LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}

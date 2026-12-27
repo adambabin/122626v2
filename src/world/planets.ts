@@ -18,7 +18,7 @@ import {
   type Texture,
 } from 'three';
 import type { Baker } from '../engine/bake';
-import { ringTexture } from '../engine/textures';
+import { detailTexture, ringTexture } from '../engine/textures';
 import { segmentBlocked, SPHERES, type Sphere } from './bodies';
 import { BODIES, bodyPosition, Surface, type BodyDef } from './data';
 import { ATMO_FRAG, PLANET_BAKE, PLANET_FRAG, PLANET_VERT, RING_FRAG, RING_VERT } from './planetBake';
@@ -41,6 +41,8 @@ class Planet {
   private readonly axisWorld = new Vector3(0, 1, 0);
   private readonly sunDirWorld = new Vector3();
   private cloudShift = 0;
+  /** World size of one texel of the surface map at the equator. */
+  private readonly texelSize: number;
   readonly sphere: Sphere | undefined;
   /** Average sunlit colour, used when the body is only a dot in the sky. */
   readonly tint = new Color();
@@ -52,6 +54,7 @@ class Planet {
     clouds: Texture | null,
     private readonly lowGeo: SphereGeometry,
     private readonly highGeo: SphereGeometry,
+    noise: Texture,
   ) {
     const position = bodyPosition(def.id);
     this.sphere = SPHERES.find((sphere) => sphere.id === def.id);
@@ -61,6 +64,9 @@ class Planet {
     this.axisWorld.applyAxisAngle(new Vector3(0, 0, 1), def.tilt * DEG);
 
     const defines: Record<string, string> = {};
+    const rocky = def.bump > 0;
+    const width = (map.image as { width: number }).width;
+    this.texelSize = (2 * Math.PI * def.radius) / width;
     const uniforms: ShaderMaterial['uniforms'] = {
       uMap: { value: map },
       uSunDir: { value: new Vector3(0, 0, 1) },
@@ -70,6 +76,13 @@ class Planet {
       uBump: { value: def.bump * 0.55 },
       uTexel: { value: new Vector2(1 / (map.image as { width: number }).width, 1 / (map.image as { height: number }).height) },
       uAxis: { value: new Vector3(0, 1, 0) },
+      uNoise: { value: noise },
+      // The noise tile is sized against the map's own texels (its coarsest
+      // cells span two or three), broader and gentler on cloud-top worlds.
+      uNoiseScale: { value: new Vector2(width / (rocky ? 22 : 48), width / (rocky ? 44 : 96)) },
+      uDetail: { value: 0 },
+      uDetailWarp: { value: rocky ? 0.9 : 0.6 },
+      uDetailGrain: { value: rocky ? 0.34 : 0.1 },
     };
     if (def.bump > 0) defines.USE_BUMP = '';
     if (clouds && def.clouds) {
@@ -177,6 +190,11 @@ class Planet {
     const pixels = (def.radius / Math.max(distance, 1)) * viewHeight;
     const wanted = pixels > 90 ? this.highGeo : this.lowGeo;
     if (this.mesh.geometry !== wanted) this.mesh.geometry = wanted;
+    // Fine detail fades in once a texel of the baked map would cover more
+    // than a pixel or so at the nearest point of the surface.
+    const altitude = Math.max(distance - def.radius, def.radius * 0.02);
+    const texelPixels = (this.texelSize / altitude) * viewHeight;
+    u.uDetail!.value = Math.min(1, Math.max(0, (texelPixels - 0.8) / 2.2));
   }
 
   dispose(): void {
@@ -200,6 +218,7 @@ export class Planets {
   readonly planets: Planet[] = [];
   private readonly lowGeo = new SphereGeometry(1, 48, 28);
   private readonly highGeo = new SphereGeometry(1, 144, 80);
+  private readonly noise = detailTexture();
   private dots: Points<BufferGeometry, ShaderMaterial> | null = null;
   private dotFade = new Float32Array(0);
   private readonly tmp = new Vector3();
@@ -232,7 +251,7 @@ export class Planets {
       const map = baker.bake(PLANET_BAKE, { ...base, uMode: { value: 0 } }, { width, height, anisotropy: 4 });
       const emis = def.emissive ? baker.bake(PLANET_BAKE, { ...base, uMode: { value: 1 } }, { width: width / 2, height: height / 2 }) : null;
       const clouds = def.clouds ? baker.bake(PLANET_BAKE, { ...base, uMode: { value: 2 } }, { width, height }) : null;
-      const planet = new Planet(def, map, emis, clouds, this.lowGeo, this.highGeo);
+      const planet = new Planet(def, map, emis, clouds, this.lowGeo, this.highGeo, this.noise);
       this.planets.push(planet);
       this.scene.add(planet.group);
       onProgress(++done, defs.length);

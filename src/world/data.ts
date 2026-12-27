@@ -5,8 +5,10 @@ import { Vector3 } from 'three';
  * interest in VG18. Pure data — no rendering — so it can be unit-tested and
  * reused by the map, missions, traffic and save systems alike.
  *
- * Units are metres-ish "game units": the player ship is ~14 units long,
- * planets are thousands across and the system spans ~2 million.
+ * Units are metres-ish "game units": the player ship is ~14 units long, a
+ * rocky planet is some 25 000 across, a gas giant nearly 80 000, and the
+ * system spans ~3 million. Stations sit about half a planet-radius above
+ * their planet, close enough that it fills the sky.
  */
 
 export const enum Surface {
@@ -123,15 +125,15 @@ export interface RaceDef {
 export const SUN = {
   id: 'helion',
   name: 'Helion',
-  radius: 14_000,
+  radius: 45_000,
   color: 0xfff1d6,
   blurb: 'A stable G-type main-sequence star. Everything in the system falls around it.',
 } as const;
 
 export const BODIES: readonly BodyDef[] = [
   {
-    id: 'cinder', name: 'Cinder', kind: 'planet', surface: Surface.Lava, radius: 2000,
-    orbit: 62_000, angle: 200, lift: 600, tilt: 3, spin: 0.012, seed: 11,
+    id: 'cinder', name: 'Cinder', kind: 'planet', surface: Surface.Lava, radius: 6000,
+    orbit: 140_000, angle: 200, lift: 1200, tilt: 3, spin: 0.012, seed: 11,
     palette: [0x1a1412, 0x3a2a24, 0xff5a12, 0xffd27a], params: [1, 0, 0, 0],
     atmosphere: { color: 0xff6a2a, strength: 0.35, height: 0.04 },
     emissive: { color: 0xff7a2a, nightOnly: false, strength: 2.4 },
@@ -139,16 +141,16 @@ export const BODIES: readonly BodyDef[] = [
     blurb: 'Tidally scorched and split by rivers of magma. Its crust never fully cools.',
   },
   {
-    id: 'aurel', name: 'Aurel', kind: 'planet', surface: Surface.Cloudy, radius: 3600,
-    orbit: 105_000, angle: 310, lift: -900, tilt: 177, spin: 0.004, seed: 23,
+    id: 'aurel', name: 'Aurel', kind: 'planet', surface: Surface.Cloudy, radius: 10_800,
+    orbit: 200_000, angle: 310, lift: -1800, tilt: 177, spin: 0.004, seed: 23,
     palette: [0xa0854e, 0xb3a47d, 0x886630, 0xbcb399], params: [1, 0.5, 0, 0],
     atmosphere: { color: 0xffd98a, strength: 0.9, height: 0.07 },
     bump: 0, specular: 0,
     blurb: 'Wrapped in a crushing golden overcast of acid cloud. Nothing has ever landed and returned.',
   },
   {
-    id: 'meridia', name: 'Meridia', kind: 'planet', surface: Surface.Terra, radius: 4200,
-    orbit: 160_000, angle: 20, lift: 0, tilt: 23, spin: 0.01, seed: 37,
+    id: 'meridia', name: 'Meridia', kind: 'planet', surface: Surface.Terra, radius: 12_600,
+    orbit: 280_000, angle: 20, lift: 0, tilt: 23, spin: 0.01, seed: 37,
     palette: [0x06204a, 0x1a6a8c, 0x2f6b2c, 0xb09a62], params: [0.02, 0.86, 0.35, 0],
     atmosphere: { color: 0x5a9cff, strength: 0.9, height: 0.045 },
     clouds: { cover: 0.34, speed: 0.004, color: 0xffffff },
@@ -157,15 +159,15 @@ export const BODIES: readonly BodyDef[] = [
     blurb: 'The system\'s homeworld: blue oceans, weather, and city lights across the night side.',
   },
   {
-    id: 'luneth', name: 'Luneth', kind: 'moon', parent: 'meridia', surface: Surface.Rock, radius: 1100,
-    orbit: 15_500, angle: 135, lift: 1800, tilt: 2, spin: 0.003, seed: 41,
+    id: 'luneth', name: 'Luneth', kind: 'moon', parent: 'meridia', surface: Surface.Rock, radius: 3300,
+    orbit: 46_500, angle: 135, lift: 5400, tilt: 2, spin: 0.003, seed: 41,
     palette: [0x8f8c88, 0x5d5b59, 0x3a3a3c, 0xcfccc6], params: [1, 0.5, 0, 0],
     bump: 1.6, specular: 0, small: true,
     blurb: 'Meridia\'s airless companion, pocked by four billion years of impacts.',
   },
   {
-    id: 'rustfall', name: 'Rustfall', kind: 'planet', surface: Surface.Desert, radius: 3000,
-    orbit: 225_000, angle: 75, lift: 1200, tilt: 25, spin: 0.011, seed: 53,
+    id: 'rustfall', name: 'Rustfall', kind: 'planet', surface: Surface.Desert, radius: 9000,
+    orbit: 370_000, angle: 75, lift: 2000, tilt: 25, spin: 0.011, seed: 53,
     palette: [0xa8502a, 0xd49a62, 0x5a2a1a, 0xf4ece4], params: [0.9, 0.3, 0, 0],
     atmosphere: { color: 0xe8a070, strength: 0.4, height: 0.035 },
     clouds: { cover: 0.12, speed: 0.006, color: 0xf2d2b0 },
@@ -173,31 +175,31 @@ export const BODIES: readonly BodyDef[] = [
     blurb: 'An iron-oxide desert world of dust storms, dry canyons and thin frost caps.',
   },
   {
-    id: 'pebble', name: 'Pebble', kind: 'moon', parent: 'rustfall', surface: Surface.Rock, radius: 520,
-    orbit: 9000, angle: 250, lift: -500, tilt: 0, spin: 0.02, seed: 59,
+    id: 'pebble', name: 'Pebble', kind: 'moon', parent: 'rustfall', surface: Surface.Rock, radius: 1560,
+    orbit: 27_000, angle: 250, lift: -1500, tilt: 0, spin: 0.02, seed: 59,
     palette: [0x6a5a50, 0x4a3e38, 0x2c2622, 0x8a7a6c], params: [1, 0.75, 0, 0],
     bump: 1.8, specular: 0, small: true,
     blurb: 'A captured asteroid tumbling in low orbit over Rustfall.',
   },
   {
-    id: 'tempest', name: 'Tempest', kind: 'planet', surface: Surface.Gas, radius: 13_000,
-    orbit: 400_000, angle: 140, lift: -1500, tilt: 4, spin: 0.02, seed: 67,
+    id: 'tempest', name: 'Tempest', kind: 'planet', surface: Surface.Gas, radius: 39_000,
+    orbit: 640_000, angle: 140, lift: -2400, tilt: 4, spin: 0.02, seed: 67,
     palette: [0x8a5a3a, 0xd9b48a, 0xf2e6d0, 0xb0492a], params: [15, 2.6, 0.17, 1],
     atmosphere: { color: 0xffd9b0, strength: 0.55, height: 0.03 },
     bump: 0, specular: 0,
     blurb: 'A banded gas giant with a storm large enough to swallow Meridia whole.',
   },
   {
-    id: 'sulfa', name: 'Sulfa', kind: 'moon', parent: 'tempest', surface: Surface.Sulfur, radius: 1300,
-    orbit: 30_000, angle: 40, lift: 300, tilt: 0, spin: 0.006, seed: 71,
+    id: 'sulfa', name: 'Sulfa', kind: 'moon', parent: 'tempest', surface: Surface.Sulfur, radius: 3900,
+    orbit: 90_000, angle: 40, lift: 900, tilt: 0, spin: 0.006, seed: 71,
     palette: [0xad9b3b, 0xb96821, 0xc3c0a6, 0x16100c], params: [1, 0, 0, 0],
     emissive: { color: 0xff5a1a, nightOnly: false, strength: 2 },
     bump: 0.8, specular: 0, small: true,
     blurb: 'Kneaded by Tempest\'s gravity into the most volcanic body in the system.',
   },
   {
-    id: 'viridia', name: 'Viridia', kind: 'moon', parent: 'tempest', surface: Surface.Terra, radius: 2300,
-    orbit: 47_000, angle: 165, lift: -1200, tilt: 12, spin: 0.012, seed: 79,
+    id: 'viridia', name: 'Viridia', kind: 'moon', parent: 'tempest', surface: Surface.Terra, radius: 6900,
+    orbit: 141_000, angle: 165, lift: -3600, tilt: 12, spin: 0.012, seed: 79,
     palette: [0x0a4a4a, 0x2aa89a, 0x1f7a3a, 0x6a8a2a], params: [-0.08, 0.97, 0.05, 0],
     atmosphere: { color: 0x7affd0, strength: 0.9, height: 0.07 },
     clouds: { cover: 0.4, speed: 0.005, color: 0xf0fff8 },
@@ -205,57 +207,57 @@ export const BODIES: readonly BodyDef[] = [
     blurb: 'A warm jungle moon, green from pole to pole under perpetual rainclouds.',
   },
   {
-    id: 'glint', name: 'Glint', kind: 'moon', parent: 'tempest', surface: Surface.Ice, radius: 1500,
-    orbit: 64_000, angle: 285, lift: 900, tilt: 1, spin: 0.005, seed: 83,
+    id: 'glint', name: 'Glint', kind: 'moon', parent: 'tempest', surface: Surface.Ice, radius: 4500,
+    orbit: 192_000, angle: 285, lift: 2700, tilt: 1, spin: 0.005, seed: 83,
     palette: [0xe8f0f4, 0xa8c4d8, 0x8a4a32, 0xffffff], params: [1, 0.25, 0, 0],
     bump: 0.9, specular: 0.25, small: true,
     blurb: 'A shell of fractured ice over a hidden ocean, criss-crossed with rust-coloured cracks.',
   },
   {
-    id: 'halo', name: 'Halo', kind: 'planet', surface: Surface.Gas, radius: 11_000,
-    orbit: 540_000, angle: 250, lift: 2000, tilt: 24, spin: 0.022, seed: 97,
+    id: 'halo', name: 'Halo', kind: 'planet', surface: Surface.Gas, radius: 33_000,
+    orbit: 860_000, angle: 250, lift: 3200, tilt: 24, spin: 0.022, seed: 97,
     palette: [0xb89a62, 0xe0c890, 0xf2e8c4, 0xcaa870], params: [11, 1.2, 0, 0.55],
     atmosphere: { color: 0xffeebb, strength: 0.5, height: 0.03 },
-    rings: { inner: 14_500, outer: 26_000, color: 0xe6d6b0, opacity: 0.9, seed: 5 },
+    rings: { inner: 43_500, outer: 78_000, color: 0xe6d6b0, opacity: 0.9, seed: 5 },
     bump: 0, specular: 0,
     blurb: 'A pale-gold giant crowned by the brightest ring system in known space.',
   },
   {
-    id: 'amberon', name: 'Amberon', kind: 'moon', parent: 'halo', surface: Surface.Cloudy, radius: 2400,
-    orbit: 52_000, angle: 60, lift: 6000, tilt: 0, spin: 0.004, seed: 101,
+    id: 'amberon', name: 'Amberon', kind: 'moon', parent: 'halo', surface: Surface.Cloudy, radius: 7200,
+    orbit: 156_000, angle: 60, lift: 18_000, tilt: 0, spin: 0.004, seed: 101,
     palette: [0xc8762a, 0xe8a04a, 0x8a4a1a, 0xf2c070], params: [0.6, 0.2, 0, 0],
     atmosphere: { color: 0xffa040, strength: 1.1, height: 0.1 },
     bump: 0, specular: 0,
     blurb: 'A moon with an atmosphere thicker than Meridia\'s, hidden under orange hydrocarbon haze.',
   },
   {
-    id: 'cryon', name: 'Cryon', kind: 'planet', surface: Surface.Gas, radius: 7500,
-    orbit: 680_000, angle: 330, lift: -2500, tilt: 82, spin: 0.015, seed: 109,
+    id: 'cryon', name: 'Cryon', kind: 'planet', surface: Surface.Gas, radius: 22_500,
+    orbit: 1_080_000, angle: 330, lift: -4000, tilt: 82, spin: 0.015, seed: 109,
     palette: [0x4a8a8c, 0x5f9a98, 0x78a8a4, 0x36747e], params: [5, 0.5, 0, 0.22],
     atmosphere: { color: 0xa8fff4, strength: 0.45, height: 0.04 },
-    rings: { inner: 10_500, outer: 13_500, color: 0x9ab0b4, opacity: 0.45, seed: 9 },
+    rings: { inner: 31_500, outer: 40_500, color: 0x9ab0b4, opacity: 0.45, seed: 9 },
     bump: 0, specular: 0,
     blurb: 'A pale cyan ice giant knocked onto its side, ringed by thin dark bands.',
   },
   {
-    id: 'abyss', name: 'Abyss', kind: 'planet', surface: Surface.Gas, radius: 7000,
-    orbit: 800_000, angle: 45, lift: 3000, tilt: 28, spin: 0.017, seed: 127,
+    id: 'abyss', name: 'Abyss', kind: 'planet', surface: Surface.Gas, radius: 21_000,
+    orbit: 1_270_000, angle: 45, lift: 4800, tilt: 28, spin: 0.017, seed: 127,
     palette: [0x0c2a8a, 0x1a4ac0, 0x3a72e0, 0x0a1a5a], params: [7, 1.4, 0.12, 0.6],
     atmosphere: { color: 0x4a8aff, strength: 0.8, height: 0.04 },
     bump: 0, specular: 0,
     blurb: 'A deep-blue giant at the edge of the light, wracked by supersonic methane winds.',
   },
   {
-    id: 'shiver', name: 'Shiver', kind: 'moon', parent: 'abyss', surface: Surface.Ice, radius: 1200,
-    orbit: 22_000, angle: 200, lift: -700, tilt: 0, spin: 0.004, seed: 131,
+    id: 'shiver', name: 'Shiver', kind: 'moon', parent: 'abyss', surface: Surface.Ice, radius: 3600,
+    orbit: 66_000, angle: 200, lift: -2100, tilt: 0, spin: 0.004, seed: 131,
     palette: [0xd8e8f0, 0x9ab8e0, 0x5a7aa8, 0xffffff], params: [1, 0.6, 0, 0],
     atmosphere: { color: 0xb0d0ff, strength: 0.2, height: 0.03 },
     bump: 1.2, specular: 0.2, small: true,
     blurb: 'A frozen moon whose nitrogen geysers paint dark streaks across the ice.',
   },
   {
-    id: 'nyx', name: 'Nyx', kind: 'planet', surface: Surface.Exotic, radius: 1700,
-    orbit: 920_000, angle: 190, lift: -4000, tilt: 40, spin: 0.008, seed: 139,
+    id: 'nyx', name: 'Nyx', kind: 'planet', surface: Surface.Exotic, radius: 5100,
+    orbit: 1_460_000, angle: 190, lift: -6400, tilt: 40, spin: 0.008, seed: 139,
     palette: [0x2a1040, 0x5a2a8a, 0x8a4ad0, 0xff5ae0], params: [1, 0, 0, 0],
     atmosphere: { color: 0xb060ff, strength: 0.6, height: 0.05 },
     emissive: { color: 0xff6af0, nightOnly: false, strength: 1.8 },
@@ -266,54 +268,54 @@ export const BODIES: readonly BodyDef[] = [
 
 export const STATIONS: readonly StationDef[] = [
   {
-    id: 'meridia-orbital', name: 'Meridia Orbital', kind: 'hub', body: 'meridia', offset: [-5200, 900, 6200], seed: 1,
+    id: 'meridia-orbital', name: 'Meridia Orbital', kind: 'hub', body: 'meridia', offset: [-16_580, 2090, 8820], seed: 1,
     blurb: 'The busiest port in the system and home to the Pilots\' Guild.',
   },
   {
-    id: 'dustport', name: 'Dustport', kind: 'industrial', body: 'rustfall', offset: [-4600, 500, 3900], seed: 2,
+    id: 'dustport', name: 'Dustport', kind: 'industrial', body: 'rustfall', offset: [-11_990, 1120, -6110], seed: 2,
     blurb: 'Foundries and shipyards fed by Rustfall\'s iron and the belt\'s ore.',
   },
   {
-    id: 'anvil', name: 'Anvil Station', kind: 'mining', body: null, offset: [158_500, 2200, 263_500], seed: 3,
+    id: 'anvil', name: 'Anvil Station', kind: 'mining', body: null, offset: [259_800, 3200, 436_200], seed: 3,
     blurb: 'A mining outpost bolted to the edge of the Shard Fields.',
   },
   {
-    id: 'skydock', name: 'Tempest Skydock', kind: 'refinery', body: 'tempest', offset: [17_500, 2500, -14_000], seed: 4,
+    id: 'skydock', name: 'Tempest Skydock', kind: 'refinery', body: 'tempest', offset: [57_580, 6490, 8090], seed: 4,
     blurb: 'Skims fuel from Tempest\'s upper atmosphere and sells it to anyone with credits.',
   },
   {
-    id: 'ringside', name: 'Ringside', kind: 'resort', body: 'halo', offset: [-21_000, 9500, 16_000], seed: 5,
+    id: 'ringside', name: 'Ringside', kind: 'resort', body: 'halo', offset: [-37_180, 28_500, 69_930], seed: 5,
     blurb: 'A luxury resort and racing club with the best view in the system.',
   },
   {
-    id: 'coldharbor', name: 'Coldharbor', kind: 'science', body: 'shiver', offset: [2400, 600, -1900], seed: 6,
+    id: 'coldharbor', name: 'Coldharbor', kind: 'science', body: 'shiver', offset: [430, 1110, -5640], seed: 6,
     blurb: 'A remote research post studying Shiver\'s geysers. Supplies are always short.',
   },
 ];
 
 export const FIELDS: readonly FieldDef[] = [
   {
-    id: 'shards-a', name: 'Shard Fields', center: [152_000, 1500, 259_000], radius: 6500, flatten: 0.45,
+    id: 'shards-a', name: 'Shard Fields', center: [253_300, 2500, 431_700], radius: 6500, flatten: 0.45,
     count: 640, minSize: 10, maxSize: 240, ice: false, seed: 1001,
     blurb: 'The richest stretch of the main belt. Miners and pirates both work it.',
   },
   {
-    id: 'shards-b', name: 'The Scatter', center: [-262_000, -2000, 152_000], radius: 7500, flatten: 0.4,
+    id: 'shards-b', name: 'The Scatter', center: [-436_700, -3300, 253_300], radius: 7500, flatten: 0.4,
     count: 600, minSize: 12, maxSize: 300, ice: false, seed: 1002,
     blurb: 'A loose, wide swarm of carbon-dark rubble on the far side of the belt.',
   },
   {
-    id: 'graveyard', name: 'The Graveyard', center: [-98_000, 2500, -285_000], radius: 5200, flatten: 0.6,
+    id: 'graveyard', name: 'The Graveyard', center: [-163_300, 4200, -475_000], radius: 5200, flatten: 0.6,
     count: 520, minSize: 8, maxSize: 180, ice: false, seed: 1003,
     blurb: 'Dense rubble around the wreck of a lost freighter. Navigation hazard.',
   },
   {
-    id: 'halo-ice', name: 'Halo Ringfall', center: [-184_700, 2000, -488_400], radius: 4200, flatten: 0.16,
+    id: 'halo-ice', name: 'Halo Ringfall', center: [-294_100, 3200, -751_100], radius: 4200, flatten: 0.16,
     count: 560, minSize: 6, maxSize: 90, ice: true, tilt: 24, seed: 1004,
     blurb: 'A clump of ring ice boulders drifting inside Halo\'s rings.',
   },
   {
-    id: 'trojans', name: 'Tempest Trojans', center: [-375_900, -3000, -136_800], radius: 6000, flatten: 0.55,
+    id: 'trojans', name: 'Tempest Trojans', center: [-601_400, -4800, -218_900], radius: 6000, flatten: 0.55,
     count: 560, minSize: 10, maxSize: 260, ice: false, seed: 1005,
     blurb: 'Asteroids herded by Tempest\'s gravity. A favourite ambush spot.',
   },
@@ -321,27 +323,27 @@ export const FIELDS: readonly FieldDef[] = [
 
 export const POIS: readonly PoiDef[] = [
   {
-    id: 'long-quiet', name: 'ISV Long Quiet', kind: 'derelict', pos: [-97_200, 2700, -284_300], scanRange: 2500, reward: 1500,
+    id: 'long-quiet', name: 'ISV Long Quiet', kind: 'derelict', pos: [-162_500, 4400, -474_300], scanRange: 2500, reward: 1500,
     blurb: 'A bulk freighter that went dark forty years ago. Her cargo is long gone; her logs are not.',
   },
   {
-    id: 'relay-7', name: 'Relay Seven', kind: 'beacon', pos: [20_000, 14_000, 330_000], scanRange: 2500, reward: 600,
+    id: 'relay-7', name: 'Relay Seven', kind: 'beacon', pos: [32_000, 22_000, 528_000], scanRange: 2500, reward: 600,
     blurb: 'An automated navigation relay, still broadcasting to ships that no longer listen.',
   },
   {
-    id: 'lantern', name: 'Lantern Cloud', kind: 'nebula', pos: [330_000, 60_000, -330_000], scanRange: 16_000, reward: 1200,
+    id: 'lantern', name: 'Lantern Cloud', kind: 'nebula', pos: [528_000, 96_000, -528_000], scanRange: 16_000, reward: 1200,
     blurb: 'A knot of glowing gas lit from inside by newborn dust. Sensors struggle here.',
   },
   {
-    id: 'vagabond', name: 'Comet Vagabond', kind: 'comet', pos: [-140_000, 20_000, -60_000], scanRange: 5000, reward: 900,
+    id: 'vagabond', name: 'Comet Vagabond', kind: 'comet', pos: [-238_000, 34_000, -102_000], scanRange: 5000, reward: 900,
     blurb: 'A long-period comet on its first pass through the inner system in ten thousand years.',
   },
   {
-    id: 'obelisk', name: 'The Obelisk', kind: 'artifact', pos: [-905_000, -1500, -166_000], scanRange: 2500, reward: 4000,
+    id: 'obelisk', name: 'The Obelisk', kind: 'artifact', pos: [-1_434_800, 1100, -272_100], scanRange: 2500, reward: 4000,
     blurb: 'A perfectly smooth black slab in orbit of Nyx. It predates everything else out here.',
   },
   {
-    id: 'blackwake', name: 'Blackwake Hideout', kind: 'hideout', pos: [-378_600, -4300, -133_200], scanRange: 4500, reward: 2000,
+    id: 'blackwake', name: 'Blackwake Hideout', kind: 'hideout', pos: [-604_100, -6100, -215_300], scanRange: 4500, reward: 2000,
     blurb: 'A hollowed-out asteroid flying no flag. Pirates launch from here.',
   },
 ];
@@ -371,7 +373,7 @@ export const RACES: readonly RaceDef[] = [
 export const RACE_ORIGINS: Readonly<Record<string, { anchor: 'station' | 'field'; id: string; offset: [number, number, number]; heading?: number }>> = {
   // `heading` turns a station course (degrees, 0 = straight out from the planet). This one is
   // swung aside so it clears both Meridia and its moon Luneth by a wide margin.
-  'meridia-circuit': { anchor: 'station', id: 'meridia-orbital', offset: [1500, 300, -800], heading: -60 },
+  'meridia-circuit': { anchor: 'station', id: 'meridia-orbital', offset: [1500, 300, -800], heading: -45 },
   'shard-slalom': { anchor: 'field', id: 'shards-a', offset: [1500, 0, -2500] },
   'ringfall-run': { anchor: 'field', id: 'halo-ice', offset: [-2300, 0, -2300] },
 };

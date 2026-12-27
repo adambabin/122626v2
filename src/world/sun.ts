@@ -68,7 +68,7 @@ export class Sun {
       toneMapped: false,
     });
     const corona = new Sprite(this.corona);
-    corona.scale.setScalar(SUN.radius * 6.5);
+    corona.scale.setScalar(SUN.radius * 5);
     corona.renderOrder = 3;
     this.group.add(corona);
 
@@ -82,7 +82,7 @@ export class Sun {
       opacity: 0.85,
     });
     const glare = new Sprite(this.glare);
-    glare.scale.setScalar(SUN.radius * 26);
+    glare.scale.setScalar(SUN.radius * 15);
     glare.renderOrder = 4;
     this.group.add(glare);
   }

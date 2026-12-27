@@ -183,7 +183,7 @@ const BASE: ShipStats = {
   energyRegen: 16,
   cargo: 0,
   laserDamage: 12,
-  cruiseSpeed: 32_000,
+  cruiseSpeed: 52_000,
   scan: 1,
 };
 

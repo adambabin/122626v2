@@ -38,7 +38,7 @@ const TYPE_LABEL: Record<NavPoint['type'], string> = {
   race: 'Race course',
 };
 
-const EXTENT = 1_000_000;
+const EXTENT = 1_600_000;
 
 export class MapScreen {
   private readonly overlay = el('div', 'overlay');
