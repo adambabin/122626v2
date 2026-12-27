@@ -131,11 +131,26 @@ try {
     expect(dot < 0.98, `heading did not change (dot ${dot.toFixed(3)})`);
   });
 
-  await step('docks and browses the station', async () => {
-    await page.evaluate(() => window.vg18.debugTeleport('meridia-orbital', -200));
+  await step('docks from a long way off on one tap, and can call it off', async () => {
+    // Well outside the old docking distance, and moving: the offer is still there.
+    await page.evaluate(() => window.vg18.debugTeleport('meridia-orbital', 2400));
     await until((s) => s.dockable === 'meridia-orbital', 'docking was never offered');
-    await page.keyboard.press('KeyG');
-    await until((s) => s.mode === 'docked', 'did not dock');
+    expect(await page.locator('.btn-dock').isVisible(), 'the Dock control is not on screen');
+    await tap('.btn-dock');
+    await until((s) => s.docking === 'meridia-orbital', 'the autopilot did not take the ship');
+    // Brake hands the ship back.
+    await page.keyboard.down('KeyX');
+    await until((s) => s.docking === null, 'brake did not cancel docking');
+    await page.keyboard.up('KeyX');
+    expect((await state()).mode === 'flight', 'cancelling docking left flight');
+    // Ask again and let it finish: the ship flies itself in.
+    await tap('.btn-dock');
+    await until((s) => s.docking === 'meridia-orbital', 'the autopilot did not take the ship the second time');
+    await page.screenshot({ path: `${shots}smoke-autodock.png` });
+    await until((s) => s.mode === 'docked', 'did not dock', 60_000);
+  });
+
+  await step('browses the station', async () => {
     for (const tab of ['market', 'shipyard', 'upgrades', 'contracts']) {
       await page.locator(`.tab[data-tab="${tab}"]`).click();
       await wait(150);

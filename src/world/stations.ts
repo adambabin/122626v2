@@ -27,6 +27,7 @@ const BAY = new Color(0.45, 0.85, 1);
 /** Soft interior glow of a hangar mouth; the bright work is done by the guide lights. */
 const BAY_DEEP = new Color(0.012, 0.04, 0.07);
 const RED = new Color(1, 0.15, 0.1);
+const GREEN = new Color(0.2, 1, 0.35);
 const ACCENTS: Readonly<Record<StationKind, number>> = {
   hub: 0x2c58b0,
   industrial: 0xc8452c,
@@ -250,6 +251,17 @@ function buildStation(def: StationDef): StationModel {
       dockingBay(-170, 36);
       radius = 210;
       break;
+    }
+  }
+  // Approach lights: pairs of buoys marking the way in, widening with distance
+  // so that from outside they read as a funnel pointing at the port.
+  for (let i = 1; i <= 7; i++) {
+    const z = port.z - 40 - i * 105;
+    const spread = 30 + i * 15;
+    const size = 1.5 + i * 0.45;
+    for (const side of [-1, 1]) {
+      b.navLight(new Vector3(side * spread, 0, z), side < 0 ? RED : GREEN, size);
+      b.navLight(new Vector3(0, side * spread, z), BAY, size * 0.8);
     }
   }
   return { builder: b, radius, port };

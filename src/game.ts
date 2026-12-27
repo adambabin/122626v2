@@ -12,6 +12,7 @@ import { Audio } from './systems/audio';
 import { CAMERA_MODES, CameraRig } from './systems/camera';
 import type { DashData } from './systems/cockpit';
 import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
+import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
 import { marketDay } from './systems/economy';
 import { factionAt, FACTIONS, nearStation, territoryAt, type FactionId } from './systems/factions';
 import { Effects } from './systems/fx';
@@ -45,6 +46,8 @@ const FORWARD = new Vector3(0, 0, -1);
 const BOOST_DRAIN = 24;
 const SHIELD_DELAY = 4;
 const AUTOSAVE_SECONDS = 15;
+/** After a launch, how long before the station just left offers docking again. */
+const LAUNCH_QUIET_SECONDS = 7;
 const VIEW_SHIFT = 0.26;
 /** From the hull failing to the ship going up: long enough to see it tumble, short enough not to drag. */
 const DEATH_FUSE = 0.7;
@@ -154,6 +157,11 @@ export class Game {
   private wasCruising = false;
   private nav: NavPoint | null = null;
   private dockable: Station | null = null;
+  /** Station the approach computer is flying the ship into, if it has the ship. */
+  private autoDock: Station | null = null;
+  private autoDockTime = 0;
+  /** Seconds since leaving a station: the Dock control stays out of the way just after a launch. */
+  private sinceLaunch = 99;
   private dockedAt: Station | null = null;
   private readonly hangar = new Vector3();
   private sunlight = 1;
@@ -559,7 +567,8 @@ export class Game {
   private parkAt(station: Station): void {
     const p = this.player;
     const out = tmpA.subVectors(station.port, station.position).normalize();
-    this.hangar.copy(station.position).addScaledVector(out, station.radius + 150);
+    hangarPoint(station.position, out, station.radius, this.hangar);
+    this.autoDock = null;
     p.state.position.copy(this.hangar);
     p.state.velocity.set(0, 0, 0);
     p.state.angular.set(0, 0, 0);
@@ -638,6 +647,7 @@ export class Game {
     this.input.clearActions();
     this.input.setThrottle(0.5);
     this.cameraRig.reset(p.state);
+    this.sinceLaunch = 0;
     this.encounterTimer = 25;
     this.hud.setCredits(this.save.credits);
     if (!this.save.tutorial) {
@@ -924,13 +934,31 @@ export class Game {
         else if (!this.nav) this.hud.toast('Cruise drive spooling. Set a course on the map for auto-steer.');
       }
     }
-    if (input.consume('dock') && this.dockable) {
-      const station = this.dockable;
-      this.audio.click();
-      this.mode = 'docked'; // freeze flight during the fade
-      this.input.setVisible(false);
-      this.transition(() => this.dock(station));
+    if (input.consume('dock')) {
+      if (this.autoDock) this.cancelAutoDock();
+      else if (this.dockable) {
+        // The pilot only has to ask: the approach computer flies the ship in.
+        this.autoDock = this.dockable;
+        this.autoDockTime = 0;
+        this.cruiseOn = false;
+        this.audio.click();
+        this.hud.toast(`Docking at ${this.autoDock.def.name}. Autopilot has the ship; brake to cancel.`, 'info', 2600);
+      }
     }
+  }
+
+  private cancelAutoDock(): void {
+    if (!this.autoDock) return;
+    this.autoDock = null;
+    this.hud.toast('Docking cancelled');
+  }
+
+  /** The ship is at the port: fade, then the station screen. */
+  private finishDocking(station: Station): void {
+    this.autoDock = null;
+    this.mode = 'docked'; // freeze flight during the fade
+    this.input.setVisible(false);
+    this.transition(() => this.dock(station));
   }
 
   private massLockReason(): string {
@@ -993,7 +1021,7 @@ export class Game {
         this.hud.toast(`Cruise disengaged. ${this.massLockReason()}`, 'bad');
       } else if (nav && navGap < 260 && state.cruiseCharge > 0) {
         this.cruiseOn = false;
-        this.hud.toast(`Arrived: ${nav.name}`, 'good');
+        this.hud.toast(nav.type === 'station' ? `Arrived: ${nav.name}. Tap Dock and the autopilot takes you in.` : `Arrived: ${nav.name}`, 'good', nav.type === 'station' ? 4500 : 3200);
         this.audio.chime();
       }
     }
@@ -1009,7 +1037,18 @@ export class Game {
 
     // --- Fly ------------------------------------------------------------------
     if (flight.boost && p.energy <= 1) flight.boost = false;
-    stepFlight(state, flight, p.stats, env, dt);
+    const docking = this.autoDock;
+    if (docking && (flight.brake || this.racing.active)) this.cancelAutoDock();
+    if (this.autoDock && docking) {
+      this.autoDockTime += dt;
+      const out = tmpC.subVectors(docking.port, docking.position).normalize();
+      if (stepApproach(state, docking.position, out, docking.radius, dt) || this.autoDockTime > APPROACH_TIMEOUT) {
+        this.finishDocking(docking);
+        return;
+      }
+    } else {
+      stepFlight(state, flight, p.stats, env, dt);
+    }
     if (state.boosting) p.energy = Math.max(0, p.energy - BOOST_DRAIN * dt);
     p.energy = Math.min(p.stats.energy, p.energy + p.stats.energyRegen * dt);
     p.sinceHit += dt;
@@ -1025,7 +1064,7 @@ export class Game {
     if (!p.alive) return;
 
     // --- Combat, racing ------------------------------------------------------
-    this.combat.firePlayer(p, dt, input.fire && !state.cruising);
+    this.combat.firePlayer(p, dt, input.fire && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
     this.racing.update(dt, state.position, save.raceBest);
 
@@ -1038,8 +1077,10 @@ export class Game {
     this.audio.engine(flight.brake ? 0 : flight.throttle, state.boosting ? 1 : 0, state.cruiseCharge, true);
 
     // --- Docking --------------------------------------------------------------
-    const canDock = nearStation.distance < nearStation.station.radius + 1200 && state.speed < 340 && hostileRange > 4000 && !this.racing.active;
-    this.dockable = canDock ? nearStation.station : null;
+    const refusal = dockRefusal(nearStation.distance, nearStation.station.radius, state.cruising, hostileRange, this.racing.active !== null);
+    this.sinceLaunch += dt;
+    const offered = refusal === null && (this.sinceLaunch > LAUNCH_QUIET_SECONDS || nearStation.station !== this.dockedAt);
+    this.dockable = offered || this.autoDock === nearStation.station ? nearStation.station : null;
 
     // --- Slow systems (4 Hz) ---------------------------------------------------
     this.slowTimer -= dt;
@@ -1105,6 +1146,12 @@ export class Game {
     // Stations and landmarks: simple bounding spheres.
     for (const station of this.stations.list) {
       if (!station.group.visible) continue;
+      // Arriving gently is arriving: a slow touch docks instead of denting the hull.
+      const reach = station.radius * 0.42 + p.radius;
+      if (station === this.dockable && state.speed < DOCK_CONTACT_SPEED && pos.distanceToSquared(station.position) <= reach * reach) {
+        this.finishDocking(station);
+        return;
+      }
       this.bounceOff(station.position, station.radius * 0.42);
     }
     for (const poi of this.pois.list) {
@@ -1165,6 +1212,7 @@ export class Game {
     const p = this.player;
     p.alive = false;
     p.hull = 0;
+    this.autoDock = null;
     this.mode = 'dead';
     this.deathTimer = DEATH_SECONDS;
     this.deathClock = 0;
@@ -1397,7 +1445,7 @@ export class Game {
         'Drag the left side of the screen to steer. Pull down to climb.',
         'Slide the strip on the left edge to set your speed. Hold {boost} for a burst.',
         'Open the map {map}, pick a destination, then press {cruise} to cross the system.',
-        'Slow down near a station and press {dock} to trade, take contracts and repair.',
+        'Fly near a station and press {dock}: the autopilot takes you in. Trade, take contracts and repair there.',
         'Tap {ship} any time for parts, upgrades and paint. {pause} pauses.',
       ];
       const step = Math.floor(this.hintTimer / 7);
@@ -1606,6 +1654,7 @@ export class Game {
       calls: this.renderer.gl.info.render.calls,
       triangles: this.renderer.gl.info.render.triangles,
       dockable: this.dockable?.def.id ?? null,
+      docking: this.autoDock?.def.id ?? null,
       racing: this.racing?.active?.def.id ?? null,
       shipRadius: p.model?.geo.radius ?? 0,
       shipView: this.shipView,
