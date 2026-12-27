@@ -97,6 +97,19 @@ try {
 
   await step('launches into flight', async () => {
     await page.locator('.title .pill.primary').tap();
+    // First the ship flies itself out of the bay, watched from outside, with the controls put away.
+    await until((s) => s.mode === 'flight' && s.departing, 'the departure never began');
+    const leaving = await page.evaluate(() => {
+      const game = window.vg18;
+      const station = game.stations.byId(game.save.station);
+      return { from: game.player.state.position.distanceTo(station.position) - station.radius, eye: game.renderer.camera.position.distanceTo(game.player.state.position) };
+    });
+    expect(leaving.from < 420, `the ship should start at the port, not ${Math.round(leaving.from)} m off`);
+    expect(leaving.eye > 25 && leaving.eye < 400, `the camera should be watching from beside the bay, not ${Math.round(leaving.eye)} m away`);
+    expect(await page.locator('.hud').isHidden(), 'the flight controls should be put away while the ship leaves');
+    await page.screenshot({ path: `${shots}smoke-departure.png` });
+    await until((s) => !s.departing, 'the departure never ended', 8_000);
+    expect(await page.locator('.hud').isVisible(), 'the flight controls should come up when the ship is clear');
     await until((s) => s.mode === 'flight' && s.speed > 50, 'ship never got under way');
     await page.screenshot({ path: `${shots}smoke-flight.png` });
   });
@@ -212,7 +225,12 @@ try {
     await page.locator('.panel-body .row.wanted').first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${shots}smoke-wanted.png` });
     await tap('.float-action:has-text("Launch")');
-    await until((s) => s.mode === 'flight', 'did not launch from the station');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch from the station');
+    // A touch anywhere ends the shot and hands over the ship there and then.
+    await wait(700);
+    await page.touchscreen.tap(420, 200);
+    await until((s) => !s.departing, 'a touch should end the departure', 1_500);
+    expect((await state()).speed > 100, 'a ship handed over early should already be under way');
   });
 
   await step('opens the map and closes it four different ways', async () => {
@@ -884,7 +902,7 @@ try {
     const passage = taken.find((m) => m.kind === 'passenger');
     expect(escort && passage, `both contracts should be held, not ${JSON.stringify(taken)}`);
     await tap('.float-action:has-text("Launch")');
-    await until((s) => s.mode === 'flight', 'did not launch');
+    await until((s) => s.mode === 'flight' && !s.departing, 'did not launch');
 
     // The shuttle waits at the edge of the lanes until the pilot comes alongside.
     await until((s) => s.escort && s.escort.stage === 'waiting' && s.escort.name === escort.name, 'the shuttle is not waiting');
@@ -932,7 +950,7 @@ try {
     expect(Number(fare[1]) < 90 && paid < passage.reward && paid > passage.reward * 0.35, `a shaken passenger should pay less than the full ${passage.reward}, not ${paid} at comfort ${fare[1]}%`);
     await page.screenshot({ path: `${shots}smoke-passenger.png` });
     await tap('.float-action:has-text("Launch")');
-    await until((s) => s.mode === 'flight', 'did not launch again');
+    await until((s) => s.mode === 'flight' && !s.departing, 'did not launch again');
   });
 
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {

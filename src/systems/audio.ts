@@ -476,6 +476,13 @@ export class Audio {
     else this.tone('sawtooth', 820, 160, 0.16, volume, 0, true);
   }
 
+  /** Docking clamps letting go: a heavy clunk and a hiss. */
+  clamps(): void {
+    this.tone('square', 90, 45, 0.16, 0.22, 0.05);
+    this.tone('sine', 140, 60, 0.3, 0.2, 0.05);
+    this.burst(0.5, 0.12, 6000, 1800, 'highpass', 0.12);
+  }
+
   /** Lightning in a nebula: a crack, then a long low roll. */
   thunder(): void {
     this.burst(0.18, 0.3, 5200, 900, 'highpass');

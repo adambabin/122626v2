@@ -27,6 +27,7 @@ import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wa
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
 import { weaponById } from './ship/weapons';
+import { Departure, DEPARTURE } from './systems/departure';
 import { Lightning, murkAt, RICH_GOODS, sightAt, type Murk } from './systems/nebula';
 import { MurkView } from './world/murk';
 import { PhotoScreen } from './ui/photo';
@@ -233,6 +234,8 @@ export class Game {
   private readonly wound = new DamageEmitter();
   /** Seconds since leaving a station: the Dock control stays out of the way just after a launch. */
   private sinceLaunch = 99;
+  /** The few seconds after launch in which the ship flies itself out of the bay. */
+  private departure: Departure | null = null;
   private dockedAt: Station | null = null;
   private readonly hangar = new Vector3();
   private sunlight = 1;
@@ -606,6 +609,12 @@ export class Game {
       }
     });
     window.addEventListener('pageshow', () => this.audio.resume());
+    // Any touch or key ends the departure shot and hands over the ship.
+    const skipDeparture = (): void => {
+      if (this.departure?.skippable && !this.paused) this.departure.skip();
+    };
+    window.addEventListener('pointerdown', skipDeparture, { passive: true });
+    window.addEventListener('keydown', skipDeparture);
 
     // Keys that close things. Flight keys are handled by Input, but that only
     // runs while flying, and a menu must never need the mouse to get out of.
@@ -770,6 +779,7 @@ export class Game {
     const out = tmpA.subVectors(station.port, station.position).normalize();
     hangarPoint(station.position, out, station.radius, this.hangar);
     this.autoDock = null;
+    this.departure = null;
     p.state.position.copy(this.hangar);
     p.state.velocity.set(0, 0, 0);
     p.state.angular.set(0, 0, 0);
@@ -845,11 +855,14 @@ export class Game {
     this.paused = false;
     this.stationUi.hide();
     this.renderer.setViewShift(0);
-    this.hud.setVisible(true);
-    this.input.setVisible(true);
+    // The ship flies itself out of the bay first, watched from outside; the controls come up when it is clear.
+    this.departure = new Departure(p.state.position, p.state.forward, p.stats.maxSpeed * DEPARTURE.exit);
+    p.state.velocity.set(0, 0, 0);
+    this.hud.setVisible(false);
+    this.input.setVisible(false);
     this.input.clearActions();
-    this.input.setThrottle(0.5);
-    this.cameraRig.reset(p.state);
+    this.input.setThrottle(DEPARTURE.exit);
+    this.audio.clamps();
     this.sinceLaunch = 0;
     this.encounterTimer = 25;
     this.hud.setCredits(this.save.credits);
@@ -1101,6 +1114,8 @@ export class Game {
       this.cameraRig.wreck(cameraDt, state, p.model.geo.radius, this.crashFloor);
     } else if (this.photoView) {
       this.cameraRig.orbit(cameraDt, state.position, p.model.geo.radius, false, this.photoDistance);
+    } else if (this.departure) {
+      this.cameraRig.watch(cameraDt, this.departure.eye, state.position);
     } else if (this.mode === 'flight' && !this.shipView) {
       this.cameraRig.update(dt, state, p.model, cruise, this.sunlight, this.input.flight);
     } else {
@@ -1259,6 +1274,24 @@ export class Game {
     return best;
   }
 
+  /** Leaving the bay: the ship flies itself out along the port's axis, then the pilot has it. */
+  private updateDeparture(dt: number): void {
+    const departure = this.departure!;
+    const p = this.player;
+    const done = departure.update(dt);
+    departure.place(p.state.position, p.state.velocity);
+    p.state.speed = departure.speed;
+    p.state.angular.set(0, 0, 0);
+    p.model.setThrust(departure.thrust, this.time);
+    this.audio.engine(departure.thrust, 0, 0, true);
+    if (!done) return;
+    this.departure = null;
+    this.hud.setVisible(true);
+    this.input.setVisible(true);
+    this.input.clearActions();
+    this.cameraRig.reset(p.state, true);
+  }
+
   private updateFlight(dt: number): void {
     const p = this.player;
     const state = p.state;
@@ -1266,6 +1299,7 @@ export class Game {
     const save = this.save;
     save.playTime += dt;
 
+    if (this.departure) return this.updateDeparture(dt);
     input.update(dt);
     this.handleActions();
     if (this.mode !== 'flight' || this.paused) return;
@@ -2358,6 +2392,7 @@ export class Game {
       sight: Number.isFinite(this.combat.sight) ? Math.round(this.combat.sight) : null,
       flash: this.lightning.flash,
       fog: this.renderer.nearScene.fog instanceof FogExp2 ? this.renderer.nearScene.fog.density : null,
+      departing: this.departure !== null,
       weapon: this.save.weapon,
       beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,

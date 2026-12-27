@@ -68,10 +68,15 @@ export class CameraRig {
   }
 
   /** Snap the lag so a teleport (undock, respawn) doesn't swing the view. */
-  reset(state: ShipState): void {
+  /** @param cut also snap the lens to the flight view's, for a hard cut from another shot */
+  reset(state: ShipState, cut = false): void {
     this.lagged.copy(state.quaternion);
     this.initialised = true;
     this.wrecking = false;
+    if (cut) {
+      this.fov = BASE_FOV;
+      this.renderer.setFov(this.fov);
+    }
   }
 
   /**
@@ -161,6 +166,20 @@ export class CameraRig {
       camera.position.addScaledVector(tmp.set(1, 0, 0).applyQuaternion(camera.quaternion), shakeVec.x * 0.6);
       camera.position.addScaledVector(tmp.set(0, 1, 0).applyQuaternion(camera.quaternion), shakeVec.y * 0.6);
     }
+  }
+
+  /** A fixed outside view that follows the ship with its eye: the shot of it leaving a station. */
+  watch(dt: number, eye: Vector3, target: Vector3): void {
+    const { camera } = this.renderer;
+    this.renderer.cockpitVisible = false;
+    this.wrecking = false;
+    // A slightly long lens: the ship is the subject, with the station behind it.
+    this.fov += (30 - this.fov) * damp(9, dt);
+    this.renderer.setFov(this.fov);
+    camera.position.copy(eye);
+    camera.up.copy(UP);
+    camera.lookAt(target);
+    this.initialised = false;
   }
 
   /** Slow orbit around a parked ship (title screen, hangar, shipyard). */
