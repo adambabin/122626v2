@@ -13,15 +13,18 @@ import {
   SphereGeometry,
   Vector2,
   Vector3,
+  type Object3D,
   type PerspectiveCamera,
   type Scene,
   type Texture,
 } from 'three';
 import type { Baker } from '../engine/bake';
+import { Rng } from '../engine/rng';
 import { detailTexture, ringTexture } from '../engine/textures';
 import { segmentBlocked, SPHERES, type Sphere } from './bodies';
 import { BODIES, bodyPosition, Surface, type BodyDef } from './data';
 import { ATMO_FRAG, PLANET_BAKE, PLANET_FRAG, PLANET_VERT, RING_FRAG, RING_VERT } from './planetBake';
+import { horizonAngle, STORM, StormLights, surfaceUv } from './storms';
 
 const DEG = Math.PI / 180;
 const SUN_COLOR = new Color(1.85, 1.78, 1.68);
@@ -41,6 +44,10 @@ class Planet {
   private readonly axisWorld = new Vector3(0, 1, 0);
   private readonly sunDirWorld = new Vector3();
   private cloudShift = 0;
+  /** Lightning in the cloud tops, on worlds that have weather for it. */
+  readonly storm: StormLights | null = null;
+  private readonly below = new Vector3();
+  private readonly spot = { u: 0, v: 0 };
   /** World size of one texel of the surface map at the equator. */
   private readonly texelSize: number;
   readonly sphere: Sphere | undefined;
@@ -55,6 +62,8 @@ class Planet {
     private readonly lowGeo: SphereGeometry,
     private readonly highGeo: SphereGeometry,
     noise: Texture,
+    /** The dearer touches: cloud shadows, a second cloud deck, towns picked out at night. */
+    extras: boolean,
   ) {
     const position = bodyPosition(def.id);
     this.sphere = SPHERES.find((sphere) => sphere.id === def.id);
@@ -85,6 +94,25 @@ class Planet {
       uDetailGrain: { value: rocky ? 0.34 : 0.1 },
     };
     if (def.bump > 0) defines.USE_BUMP = '';
+    if (extras) defines.PLANET_EXTRAS = '';
+    const sky: Record<string, string> = {};
+    if (def.aurora) {
+      defines.USE_AURORA = '';
+      sky.USE_AURORA = '';
+      const centre = Math.sin(def.aurora.latitude * DEG);
+      // How fast the curtain falls away either side of the oval: half its width, as a difference in the sine of latitude.
+      const half = Math.sin(Math.min(89, def.aurora.latitude + def.aurora.width / 2) * DEG) - centre;
+      uniforms.uAuroraColor = { value: linear(def.aurora.color) };
+      uniforms.uAuroraFringe = { value: linear(def.aurora.fringe) };
+      uniforms.uAurora = { value: new Vector3(centre, half, def.aurora.strength) };
+      uniforms.uTime = { value: def.seed };
+    }
+    if (def.storms) {
+      defines.USE_STORM = '';
+      this.storm = new StormLights(def.storms.rate, new Rng(def.seed * 31 + 7));
+      uniforms.uFlash = { value: this.storm.flashes };
+      uniforms.uFlashColor = { value: linear(def.storms.color).multiplyScalar(1.6) };
+    }
     if (clouds && def.clouds) {
       defines.USE_CLOUDS = '';
       uniforms.uClouds = { value: clouds };
@@ -126,7 +154,11 @@ class Planet {
           uColor: { value: linear(def.atmosphere.color) },
           uStrength: { value: def.atmosphere.strength * 1.5 },
           uCosLimb: { value: Math.sqrt(1 - 1 / (shell * shell)) },
+          ...(def.aurora
+            ? { uAuroraColor: uniforms.uAuroraColor!, uAuroraFringe: uniforms.uAuroraFringe!, uAurora: uniforms.uAurora!, uAxis: uniforms.uAxis!, uNoise: uniforms.uNoise!, uTime: uniforms.uTime! }
+            : {}),
         },
+        defines: sky,
         vertexShader: PLANET_VERT,
         fragmentShader: ATMO_FRAG,
         side: BackSide,
@@ -181,6 +213,7 @@ class Planet {
       this.cloudShift = (this.cloudShift + def.clouds.speed * dt) % 1;
       u.uCloudShift!.value = this.cloudShift;
     }
+    if (def.aurora) u.uTime!.value = ((u.uTime!.value as number) + dt) % 4000;
     if (def.rings) {
       (u.uCenter!.value as Vector3).copy(this.group.position).applyMatrix4(camera.matrixWorldInverse);
       (u.uRingNormal!.value as Vector3).copy(this.ringNormalWorld).transformDirection(camera.matrixWorldInverse);
@@ -195,6 +228,14 @@ class Planet {
     const altitude = Math.max(distance - def.radius, def.radius * 0.02);
     const texelPixels = (this.texelSize / altitude) * viewHeight;
     u.uDetail!.value = Math.min(1, Math.max(0, (texelPixels - 0.8) / 2.2));
+    if (this.storm) {
+      const near = distance - def.radius < def.radius * STORM.reach;
+      if (near || this.storm.lit) {
+        // Strikes land on the part of the globe below the camera, wherever the planet has turned to.
+        surfaceUv((this.mesh as Object3D).worldToLocal(this.below.copy(camera.position)).normalize(), this.spot);
+        this.storm.update(dt, this.spot.u, this.spot.v, horizonAngle(def.radius, distance), near);
+      }
+    }
   }
 
   dispose(): void {
@@ -224,7 +265,11 @@ export class Planets {
   private readonly tmp = new Vector3();
   private readonly tmp2 = new Vector3();
 
-  constructor(private readonly scene: Scene) {}
+  /** @param extras the dearer touches (cloud shadows, a second cloud deck, towns at night); off on the lowest quality */
+  constructor(
+    private readonly scene: Scene,
+    private readonly extras = true,
+  ) {}
 
   /** Bakes one body per frame so the loading screen stays responsive. */
   async build(
@@ -251,7 +296,7 @@ export class Planets {
       const map = baker.bake(PLANET_BAKE, { ...base, uMode: { value: 0 } }, { width, height, anisotropy: 4 });
       const emis = def.emissive ? baker.bake(PLANET_BAKE, { ...base, uMode: { value: 1 } }, { width: width / 2, height: height / 2 }) : null;
       const clouds = def.clouds ? baker.bake(PLANET_BAKE, { ...base, uMode: { value: 2 } }, { width, height }) : null;
-      const planet = new Planet(def, map, emis, clouds, this.lowGeo, this.highGeo, this.noise);
+      const planet = new Planet(def, map, emis, clouds, this.lowGeo, this.highGeo, this.noise, this.extras);
       this.planets.push(planet);
       this.scene.add(planet.group);
       onProgress(++done, defs.length);

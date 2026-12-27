@@ -716,6 +716,129 @@ try {
     await until((s) => !s.shipView && !s.paused, 'ship screen did not close the second time');
   });
 
+  await step('looks down on the planets at night: a pole glows, storms flicker and towns show', async () => {
+    // What changes on screen when one thing is switched off: the biggest difference in any cell of a grid.
+    const grid = () => page.evaluate(() => window.vg18.debugSample(12, 6));
+    const change = (a, b) => {
+      let best = { size: 0, colour: [0, 0, 0] };
+      for (let i = 0; i < a.length; i++) {
+        const colour = [a[i][0] - b[i][0], a[i][1] - b[i][1], a[i][2] - b[i][2]];
+        const size = Math.abs(colour[0]) + Math.abs(colour[1]) + Math.abs(colour[2]);
+        if (size > best.size) best = { size, colour };
+      }
+      return best;
+    };
+    const over = (id, phase, latitude, altitude, pitch) =>
+      page.evaluate(([id, phase, latitude, altitude, pitch]) => {
+        const game = window.vg18;
+        game.combat.clear();
+        return game.debugOver(id, phase, latitude, altitude, pitch);
+      }, [id, phase, latitude, altitude, pitch]);
+    const hush = (id, quiet) =>
+      page.evaluate(([id, quiet]) => {
+        const planet = window.vg18.planets.planets.find((item) => item.def.id === id);
+        if (quiet) {
+          window.__storm = planet.storm.update;
+          planet.storm.update = () => 0;
+          for (const flash of planet.storm.flashes) flash.z = 0;
+        } else {
+          planet.storm.update = window.__storm;
+        }
+      }, [id, quiet]);
+
+    // Every world with weather or polar lights was built with them.
+    const built = await page.evaluate(() =>
+      window.vg18.planets.planets.map((planet) => ({
+        id: planet.def.id,
+        aurora: 'USE_AURORA' in planet.material.defines,
+        storm: 'USE_STORM' in planet.material.defines,
+        extras: 'PLANET_EXTRAS' in planet.material.defines,
+        wantsAurora: Boolean(planet.def.aurora),
+        wantsStorm: Boolean(planet.def.storms),
+      })),
+    );
+    for (const planet of built) {
+      expect(planet.aurora === planet.wantsAurora && planet.storm === planet.wantsStorm, `${planet.id} was built without its weather (${JSON.stringify(planet)})`);
+      expect(planet.extras, `${planet.id} should have cloud shadows and the rest at this quality`);
+    }
+
+    // Tempest's night pole: the oval is there, and it is pink.
+    expect(await over('tempest', 150, 65, 14_000, 25), 'could not get over Tempest');
+    await hush('tempest', true);
+    await wait(700);
+    const lit = await grid();
+    await page.screenshot({ path: `${shots}smoke-aurora.png` });
+    await page.evaluate(() => {
+      const aurora = window.vg18.planets.planets.find((item) => item.def.id === 'tempest').material.uniforms.uAurora.value;
+      window.__aurora = aurora.z;
+      aurora.z = 0;
+    });
+    await wait(300);
+    const dark = await grid();
+    await page.evaluate(() => {
+      window.vg18.planets.planets.find((item) => item.def.id === 'tempest').material.uniforms.uAurora.value.z = window.__aurora;
+    });
+    const glow = change(lit, dark);
+    expect(glow.size > 25, `no polar lights over Tempest's night pole (${JSON.stringify(glow)})`);
+    expect(glow.colour[0] > glow.colour[1] && glow.colour[2] > glow.colour[1], `Tempest's polar lights should be pink, not ${JSON.stringify(glow.colour)}`);
+
+    // Lightning: strikes come by themselves, and land where they can be seen.
+    await hush('tempest', false);
+    await over('tempest', 165, 20, 9000, 20);
+    const strike = await page.waitForFunction(
+      () => {
+        const planet = window.vg18.planets.planets.find((item) => item.def.id === 'tempest');
+        const flash = planet.storm.flashes.find((item) => item.z > 0.05);
+        return flash ? { u: flash.x, v: flash.y, below: planet.spot } : null;
+      },
+      null,
+      { timeout: 20_000, polling: 30 },
+    );
+    const where = await strike.jsonValue();
+    const du = Math.abs(where.u - where.below.u);
+    expect(Math.min(du, 1 - du) < 0.2 && Math.abs(where.v - where.below.v) < 0.3, `lightning should land in view, not at ${JSON.stringify(where)}`);
+    // And a stroke shows: hold one alight just ahead of the ship and look for it.
+    await hush('tempest', true);
+    await wait(300);
+    const before = await grid();
+    await page.evaluate(() => {
+      const planet = window.vg18.planets.planets.find((item) => item.def.id === 'tempest');
+      planet.storm.flashes[0].set(planet.spot.u + 0.012, planet.spot.v + 0.03, 1, 0.0055);
+    });
+    await wait(300);
+    const flashed = await grid();
+    await page.screenshot({ path: `${shots}smoke-lightning.png` });
+    const bolt = change(flashed, before);
+    expect(bolt.size > 12 && Math.min(...bolt.colour) > 2, `a lightning stroke on the night side should show as light (${JSON.stringify(bolt)})`);
+    await hush('tempest', false);
+
+    // Meridia's night side: the towns are lit, and warm.
+    await over('meridia', 165, 5, 4000, 20);
+    await hush('meridia', true);
+    await wait(700);
+    const towns = await grid();
+    await page.screenshot({ path: `${shots}smoke-nightside.png` });
+    await page.evaluate(() => {
+      const strength = window.vg18.planets.planets.find((item) => item.def.id === 'meridia').material.uniforms.uEmisStrength;
+      window.__towns = strength.value;
+      strength.value = 0;
+    });
+    await wait(300);
+    const unlit = await grid();
+    await page.evaluate(() => {
+      window.vg18.planets.planets.find((item) => item.def.id === 'meridia').material.uniforms.uEmisStrength.value = window.__towns;
+    });
+    await hush('meridia', false);
+    const lights = change(towns, unlit);
+    expect(lights.size > 6 && lights.colour[0] > lights.colour[2], `Meridia's night side should show warm town lights (${JSON.stringify(lights)})`);
+
+    // Far from any planet the storms hold their fire. (Out by the relay: nobody's haunt, so nothing is stirred up for later steps.)
+    await page.evaluate(() => window.vg18.debugTeleport('relay-7', 3000));
+    await wait(1500);
+    const quiet = await page.evaluate(() => window.vg18.planets.planets.filter((planet) => planet.storm?.lit).map((planet) => planet.def.id));
+    expect(quiet.length === 0, `storms should be dark with nobody near: ${quiet.join(', ')}`);
+  });
+
   await step('flies into a nebula: the view closes in, pursuers lose the ship, and there is rich cargo adrift', async () => {
     await page.evaluate(() => {
       const game = window.vg18;

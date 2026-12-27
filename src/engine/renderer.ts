@@ -128,6 +128,43 @@ export class Renderer {
     }
   }
 
+  /**
+   * The picture just drawn, boiled down to a grid of average colours (each
+   * channel 0 to 255), row by row from the top left. Only good in the same
+   * turn as the draw, while the picture is still in the buffer.
+   */
+  sample(cols: number, rows: number): number[][] {
+    const gl = this.gl.getContext();
+    const width = gl.drawingBufferWidth;
+    const height = gl.drawingBufferHeight;
+    const pixels = new Uint8Array(width * height * 4);
+    gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+    const cells: number[][] = [];
+    for (let row = 0; row < rows; row++) {
+      // The buffer's first row is the bottom of the screen.
+      const y0 = Math.floor(((rows - 1 - row) * height) / rows);
+      const y1 = Math.floor(((rows - row) * height) / rows);
+      for (let col = 0; col < cols; col++) {
+        const x0 = Math.floor((col * width) / cols);
+        const x1 = Math.floor(((col + 1) * width) / cols);
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const i = (y * width + x) * 4;
+            r += pixels[i]!;
+            g += pixels[i + 1]!;
+            b += pixels[i + 2]!;
+          }
+        }
+        const count = Math.max(1, (x1 - x0) * (y1 - y0));
+        cells.push([r / count, g / count, b / count]);
+      }
+    }
+    return cells;
+  }
+
   render(): void {
     const { gl, camera, farCamera } = this;
     camera.updateMatrixWorld();

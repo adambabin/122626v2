@@ -50,7 +50,7 @@ import { MapScreen } from './ui/map';
 import { Menus } from './ui/menus';
 import { StationScreen } from './ui/station';
 import { Asteroids } from './world/asteroids';
-import { nearestSphere, routeAround, segmentBlocked, sunlightAt, type Sphere } from './world/bodies';
+import { nearestSphere, routeAround, segmentBlocked, SPHERES, sunlightAt, type Sphere } from './world/bodies';
 import { BODIES, navPointById, navPoints, POIS, RACES, stationPosition, STATIONS, SUN, type NavPoint } from './world/data';
 import { Planets } from './world/planets';
 import { Pois } from './world/pois';
@@ -102,6 +102,7 @@ class Player implements PlayerCombatant {
 const tmpA = new Vector3();
 const tmpB = new Vector3();
 const tmpC = new Vector3();
+const tmpD = new Vector3();
 /** At rest: what a drifting wreck's smoke inherits. */
 const ZERO = new Vector3();
 const tmpQ = new Quaternion();
@@ -217,6 +218,8 @@ export class Game {
   private photoDistance = 1;
   /** Set by the shutter; the next frame drawn is the picture. */
   private photoShot = false;
+  /** A test's request for the colour of part of the next picture drawn. */
+  private sampleAsked: { cols: number; rows: number; resolve: (cells: number[][]) => void } | null = null;
   private photo!: PhotoScreen;
   private loaded = false;
   private last = 0;
@@ -335,7 +338,7 @@ export class Game {
     this.sun = new Sun(baker, glow, flare);
     r.farScene.add(this.sun.group);
 
-    this.planets = new Planets(r.farScene);
+    this.planets = new Planets(r.farScene, profile.planetExtras);
     await this.planets.build(baker, profile.planetTexture, r.pixelRatio, (done, total) => {
       progress(0.06 + 0.66 * (done / total), `Surveying ${BODIES[done - 1]?.name ?? 'planets'}`);
     });
@@ -1090,6 +1093,11 @@ export class Game {
       }
     }
     r.render();
+    if (this.sampleAsked) {
+      const { cols, rows, resolve } = this.sampleAsked;
+      this.sampleAsked = null;
+      resolve(r.sample(cols, rows));
+    }
     if (this.photoShot) {
       // Read the picture back in the same turn it was drawn, while it is still in the buffer.
       this.photoShot = false;
@@ -2372,6 +2380,38 @@ export class Game {
     return true;
   }
 
+  /**
+   * Puts the ship over a planet or moon for a look at it.
+   * @param phase degrees round from the point under the sun (0 = noon, 180 = midnight)
+   * @param latitude degrees north of the body's equator plane (world up)
+   * @param altitude height above the surface
+   * @param pitch degrees the nose is raised from straight down (90 = level with the horizon)
+   */
+  debugOver(id: string, phase = 0, latitude = 0, altitude = 4000, pitch = 0): boolean {
+    const sphere = SPHERES.find((item) => item.id === id);
+    if (!sphere) return false;
+    const p = this.player;
+    const sunward = tmpA.copy(sphere.center).multiplyScalar(-1).normalize();
+    const east = tmpB.crossVectors(WORLD_UP, sunward).normalize();
+    const a = (phase * Math.PI) / 180;
+    const b = (latitude * Math.PI) / 180;
+    const up = tmpC.copy(sunward).multiplyScalar(Math.cos(a) * Math.cos(b)).addScaledVector(east, Math.sin(a) * Math.cos(b)).addScaledVector(WORLD_UP, Math.sin(b)).normalize();
+    p.state.position.copy(sphere.center).addScaledVector(up, sphere.radius + altitude);
+    // Nose down at the ground, then raised toward the horizon ahead (along the direction of travel round the planet).
+    const ahead = tmpD.crossVectors(up, tmpB.crossVectors(up, WORLD_UP).lengthSq() < 1e-6 ? east : tmpB.crossVectors(WORLD_UP, up)).normalize();
+    const c = (pitch * Math.PI) / 180;
+    const nose = ahead.multiplyScalar(Math.sin(c)).addScaledVector(up, -Math.cos(c)).normalize();
+    faceAlong(p.state.quaternion, nose);
+    p.state.forward.copy(nose);
+    p.state.velocity.set(0, 0, 0);
+    p.state.angular.set(0, 0, 0);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    this.input.setThrottle(0);
+    this.cameraRig.reset(p.state);
+    return true;
+  }
+
   debugState(): Record<string, unknown> {
     const p = this.player;
     return {
@@ -2526,6 +2566,13 @@ export class Game {
   }
 
   /** What the sound mixer is putting out right now. */
+  /** The next picture drawn, as a grid of average colours (0 to 255 a channel), row by row from the top left. */
+  debugSample(cols = 1, rows = 1): Promise<number[][]> {
+    return new Promise((resolve) => {
+      this.sampleAsked = { cols, rows, resolve };
+    });
+  }
+
   /** How many particles, pieces of wreckage and flashes are in flight. */
   debugFx(): { particles: number; shards: number; flares: number } {
     return this.fx.counts;

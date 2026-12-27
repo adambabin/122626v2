@@ -56,6 +56,14 @@ export interface BodyDef {
   rings?: RingDef;
   /** Glowing surface features (lava, city lights…). */
   emissive?: { color: number; nightOnly: boolean; strength: number };
+  /**
+   * Polar lights on the night side: a wandering oval round each pole.
+   * `latitude` is where the oval sits and `width` how broad it is, in degrees.
+   * `color` is the body of the curtain, `fringe` its poleward edge.
+   */
+  aurora?: { color: number; fringe: number; strength: number; latitude: number; width: number };
+  /** Lightning in the cloud tops: strikes a second across the part of the globe in view. */
+  storms?: { rate: number; color: number };
   /** Strength of terrain relief shading. 0 for gas giants. */
   bump: number;
   /** Ocean glint strength. */
@@ -162,6 +170,7 @@ export const BODIES: readonly BodyDef[] = [
     orbit: 200_000, angle: 310, lift: -1800, tilt: 177, spin: 0.004, seed: 23,
     palette: [0xa0854e, 0xb3a47d, 0x886630, 0xbcb399], params: [1, 0.5, 0, 0],
     atmosphere: { color: 0xffd98a, strength: 0.9, height: 0.07 },
+    storms: { rate: 0.5, color: 0xfff0c8 },
     bump: 0, specular: 0,
     blurb: 'Wrapped in a crushing golden overcast of acid cloud. Nothing has ever landed and returned.',
   },
@@ -172,6 +181,8 @@ export const BODIES: readonly BodyDef[] = [
     atmosphere: { color: 0x5a9cff, strength: 0.9, height: 0.045 },
     clouds: { cover: 0.34, speed: 0.004, color: 0xffffff },
     emissive: { color: 0xffc670, nightOnly: true, strength: 1.6 },
+    aurora: { color: 0x4dff9a, fringe: 0xc050ff, strength: 0.85, latitude: 67, width: 4 },
+    storms: { rate: 0.45, color: 0xdfe8ff },
     bump: 1.1, specular: 1,
     blurb: 'The system\'s homeworld: blue oceans, weather, and city lights across the night side.',
   },
@@ -203,6 +214,8 @@ export const BODIES: readonly BodyDef[] = [
     orbit: 640_000, angle: 140, lift: -2400, tilt: 4, spin: 0.02, seed: 67,
     palette: [0x8a5a3a, 0xd9b48a, 0xf2e6d0, 0xb0492a], params: [15, 2.6, 0.17, 1],
     atmosphere: { color: 0xffd9b0, strength: 0.55, height: 0.03 },
+    aurora: { color: 0xff5ab4, fringe: 0x7a5aff, strength: 0.9, latitude: 72, width: 2.4 },
+    storms: { rate: 1.1, color: 0xe8ecff },
     bump: 0, specular: 0,
     blurb: 'A banded gas giant with a storm large enough to swallow Meridia whole.',
   },
@@ -220,6 +233,7 @@ export const BODIES: readonly BodyDef[] = [
     palette: [0x0a4a4a, 0x2aa89a, 0x1f7a3a, 0x6a8a2a], params: [-0.08, 0.97, 0.05, 0],
     atmosphere: { color: 0x7affd0, strength: 0.9, height: 0.07 },
     clouds: { cover: 0.4, speed: 0.005, color: 0xf0fff8 },
+    storms: { rate: 0.6, color: 0xe0fff0 },
     bump: 1, specular: 0.8,
     blurb: 'A warm jungle moon, green from pole to pole under perpetual rainclouds.',
   },
@@ -235,6 +249,8 @@ export const BODIES: readonly BodyDef[] = [
     orbit: 860_000, angle: 250, lift: 3200, tilt: 24, spin: 0.022, seed: 97,
     palette: [0xb89a62, 0xe0c890, 0xf2e8c4, 0xcaa870], params: [11, 1.2, 0, 0.55],
     atmosphere: { color: 0xffeebb, strength: 0.5, height: 0.03 },
+    aurora: { color: 0x6ab4ff, fringe: 0xb48cff, strength: 0.85, latitude: 74, width: 2.4 },
+    storms: { rate: 0.4, color: 0xfff4d8 },
     rings: { inner: 43_500, outer: 78_000, color: 0xe6d6b0, opacity: 0.9, seed: 5 },
     bump: 0, specular: 0,
     blurb: 'A pale-gold giant crowned by the brightest ring system in known space.',
@@ -252,6 +268,7 @@ export const BODIES: readonly BodyDef[] = [
     orbit: 1_080_000, angle: 330, lift: -4000, tilt: 82, spin: 0.015, seed: 109,
     palette: [0x4a8a8c, 0x5f9a98, 0x78a8a4, 0x36747e], params: [5, 0.5, 0, 0.22],
     atmosphere: { color: 0xa8fff4, strength: 0.45, height: 0.04 },
+    aurora: { color: 0x5affd8, fringe: 0x5a8cff, strength: 0.8, latitude: 66, width: 3 },
     rings: { inner: 31_500, outer: 40_500, color: 0x9ab0b4, opacity: 0.45, seed: 9 },
     bump: 0, specular: 0,
     blurb: 'A pale cyan ice giant knocked onto its side, ringed by thin dark bands.',
@@ -261,6 +278,8 @@ export const BODIES: readonly BodyDef[] = [
     orbit: 1_270_000, angle: 45, lift: 4800, tilt: 28, spin: 0.017, seed: 127,
     palette: [0x0c2a8a, 0x1a4ac0, 0x3a72e0, 0x0a1a5a], params: [7, 1.4, 0.12, 0.6],
     atmosphere: { color: 0x4a8aff, strength: 0.8, height: 0.04 },
+    aurora: { color: 0x8a6aff, fringe: 0xff6ad0, strength: 0.9, latitude: 70, width: 3 },
+    storms: { rate: 0.8, color: 0xcfe0ff },
     bump: 0, specular: 0,
     blurb: 'A deep-blue giant at the edge of the light, wracked by supersonic methane winds.',
   },
