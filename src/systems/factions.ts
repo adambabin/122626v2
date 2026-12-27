@@ -12,7 +12,7 @@ import type { LauncherDef } from './flares';
  */
 
 export type FactionId = 'pirate' | 'quillid' | 'dreth' | 'nacre';
-export type EnemyKind = 'raider' | 'carrier' | 'needle' | 'broodmother' | 'lancer' | 'bulwark' | 'shard' | 'prism';
+export type EnemyKind = 'raider' | 'carrier' | 'needle' | 'broodmother' | 'queen' | 'lancer' | 'bulwark' | 'dreadnought' | 'shard' | 'prism' | 'heart';
 
 export const FACTION_IDS: readonly FactionId[] = ['pirate', 'quillid', 'dreth', 'nacre'];
 
@@ -119,6 +119,13 @@ export interface EnemyDef {
     /** Whatever stands proud of the hull, as balls in her own frame: x, y, z, radius. */
     knobs: readonly (readonly [number, number, number, number])[];
   };
+  /**
+   * One of the factions' great ships (systems/bosses.ts): met only as a set
+   * piece, never in an ordinary wing, and built several times the size of her class.
+   */
+  great?: true;
+  /** A ball in the middle of a big ship that the pilot cannot fly through. */
+  core?: number;
   /** Credits paid for the kill at tier 0. */
   bounty: number;
   /** Hull colour, also used for its wreckage. */
@@ -177,6 +184,16 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
     abilities: { spawn: { kind: 'needle', every: 9, batch: 2, max: 5 } },
   },
 
+  // The hive's mother, met only as a set piece (systems/bosses.ts). Slow, soft and never alone.
+  queen: {
+    kind: 'queen', faction: 'quillid', label: 'Hive Queen', hull: 950, shield: 0, speed: 95, boost: 130, accel: 34, pitch: 0.26, yaw: 0.24,
+    minRadius: 40, heavy: true, great: true, core: 22, bounty: 2000, paint: 0x2a3320, trim: 0xb89a30, glow: 0xd8ff5a,
+    // A wide spray of spit: easy to see coming, hard to be wholly clear of up close.
+    weapon: { ...PULSE, damage: 6, speed: 1500, shots: 5, fan: 0.085, burst: 1, gap: 0, cooldown: [1.9, 2.7], range: 3000, cone: 0.7, spread: 0.02, size: 1.7, color: 0xc8ff5a, sound: 1 },
+    ai: { attackRange: 3000, breakNear: 0, breakTime: [3, 4], standoff: 1700 },
+    abilities: { spawn: { kind: 'needle', every: 7, batch: 3, max: 5 } },
+  },
+
   // --- Dreth: armour and heavy guns ----------------------------------------
   lancer: {
     kind: 'lancer', faction: 'dreth', label: 'Lancer', hull: 110, shield: 60, speed: 230, boost: 420, accel: 130, pitch: 1, yaw: 0.8,
@@ -193,6 +210,16 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
     abilities: { frontArmour: { through: 0.25, arc: 1.05 } },
   },
 
+  // The Dreth's heaviest, met only as a set piece. One great gun, and a bow nothing gets through.
+  dreadnought: {
+    kind: 'dreadnought', faction: 'dreth', label: 'Dreadnought', hull: 1000, shield: 260, speed: 115, boost: 170, accel: 40, pitch: 0.3, yaw: 0.27,
+    minRadius: 38, heavy: true, great: true, core: 16, bounty: 2400, paint: 0x2c3036, trim: 0xd0461a, glow: 0xff7a2e,
+    weapon: { ...PULSE, type: 'lance', damage: 40, speed: 4200, burst: 1, gap: 0, cooldown: [3.4, 4.6], charge: 1.25, range: 4000, cone: 0.32, spread: 0.004, predictive: true, size: 3.4, color: 0xffb060, sound: 1 },
+    ai: { attackRange: 3800, breakNear: 0, breakTime: [3, 4.5], standoff: 1600 },
+    // No lancers of her own until the fight turns: then she may call two.
+    abilities: { frontArmour: { through: 0.2, arc: 1.2 }, spawn: { kind: 'lancer', every: 14, batch: 1, max: 0 } },
+  },
+
   // --- Nacre: jumps and drains ---------------------------------------------
   shard: {
     kind: 'shard', faction: 'nacre', label: 'Shard', hull: 45, shield: 60, speed: 280, boost: 600, accel: 220, pitch: 1.5, yaw: 1.3,
@@ -207,6 +234,14 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
     weapon: { ...PULSE, type: 'drain', damage: 9, energyDrain: 22, speed: 0, burst: 1, gap: 0, cooldown: [0, 0], range: 1500, cone: 0.6, spread: 0, size: 1, color: 0xb49cff, sound: 2 },
     ai: { attackRange: 1500, breakNear: 0, breakTime: [2.5, 3.5], standoff: 1100 },
     abilities: { blink: { cooldown: 9, min: 900, max: 1400, onHit: 0.25 }, regen: { delay: 3.5, rate: 0.12 } },
+  },
+  // What the Nacre grow from, met only as a set piece. Mostly shield, and the shield comes back.
+  heart: {
+    kind: 'heart', faction: 'nacre', label: 'Heart', hull: 380, shield: 620, speed: 140, boost: 210, accel: 80, pitch: 0.7, yaw: 0.7,
+    minRadius: 32, heavy: true, great: true, core: 12, bounty: 2200, paint: 0xeef2fa, trim: 0xd9b45a, glow: 0xfff0c0,
+    weapon: { ...PULSE, type: 'drain', damage: 11, energyDrain: 28, speed: 0, burst: 1, gap: 0, cooldown: [0, 0], range: 1900, cone: 0.8, spread: 0, size: 1.4, color: 0xffe6a0, sound: 2 },
+    ai: { attackRange: 1900, breakNear: 0, breakTime: [2.5, 3.5], standoff: 1350 },
+    abilities: { blink: { cooldown: 8, min: 1100, max: 1700, onHit: 0.12 }, regen: { delay: 3, rate: 0.14 }, spawn: { kind: 'shard', every: 12, batch: 1, max: 0 } },
   },
 };
 

@@ -214,8 +214,8 @@ export class Enemy implements Target {
       const hull = def.faction === 'quillid' ? assets.chitin : def.faction === 'nacre' ? assets.crystal : assets.hull;
       this.model = new ShipModel(assets, { geo: alienGeometry(kind), glow: def.glow }, { singleGlow: !def.keel, shared: true, hull, plume: def.faction !== 'nacre' });
       this.stats = alienStats(def);
-      // A ship already the size of a station is not made bigger for being the mark.
-      if (flagship && !def.keel) scale = 1.2;
+      // A ship already the size of a station, or built great, is not made bigger for being the mark.
+      if (flagship && !def.keel && !def.great) scale = 1.2;
     }
     this.model.group.scale.setScalar(scale);
     this.radius = Math.max(def.minRadius, this.model.geo.radius * 0.9 * scale);
@@ -543,6 +543,28 @@ export class Combat {
       escort.cooldown = this.rng.range(0.5, 2);
     }
     return carrier;
+  }
+
+  /**
+   * One of the alien factions' great ships, with her escort about her. She
+   * comes on nose-first like any of her kind; it is her size that says what she is.
+   * @returns the boss herself
+   */
+  spawnBoss(kind: EnemyKind, center: Vector3, tier: number, playerPosition: Vector3, name: string, bountyId: string, escorts: readonly EnemyKind[]): Enemy {
+    const boss = this.addEnemy(kind, tier, true, name);
+    boss.bounty = bountyId;
+    boss.state.position.copy(center);
+    this.faceAndGo(boss, playerPosition);
+    boss.cooldown = this.rng.range(2, 3);
+    // Her escort are ships in their own right, not her young: what she launches later is on top of them.
+    for (const escortKind of escorts) {
+      if (this.enemies.length >= MAX_ENEMIES) break;
+      const escort = this.addEnemy(escortKind, tier, false, '');
+      escort.state.position.set(this.rng.gauss(), this.rng.gauss() * 0.4, this.rng.gauss()).normalize().multiplyScalar(boss.radius + this.rng.range(160, 380)).add(center);
+      this.faceAndGo(escort, playerPosition);
+      escort.cooldown = this.rng.range(0.5, 2);
+    }
+    return boss;
   }
 
   /**
@@ -1366,6 +1388,7 @@ export class Combat {
     // --- Hulls too big to fly through ---------------------------------------
     if (player.alive) {
       for (const enemy of this.enemies) {
+        if (enemy.def.core) this.fendOff(player, enemy, enemy.state.position, enemy.def.core);
         const keel = enemy.def.keel;
         if (!keel) continue;
         keelEnds(enemy, keel.half);

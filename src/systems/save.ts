@@ -6,6 +6,7 @@ import { navPoints, RACES, STATIONS } from '../world/data';
 import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
 import { sanitizeMission, type Mission } from './missions';
 import { FACTION_IDS, type FactionId } from './factions';
+import { BOSS_FACTIONS, type BossFaction } from './bosses';
 import { cleanGhost, type GhostRun } from './ghost';
 import { cleanHangar, type StoredShip } from './hangar';
 import { cleanLayout, type ControlLayout } from './layout';
@@ -92,6 +93,10 @@ export interface SaveData {
   wantedTaken: number[];
   /** Pirate carriers destroyed. */
   carriersDown: number;
+  /** Bounty contracts collected on each faction's named leaders: enough of one faction's brings out its boss. */
+  marksDown: Record<FactionId, number>;
+  /** Each alien faction's great ships destroyed. */
+  bossesDown: Record<BossFaction, number>;
   /** Prices the pilot's own trading has moved: net units sold lately, by station and commodity. */
   pressure: Record<string, number>;
   /** Seconds of flight time; drives market drift and mission refresh. */
@@ -152,6 +157,8 @@ export function defaultSave(): SaveData {
     standing: {},
     wantedTaken: [],
     carriersDown: 0,
+    marksDown: { pirate: 0, quillid: 0, dreth: 0, nacre: 0 },
+    bossesDown: { quillid: 0, dreth: 0, nacre: 0 },
     pressure: {},
     playTime: 0,
     tutorial: false,
@@ -257,6 +264,10 @@ export function sanitizeSave(raw: unknown): SaveData {
     if (value > 0) save.standing[station.id] = value;
   }
   save.carriersDown = Math.round(num(r.carriersDown, 0, 0, 10_000));
+  const rawMarks = (r.marksDown ?? {}) as Record<string, unknown>;
+  for (const faction of FACTION_IDS) save.marksDown[faction] = Math.round(num(rawMarks[faction], 0, 0, 100_000));
+  const rawBosses = (r.bossesDown ?? {}) as Record<string, unknown>;
+  for (const faction of BOSS_FACTIONS) save.bossesDown[faction] = Math.round(num(rawBosses[faction], 0, 0, 10_000));
   if (Array.isArray(r.wantedTaken)) {
     const taken = r.wantedTaken.filter((n): n is number => Number.isInteger(n) && n >= 0 && n < 100_000);
     save.wantedTaken = [...new Set(taken)].slice(0, 2000);

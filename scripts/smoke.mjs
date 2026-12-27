@@ -57,6 +57,9 @@ try {
   browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
   const context = await browser.newContext({ viewport: { width: 844, height: 390 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true });
   const page = await context.newPage();
+  // SMOKE_SLOW=3 makes this machine about as slow as a hosted one, to find a wait that is too short before a hosted run does.
+  const slow = Number(process.env.SMOKE_SLOW ?? 1);
+  if (slow > 1) await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: slow });
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(`console: ${message.text()}`);
   });
@@ -74,6 +77,19 @@ try {
       if (await predicate(await state())) return;
       if (Date.now() - start > timeout * PATIENCE) throw new Error(message);
       await wait(250);
+    }
+  };
+
+  /**
+   * For what the screen shows. The screen follows the game's state a frame or several behind, and on a
+   * slow machine that is long enough to read the old text: so it is waited for, never read on the instant.
+   */
+  const eventually = async (check, message, timeout = 5_000) => {
+    const start = Date.now();
+    for (;;) {
+      if (await check()) return;
+      if (Date.now() - start > timeout * PATIENCE) throw new Error(message);
+      await wait(100);
     }
   };
 
@@ -234,8 +250,8 @@ try {
     await page.mouse.up();
     const steered = await state();
     expect(steered.credits === start.credits + 50, 'the lesson should pay');
-    expect(/Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
-    expect((await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
+    await eventually(async () => /Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
+    await eventually(async () => (await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
     // The arrow goes where the lesson is: the speed strip until it is at full, then the boost button.
     await page.evaluate(() => window.vg18.input.setThrottle(0.5));
     await until((s) => s.pointing === 'throttle', 'the speed lesson should point at the strip first');
@@ -1417,6 +1433,163 @@ try {
     // Well clear of pirate ground, so she does not come looking during what follows.
     await page.evaluate(() => {
       window.vg18.save.wantedTaken = [0, 1, 2];
+    });
+  });
+
+  await step('brings out an alien great ship after two bounties on its leaders, fights her and is paid', async () => {
+    const bossNow = () =>
+      page.evaluate(() => {
+        const game = window.vg18;
+        const b = game.combat.enemies.find((enemy) => enemy.def.great);
+        if (!b) return null;
+        return { name: b.name, kind: b.def.kind, hull: b.hull, hullMax: b.hullMax, locked: game.combat.target === b, radius: b.radius, escorts: game.combat.enemies.filter((enemy) => enemy !== b && !enemy.mother).length, extra: b.extraYoung, gap: b.position.distanceTo(game.player.state.position) };
+      });
+    const killAll = () =>
+      page.evaluate(() => {
+        const game = window.vg18;
+        for (const enemy of [...game.combat.enemies]) if (game.combat.damageEnemy(enemy, 99999, null, enemy.position)) game.combat.destroyEnemy(enemy);
+      });
+    const before = await state();
+    expect(before.boss === '' && before.bossesDown.quillid === 0 && before.marksDown.quillid === 0, `no great ship should be out yet: ${JSON.stringify([before.boss, before.bossesDown, before.marksDown])}`);
+    // One Quillid leader already collected on, and a contract out on a second, in the Graveyard.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.bountyCooldown.clear();
+      game.save.marksDown.quillid = 1;
+      game.save.missions = [{ id: 'smoke-mark', kind: 'bounty', title: 'Bounty: Broodmother Skrix', text: '', from: 'meridia-orbital', target: 'graveyard', reward: 2000, cargo: 0, timeLeft: 0, mark: 'Broodmother Skrix', comfort: 1 }];
+      window.__heal = setInterval(() => {
+        game.player.hull = game.player.stats.hull;
+        game.player.shield = game.player.stats.shield;
+      }, 150);
+      game.debugTeleport('graveyard', 0);
+    });
+    await until((s) => s.enemies.some((entry) => entry.startsWith('broodmother')), 'the mark never showed in the Graveyard', 15_000);
+    expect((await state()).boss === '', 'her leader is a contract kill, not the great ship herself');
+    const creditsBefore = (await state()).credits;
+    await killAll();
+    await until((s) => s.marksDown.quillid === 2, 'the bounty on the second leader was not counted');
+    await page.locator('.toast', { hasText: /sent out the hive queen ixxa/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the pilot should be told the Hive Queen has come out'));
+    const paid = await state();
+    expect(paid.credits >= creditsBefore + 2000, `the contract should be paid (${creditsBefore} -> ${paid.credits})`);
+    // Her ground is this very place, and she does not arrive on top of the fight just won.
+    await wait(1500);
+    expect((await state()).boss === '', 'she should not turn up the moment she is sent out');
+
+    // After the breather, she is there with her escort, and she is the locked mark.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.bountyCooldown.clear();
+    });
+    await until((s) => s.boss === 'quillid:fight', 'the Hive Queen never showed in the Graveyard', 15_000);
+    const met = await bossNow();
+    expect(met.name === 'Hive Queen Ixxa' && met.kind === 'queen' && met.locked, `she should arrive as the locked mark: ${JSON.stringify(met)}`);
+    expect(met.escorts === 3 && met.radius > 60, `three needles should fly with a ship far bigger than they are: ${JSON.stringify(met)}`);
+    expect(met.gap > 2500, `she should arrive well out, not on top of the pilot: ${met.gap}`);
+    await page.screenshot({ path: `${shots}smoke-boss.png` });
+
+    // She cannot be flown through.
+    const through = await page.evaluate(async () => {
+      const game = window.vg18;
+      const b = game.combat.enemies.find((enemy) => enemy.def.great);
+      game.player.state.velocity.set(0, 0, 0);
+      game.player.state.position.copy(b.position);
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      return { gap: b.position.distanceTo(game.player.state.position), core: b.def.core };
+    });
+    expect(through.gap >= through.core, `the pilot should be put back outside her: ${JSON.stringify(through)}`);
+
+    // Half done for, and the whole brood wakes.
+    await page.evaluate(() => {
+      const b = window.vg18.combat.enemies.find((enemy) => enemy.def.great);
+      b.hull = b.hullMax * 0.45;
+    });
+    await until((s) => s.boss === 'quillid:fury', 'the fight did not turn at half her hull');
+    await page.locator('.toast', { hasText: /whole brood is waking/i }).waitFor({ timeout: 5_000 }).catch(() => expect(false, 'the pilot should be told the fight has turned'));
+    await page
+      .waitForFunction(() => {
+        const b = window.vg18.combat.enemies.find((enemy) => enemy.def.great);
+        return b && b.children > b.def.abilities.spawn.max;
+      }, null, { timeout: 15_000 * PATIENCE })
+      .catch(() => expect(false, 'she never had more young out than her usual few'));
+    expect((await bossNow()).extra === 3, 'she should be allowed more young once the fight turns');
+    expect((await state()).enemies.length <= 12, 'never more ships than the scene allows');
+
+    // Her end: paid on the spot, and every station in the system hears of it.
+    const standingBefore = (await state()).standing;
+    const purse = (await state()).credits;
+    await page.evaluate(() => {
+      const game = window.vg18;
+      const b = game.combat.enemies.find((enemy) => enemy.def.great);
+      b.hull = 1;
+      b.shield = 0;
+      if (game.combat.damageEnemy(b, 50, null, b.position)) game.combat.destroyEnemy(b);
+    });
+    await until((s) => s.bossesDown.quillid === 1, 'her destruction was not recorded');
+    await wait(400);
+    await page.screenshot({ path: `${shots}smoke-boss-end.png` });
+    const after = await state();
+    expect(after.credits === purse + 9000, `her bounty should be paid on the spot (${purse} -> ${after.credits})`);
+    expect(after.boss === '', 'the fight should be over');
+    expect(Object.entries(after.standing).every(([id, value]) => value === Math.min(100, (standingBefore[id] ?? 0) + 8)), `every station should hear of it: ${JSON.stringify(after.standing)}`);
+
+    // The Dreth's turn. Their ground is a gas giant: arriving where the nav computer lets go is near enough.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.combat.clear();
+      game.bountyCooldown.clear();
+      game.save.marksDown.dreth = 2;
+      game.debugTeleport('cryon', 0);
+    });
+    await until((s) => s.boss === 'dreth:fight', 'the Dreadnought never showed off Cryon', 15_000);
+    const dreadnought = await bossNow();
+    expect(dreadnought.name === "Dreadnought Korvath's Anvil" && dreadnought.escorts === 2, `she should come with two lancers: ${JSON.stringify(dreadnought)}`);
+    const armour = await page.evaluate(() => {
+      const game = window.vg18;
+      const b = game.combat.enemies.find((enemy) => enemy.def.great);
+      const total = () => b.hull + b.shield;
+      const forward = b.state.forward.clone();
+      let at = total();
+      game.combat.damageEnemy(b, 100, forward.clone().negate(), b.position);
+      const fromAhead = at - total();
+      at = total();
+      game.combat.damageEnemy(b, 100, forward, b.position);
+      return { fromAhead, fromAstern: at - total() };
+    });
+    expect(armour.fromAstern === 100 && armour.fromAhead > 0 && armour.fromAhead <= 25, `her bow should turn nearly everything: ${JSON.stringify(armour)}`);
+
+    // The board says who is out and where, and how far off the others are.
+    await page.evaluate(() => {
+      clearInterval(window.__heal);
+      const game = window.vg18;
+      game.combat.clear();
+      game.debugTeleport('meridia-orbital', 1500);
+    });
+    await until((s) => s.dockable === 'meridia-orbital', 'docking was not offered');
+    await page.keyboard.press('KeyG');
+    await until((s) => s.mode === 'docked', 'did not dock to read the board', 60_000);
+    const panel = page.locator('.overlay:not([hidden]) .panel-body');
+    await tap('.tab[data-tab="contracts"]');
+    await panel.locator('h3', { hasText: 'Great ships' }).waitFor();
+    const board = await panel.innerText();
+    expect(/quillid: 2 more bounties on their leaders \(1 great ship destroyed so far\)/i.test(board), `the board should count towards the next Hive Queen: ${board.slice(-600)}`);
+    expect(/nacre: 2 more bounties on their leaders\./i.test(board), 'the board should say how far off the Nacre are');
+    const posted = panel.locator('.row.wanted.carrier', { hasText: 'Dreadnought' });
+    await posted.waitFor();
+    const text = await posted.innerText();
+    expect(/korvath's anvil/i.test(text) && /11,000/.test(text) && /off cryon/i.test(text) && /behind her/i.test(text), `the Dreadnought should be posted with her bounty, her ground and how to fight her: ${text}`);
+    await posted.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `${shots}smoke-boss-board.png` });
+    await tap('.float-action:has-text("Launch")');
+    await until((s) => s.mode === 'flight' && s.departing, 'did not launch');
+    await page.touchscreen.tap(420, 200);
+    await until((s) => s.mode === 'flight' && !s.departing, 'the departure did not end');
+    // Nobody out, for what follows.
+    await page.evaluate(() => {
+      const game = window.vg18;
+      game.save.marksDown = { pirate: 0, quillid: 0, dreth: 0, nacre: 0 };
+      game.save.missions = [];
     });
   });
 

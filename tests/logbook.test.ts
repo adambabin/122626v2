@@ -56,6 +56,9 @@ describe('buildLogbook', () => {
     expect(by('dreth').name).toBe('Dreth');
     expect(by('dreth').tip).toBe(FACTIONS.dreth.tip);
     expect(by('dreth').ships).toEqual(['Lancer', 'Bulwark']);
+    // Their great ship goes in the book once one has been brought down.
+    save.bossesDown.dreth = 1;
+    expect(buildLogbook(save).factions.find((faction) => faction.id === 'dreth')!.ships).toEqual(['Lancer', 'Bulwark', 'Dreadnought']);
     expect(by('nacre').met).toBe(true);
     expect(by('nacre').kills).toBe(2);
     expect(by('nacre').ships).toEqual(['Shard', 'Prism']);

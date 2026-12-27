@@ -323,7 +323,14 @@ function prism(b: Builder): void {
   b.eye.set(0, 5, -4);
 }
 
-const BUILDERS: Record<AlienKind, (b: Builder) => void> = { carrier, needle, broodmother, lancer, bulwark, shard, prism };
+const BUILDERS: Record<AlienKind, (b: Builder) => void> = { carrier, needle, broodmother, queen: broodmother, lancer, bulwark, dreadnought: bulwark, shard, prism, heart: prism };
+
+/**
+ * How much bigger a hull is built than its plan. The factions' great ships
+ * are their heavy classes grown several times over, in their own colours, so
+ * a pilot knows at a glance both whose she is and that she is not the usual.
+ */
+const GROWN: Partial<Record<AlienKind, number>> = { carrier: CARRIER_SCALE, queen: 2.7, dreadnought: 2.9, heart: 2.5 };
 
 const cache = new Map<EnemyKind, ShipGeometry>();
 
@@ -332,9 +339,10 @@ export function buildAlienGeometry(kind: AlienKind): ShipGeometry {
   const def = ENEMIES[kind];
   const builder = new Builder(new Color(def.paint), new Color(def.trim), new Color(def.glow));
   BUILDERS[kind](builder);
+  const grown = GROWN[kind] ?? 1;
   // Bigger hulls take the plating texture at a bigger scale, or the plates would be the size of a hand.
-  const geo = builder.build(def.keel ? 0.05 : def.faction === 'dreth' ? 0.12 : 0.21);
-  return kind === 'carrier' ? stretch(geo, [CARRIER_SCALE, CARRIER_SCALE, CARRIER_SCALE]) : geo;
+  const geo = builder.build((def.keel ? 0.05 : def.faction === 'dreth' ? 0.12 : 0.21) / (def.keel ? 1 : grown));
+  return grown === 1 ? geo : stretch(geo, [grown, grown, grown]);
 }
 
 /** The shared hull for an alien class. Every ship of that class draws the same buffers. */
