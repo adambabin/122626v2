@@ -1797,8 +1797,8 @@ try {
       await until((s) => !s.paused && s.mode === 'flight', 'did not get back to flying');
       await wait(600);
     };
-    // Out in the open, standing still, looking at the sun.
-    await page.evaluate(() => {
+    // Out in the open, standing still with the engine idle, looking at the sun.
+    const throttleWas = await page.evaluate(() => {
       const game = window.vg18;
       game.combat.clear();
       game.debugTeleport('meridia', 60000);
@@ -1808,17 +1808,33 @@ try {
       p.forward.copy(to);
       p.velocity.set(0, 0, 0);
       game.cameraRig.reset(p);
+      const was = game.input.flight.throttle;
+      game.input.flight.throttle = 0;
+      return was;
     });
-    await wait(800);
+    // The picture takes a moment to come to rest: the eye stops down with the sun in view, and the view
+    // narrows as the ship slows. How long that takes depends on the machine, so wait for it, not for a clock.
+    const atRest = async () => {
+      let last = await mean();
+      let calm = 0;
+      for (let tries = 0; tries < 60 * PATIENCE; tries += 1) {
+        await wait(400);
+        const now = await mean();
+        calm = Math.abs(now - last) < 0.04 ? calm + 1 : 0;
+        last = now;
+        if (calm >= 3) return now;
+      }
+      throw new Error(`the view never came to rest, so there is nothing steady to compare (${last.toFixed(2)})`);
+    };
     expect((await state()).glow === false, 'glow should be off until High is chosen');
     await glError();
-    const off = await mean();
+    const off = await atRest();
     const offAgain = await mean();
     expect(Math.abs(off - offAgain) < 0.3, `the view should be steady enough to compare (${off} then ${offAgain})`);
 
     await setQuality('High');
     expect((await state()).glow === true, 'High should switch the glow on');
-    const on = await mean();
+    const on = await atRest();
     expect(on > off + 0.4, `the sun and the engine should glow: the frame should be a little brighter (${off.toFixed(2)} -> ${on.toFixed(2)})`);
     expect(on < off + 12, `the glow should be gentle, not a wash over everything (${off.toFixed(2)} -> ${on.toFixed(2)})`);
     expect((await glError()) === 0, 'drawing the glow raised a graphics error');
@@ -1829,17 +1845,19 @@ try {
     expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed size');
     await page.setViewportSize({ width: 844, height: 390 });
     await wait(500);
-    const resized = await mean();
+    const resized = await atRest();
     expect(Math.abs(resized - on) < 1.5, `the glow should look the same after the screen changed size and back (${on.toFixed(2)} -> ${resized.toFixed(2)})`);
     expect((await glError()) === 0, 'the glow raised a graphics error after the screen changed back');
 
     await setQuality('Auto');
     expect((await state()).glow === false, 'leaving High should switch the glow off');
-    const back = await mean();
-    // (The view drifts a little over the seconds this takes: the planets turn and the dust moves.)
-    expect(Math.abs(back - off) < 1.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
+    const back = await atRest();
+    // (Nothing in view moves now, so the two pictures can be held to much less than the glow adds.)
+    expect(Math.abs(back - off) < 0.5, `with the glow off the picture should be as it was (${off.toFixed(2)} -> ${back.toFixed(2)})`);
     expect(on > back + 0.4, `switching the glow off should take the glow away (${on.toFixed(2)} -> ${back.toFixed(2)})`);
     expect((await glError()) === 0, 'switching the glow off raised a graphics error');
+    console.log(`      glow: off ${off.toFixed(2)}, on ${on.toFixed(2)}, resized ${resized.toFixed(2)}, off again ${back.toFixed(2)}`);
+    await page.evaluate((was) => (window.vg18.input.flight.throttle = was), throttleWas);
   });
 
   await step('flies through the jump gate to Carrow, does business there, and comes home', async () => {
