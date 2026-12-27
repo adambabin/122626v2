@@ -20,6 +20,7 @@ import { formatDelta, splitDelta } from './systems/ghost';
 import { GhostShip } from './world/ghostship';
 import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
+import { briefFor, School, type Facts, type SchoolView } from './systems/school';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
@@ -59,6 +60,8 @@ import { typing } from './ui/dom';
 type Mode = 'title' | 'flight' | 'docked' | 'dead';
 
 const FORWARD = new Vector3(0, 0, -1);
+/** How long a flight school brief stays on screen before getting out of the way. */
+const BRIEF_SECONDS = 14;
 const BOOST_DRAIN = 24;
 const SHIELD_DELAY = 4;
 const AUTOSAVE_SECONDS = 15;
@@ -240,8 +243,15 @@ export class Game {
   private heat = 0;
   private warnTimer = 0;
   private orbitDragged = 0;
-  private hintStep = 0;
-  private hintTimer = 0;
+  /** Flight school: the lessons, what the pilot has done this session, and how long the brief has been up. */
+  private school!: School;
+  private readonly facts: Facts = { turned: 0, speed: 0, maxSpeed: 1, docked: null, cruising: false, bought: 0, contracts: 0, refits: 0, mined: 0, kills: 0, races: 0 };
+  private readonly lastHeading = new Vector3(0, 0, -1);
+  private briefShown = 0;
+  /** The lesson just passed, shown once on the station screen. */
+  private schoolPassed = '';
+  /** Hold, contracts and kit as last seen, to tell a purchase from any other change. */
+  private readonly seen = { cargo: 0, missions: 0, kit: 0 };
   private contextLost = false;
   private readonly surveyProgress = new Map<string, number>();
   private readonly bountyCooldown = new Map<string, number>();
@@ -278,6 +288,7 @@ export class Game {
     const loaded = loadSave(this.store);
     this.save = loaded.save;
     this.hadSave = loaded.existed;
+    this.school = new School(this.save.school, this.facts);
     this.profile = qualityProfile(this.save.settings.quality, window.devicePixelRatio || 1);
     this.renderer = new Renderer(canvas, this.profile);
   }
@@ -350,6 +361,7 @@ export class Game {
           this.hud.toast(`Struck a vein: +${got} ${name}`, 'good', 3500);
           this.audio.chime();
         } else this.hud.toast(`+${got} ${name}`, 'good');
+        if (got > 0) this.facts.mined++;
       },
       onShot: (byPlayer, at, sound) => this.audio.laser(byPlayer, at.distanceTo(this.player.state.position), sound),
       onExplosion: (at, big) => {
@@ -379,6 +391,7 @@ export class Game {
       onFinish: (result) => {
         this.audio.gate(true);
         this.ghost.stop();
+        this.facts.races++;
         this.save.credits += result.prize;
         const previous = this.save.raceBest[result.race.id];
         if (result.best) {
@@ -475,6 +488,19 @@ export class Game {
       openShip: () => this.openShip(),
       openPhoto: () => this.openPhoto(),
       soundReady: () => this.audio.ready,
+      school: () => this.schoolView(),
+      skipSchool: () => {
+        this.school.skip();
+        this.schoolPassed = '';
+        this.hud.setHint(null);
+        this.writeSave();
+      },
+      restartSchool: () => {
+        this.school.restart(this.facts);
+        this.schoolPassed = '';
+        this.briefShown = 0;
+        this.writeSave();
+      },
       respawn: () => {
         this.menus.close();
         this.transition(() => {
@@ -518,7 +544,11 @@ export class Game {
       stats: () => this.player.stats,
       day: () => marketDay(this.save.playTime),
       shipChanged: () => this.shipChanged(),
-      changed: () => this.writeSave(),
+      changed: () => {
+        this.notePurchases();
+        this.writeSave();
+      },
+      school: () => this.schoolView(),
       launch: () => {
         sound('click');
         this.transition(() => this.launch());
@@ -757,6 +787,7 @@ export class Game {
       const settings = this.save.settings;
       this.save = defaultSave();
       this.save.settings = settings;
+      this.school = new School(this.save.school, this.facts);
       this.discoveredSet.clear();
       for (const id of this.save.discovered) this.discoveredSet.add(id);
       this.surveyProgress.clear();
@@ -796,10 +827,9 @@ export class Game {
     this.sinceLaunch = 0;
     this.encounterTimer = 25;
     this.hud.setCredits(this.save.credits);
-    if (!this.save.tutorial) {
-      this.hintStep = 1;
-      this.hintTimer = 0;
-    }
+    this.facts.docked = null;
+    this.briefShown = 0;
+    this.schoolPassed = '';
     this.last = performance.now();
   }
 
@@ -816,6 +846,9 @@ export class Game {
     notes.push(...this.promotionLines(standingBefore));
     if (notes.length > extraNotes.length) this.voice.say('contract');
     save.station = station.def.id;
+    this.facts.docked = station.def.id;
+    this.snapshotKit();
+    this.schoolCheck();
     this.discover(station.def.id);
     this.parkAt(station);
     this.syncSave();
@@ -854,6 +887,8 @@ export class Game {
     this.menus.close();
     this.map.hide();
     if (this.mode !== 'flight') return;
+    // Back in the seat: say again what the lesson in hand is.
+    this.briefShown = 0;
     this.stationUi.hide();
     if (wasShipView) {
       this.renderer.setViewShift(0);
@@ -915,6 +950,8 @@ export class Game {
     if (this.mode !== 'flight') return;
     const p = this.player;
     this.syncSave();
+    this.snapshotKit();
+    this.schoolPassed = '';
     this.menus.close();
     this.paused = true;
     this.shipView = true;
@@ -1257,6 +1294,18 @@ export class Game {
     }
     if (state.boosting) p.energy = Math.max(0, p.energy - BOOST_DRAIN * dt);
     p.energy = Math.min(p.stats.energy, p.energy + p.stats.energyRegen * dt);
+    // What the school needs to know of this frame, and its brief: up for a while at the start of
+    // each lesson and after each launch or pause, then out of the way.
+    const facts = this.facts;
+    if (input.steering) facts.turned += this.lastHeading.angleTo(state.forward);
+    this.lastHeading.copy(state.forward);
+    facts.speed = state.velocity.length();
+    facts.maxSpeed = p.stats.maxSpeed;
+    facts.cruising = state.cruising;
+    const lesson = this.school.lesson;
+    this.briefShown += dt;
+    this.hud.setHint(lesson && this.briefShown < BRIEF_SECONDS ? briefFor(lesson, this.save.settings.leftHanded, false) : null);
+
     // The missile warning quickens as one closes, and rises in pitch once a flare would work.
     const near = this.combat.nearestInbound(p, this.seeker);
     if (near) {
@@ -1548,6 +1597,7 @@ export class Game {
   private enemyDestroyed(enemy: Enemy): void {
     const save = this.save;
     save.kills++;
+    this.facts.kills++;
     save.killsBy[enemy.faction]++;
     // A bounty mark pays through its contract; a mother's young pay nothing, or she would be a mint.
     const bounty = enemy.boss || enemy.mother ? 0 : enemy.reward;
@@ -1614,6 +1664,45 @@ export class Game {
     if (this.flareHinted) return;
     this.flareHinted = true;
     this.hud.toast('A flare only fools a missile that is close. Tap Flare when the button lights up.', 'info', 7000);
+  }
+
+  /** Passes the lesson in hand if the pilot has just done it. */
+  private schoolCheck(): void {
+    const passed = this.school.check(this.facts);
+    if (!passed) return;
+    this.save.credits += passed.reward;
+    this.hud.setCredits(this.save.credits);
+    this.audio.chime();
+    this.schoolPassed = `Lesson passed: ${passed.lesson.title} \u00b7 +${credits(passed.reward)}`;
+    this.hud.toast(this.schoolPassed, 'good', 4000);
+    if (passed.graduated) this.hud.toast('Flight school complete. The rest is yours to find.', 'good', 8000);
+    this.briefShown = 0;
+    this.writeSave();
+  }
+
+  private schoolView(): SchoolView | null {
+    const lesson = this.school.lesson;
+    if (!lesson) return this.schoolPassed ? { progress: 'complete', title: 'The rest is yours to find', brief: '', passed: this.schoolPassed } : null;
+    return { progress: this.school.progress, title: lesson.title, brief: briefFor(lesson, this.save.settings.leftHanded, this.mode === 'docked'), passed: this.schoolPassed };
+  }
+
+  /** Hold, contracts and kit as they stand, so the next change can be told apart. */
+  private snapshotKit(): void {
+    const save = this.save;
+    this.seen.cargo = Object.values(save.cargo).reduce((sum, units) => sum + units, 0);
+    this.seen.missions = save.missions.length;
+    this.seen.kit = save.ownedParts.length + Object.values(save.upgrades).reduce((sum, level) => sum + level, 0);
+  }
+
+  /** Called after any deal at a station or on the ship screen: what was it? */
+  private notePurchases(): void {
+    const before = { ...this.seen };
+    this.snapshotKit();
+    if (this.mode === 'docked' && this.seen.cargo > before.cargo) this.facts.bought++;
+    if (this.seen.missions > before.missions) this.facts.contracts++;
+    if (this.seen.kit > before.kit) this.facts.refits++;
+    this.schoolPassed = '';
+    this.schoolCheck();
   }
 
   private announce(faction: FactionId, text: string): void {
@@ -1832,26 +1921,8 @@ export class Game {
     // Auto-lock the first hostile so new players always have a target.
     if (!this.combat.target && this.combat.hostileCount > 0) this.combat.cycleTarget(pos);
 
-    // First-flight hints.
-    if (this.hintStep > 0) {
-      this.hintTimer += dt;
-      const side = save.settings.leftHanded ? 'right' : 'left';
-      const hints = [
-        `Drag the ${side} side of the screen to steer. Pull down to climb.`,
-        `Slide the strip on the ${side} edge to set your speed. Hold {boost} for a burst.`,
-        'Open the map {map}, pick a destination, then press {cruise} to cross the system.',
-        'Fly near a station and press {dock}: the autopilot takes you in. Trade, take contracts and repair there.',
-        'Tap {ship} any time for parts, upgrades and paint. {pause} pauses.',
-      ];
-      const step = Math.floor(this.hintTimer / 7);
-      if (step >= hints.length) {
-        this.hintStep = 0;
-        this.save.tutorial = true;
-        this.hud.setHint(null);
-      } else {
-        this.hud.setHint(hints[step]!);
-      }
-    }
+    // Flight school: has the lesson in hand just been done?
+    this.schoolCheck();
   }
 
   // ===========================================================================
@@ -2059,6 +2130,7 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
       ghost: this.ghost.showing,
       ghosts: Object.keys(this.save.raceGhost),
       raceBest: { ...this.save.raceBest },

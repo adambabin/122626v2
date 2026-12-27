@@ -131,6 +131,33 @@ try {
     expect(dot < 0.98, `heading did not change (dot ${dot.toFixed(3)})`);
   });
 
+  await step('is taught to fly by doing it: the first lessons of flight school', async () => {
+    const brief = async () => ((await page.locator('.hint').isVisible()) ? (await page.locator('.hint').innerText()).replace(/\s+/g, ' ') : '');
+    const start = await state();
+    expect(start.school === '0:steer', `a new pilot should start at the first lesson, not ${start.school}`);
+    expect(/Drag the left side of the screen to steer/.test(await brief()), 'the first lesson should be on screen');
+    // Nothing is passed by waiting: only by doing.
+    await page.mouse.move(130, 250);
+    await page.mouse.down();
+    await page.mouse.move(190, 250, { steps: 4 });
+    await until((s) => s.school === '1:boost', 'swinging the nose round did not pass the steering lesson', 20_000);
+    await page.mouse.up();
+    const steered = await state();
+    expect(steered.credits === start.credits + 50, 'the lesson should pay');
+    expect(/Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
+    expect((await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
+    await page.keyboard.down('KeyR');
+    await page.keyboard.down('ShiftLeft');
+    await until((s) => s.school === '2:dock', 'boosting did not pass the speed lesson', 20_000);
+    await page.keyboard.up('ShiftLeft');
+    await page.keyboard.up('KeyR');
+    await page.screenshot({ path: `${shots}smoke-school.png` });
+    // The brief gets out of the way after a while. Pausing brings it back.
+    await page.evaluate(() => (window.vg18.briefShown = 60));
+    await wait(400);
+    expect((await brief()) === '', 'the lesson should not sit on the screen for good');
+  });
+
   await step('docks from a long way off on one tap, and can call it off', async () => {
     // Well outside the old docking distance, and moving: the offer is still there.
     await page.evaluate(() => window.vg18.debugTeleport('meridia-orbital', 2400));
@@ -149,6 +176,10 @@ try {
     await until((s) => s.docking === 'meridia-orbital', 'the autopilot did not take the ship the second time');
     await page.screenshot({ path: `${shots}smoke-autodock.png` });
     await until((s) => s.mode === 'docked', 'did not dock', 60_000);
+    // Docking was the lesson in hand: the station says so, and what comes next.
+    await until((s) => s.school === '3:buy', 'docking did not pass the docking lesson', 10_000);
+    const card = (await page.locator('.overlay:not([hidden]) .school').innerText()).replace(/\s+/g, ' ');
+    expect(/Lesson passed: Come alongside/i.test(card) && /Flight school 4\/11/i.test(card) && /On the Market tab/i.test(card), `the station should show the lesson, not "${card}"`);
   });
 
   await step('browses the station', async () => {
@@ -174,6 +205,9 @@ try {
     expect(/Standing here: Stranger/i.test(board), 'the station should say how it regards the pilot');
     expect((await page.locator('.panel-body .row.wanted').count()) === 3, 'the wanted board should post three pirates');
     await page.locator('.panel-body .pill', { hasText: 'Accept' }).first().click();
+    // Buying water and taking a contract were the next two lessons.
+    expect((await state()).school === '5:cruise', `buying and taking a contract should pass their lessons, not leave ${(await state()).school}`);
+    expect(/Launch, then open the map/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'a flight lesson read at a station should start with launching');
     await page.screenshot({ path: `${shots}smoke-station.png` });
     await page.locator('.panel-body .row.wanted').first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: `${shots}smoke-wanted.png` });
@@ -312,6 +346,14 @@ try {
     await tap('.btn-pause');
     await paused();
     await page.screenshot({ path: `${shots}smoke-pause.png` });
+    // The pause sheet says what the lesson in hand is, and lets a pilot who knows it all leave.
+    const lesson = await state();
+    expect(lesson.school !== 'done', 'the school should still be running');
+    expect(/Flight school \d+\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the lesson');
+    await tap('.school.with-skip .pill');
+    await until((s) => s.school === 'done', 'skipping did not end the school');
+    expect((await page.locator('.overlay:not([hidden]) .school').count()) === 0, 'the lesson card should go once the school is skipped');
+    expect((await state()).credits === lesson.credits, 'skipping should pay nothing');
     await tap('.overlay .pill:has-text("Resume")');
     await resumed('Resume');
     await tap('.btn-pause');
@@ -345,8 +387,14 @@ try {
     await tap('.setting:has-text("Aim help") button:has-text("Normal")');
     await tap('.setting:has-text("Frame rate") button:has-text("Smooth")');
     await until((s) => s.settings.aimHelp === 'normal' && s.frameGap === 0, 'the settings did not go back');
+    // Flight school can be started again from here, and picks up on the pause sheet.
+    await tap('.setting:has-text("Flight school") button');
+    await until((s) => s.school === '0:steer', 'flight school did not start again');
     await tap('.panel-head .tool[aria-label="Back"]');
     await page.locator('.overlay .pill', { hasText: 'Resume' }).waitFor();
+    expect(/Flight school 1\/11/i.test(await page.locator('.overlay:not([hidden]) .school').innerText()), 'the pause sheet should show the first lesson again');
+    await tap('.school.with-skip .pill');
+    await until((s) => s.school === 'done', 'skipping did not end the school the second time');
     await tap('.tile:has-text("Help")');
     await page.locator('.panel h2', { hasText: 'How to Fly' }).waitFor();
     await tap('.panel-head .close');

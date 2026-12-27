@@ -1,6 +1,6 @@
 import { Vector3, type PerspectiveCamera } from 'three';
 import { add, credits, distance, el, setText, speed } from './dom';
-import { icon, type IconName } from './icons';
+import { icon, type IconName, iconText } from './icons';
 
 /**
  * In-flight heads-up display. Plain DOM over the canvas: text stays crisp at
@@ -254,8 +254,7 @@ export class Hud {
     this.hintEl.hidden = text === null;
     if (text === null || text === this.hintText) return;
     this.hintText = text;
-    const parts = text.split(/\{(\w+)\}/);
-    this.hintEl.replaceChildren(...parts.map((part, i) => (i % 2 ? icon(part as IconName) : part)));
+    this.hintEl.replaceChildren(...iconText(text));
   }
 
   setTarget(name: string | null, shield = 0, hull = 0): void {

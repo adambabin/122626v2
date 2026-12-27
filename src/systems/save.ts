@@ -6,6 +6,7 @@ import { COMMODITIES, PRESSURE_LIMIT, pressureKey } from './economy';
 import { sanitizeMission, type Mission } from './missions';
 import { FACTION_IDS, type FactionId } from './factions';
 import { cleanGhost, type GhostRun } from './ghost';
+import { cleanSchool, freshSchool, type SchoolRecord } from './school';
 
 /**
  * Persistent player progress. Everything is plain JSON in localStorage (which
@@ -84,6 +85,8 @@ export interface SaveData {
   /** Seconds of flight time; drives market drift and mission refresh. */
   playTime: number;
   tutorial: boolean;
+  /** Flight school: which lesson the pilot is on. */
+  school: SchoolRecord;
   settings: Settings;
 }
 
@@ -135,6 +138,7 @@ export function defaultSave(): SaveData {
     pressure: {},
     playTime: 0,
     tutorial: false,
+    school: freshSchool(),
     settings: { ...DEFAULT_SETTINGS },
   };
 }
@@ -241,6 +245,7 @@ export function sanitizeSave(raw: unknown): SaveData {
   }
   save.playTime = num(r.playTime, 0, 0, 1e9);
   save.tutorial = bool(r.tutorial, false);
+  save.school = cleanSchool(r.school, new Set(STATIONS.map((s) => s.id)));
 
   const s = (r.settings ?? {}) as Record<string, unknown>;
   save.settings = {

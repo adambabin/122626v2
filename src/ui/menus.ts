@@ -1,7 +1,8 @@
 import type { QualityLevel } from '../engine/quality';
 import type { AimHelp, Settings } from '../systems/save';
 import { add, button, clear, el, iconButton, onBackdrop } from './dom';
-import { icon, setIcon, type IconName } from './icons';
+import type { SchoolView } from '../systems/school';
+import { icon, iconText, setIcon, type IconName } from './icons';
 
 /**
  * Title screen, pause sheet, settings, help and the "ship lost" screen.
@@ -30,6 +31,10 @@ export interface MenuHost {
   sound(kind: 'click' | 'deny' | 'test'): void;
   /** True when the device is actually producing sound right now. */
   soundReady(): boolean;
+  /** The flight school lesson in hand, or null once the school is over. */
+  school(): SchoolView | null;
+  skipSchool(): void;
+  restartSchool(): void;
 }
 
 const HOW_TO: readonly [readonly IconName[], string, string][] = [
@@ -200,6 +205,23 @@ export class Menus {
     tile('help', 'Help', () => this.showHelp(again, resume));
     body.appendChild(tiles);
 
+    // What to do next, for a pilot still in flight school.
+    const school = this.host.school();
+    if (school && school.brief) {
+      const card = el('div', 'school with-skip');
+      const brief = el('div', 'school-brief');
+      brief.append(...iconText(school.brief));
+      card.append(el('div', 'school-title', `Flight school ${school.progress} \u00b7 ${school.title}`), brief);
+      card.appendChild(
+        button('pill small', 'Skip school', () => {
+          this.host.skipSchool();
+          this.host.sound('click');
+          again();
+        }),
+      );
+      body.appendChild(card);
+    }
+
     // The two switches players reach for mid-flight, without opening Settings.
     const chips = el('div', 'chips');
     const chip = (glyph: () => IconName, label: () => string, on: () => boolean, flip: () => void) => {
@@ -360,6 +382,15 @@ export class Menus {
     body.appendChild(el('p', 'muted', 'Battery saver draws 30 frames a second: the phone runs cooler and lasts longer, at some cost in smoothness.'));
 
     body.appendChild(el('h3', '', 'Pilot data'));
+    const school = el('div', 'setting');
+    school.appendChild(el('span', '', 'Flight school'));
+    const schoolButton = button('pill small', 'Start again', () => {
+      this.host.restartSchool();
+      this.host.sound('click');
+      schoolButton.textContent = 'Started: lesson 1';
+    });
+    school.appendChild(schoolButton);
+    body.appendChild(school);
     const erase = el('div', 'setting');
     erase.appendChild(el('span', '', 'Erase all progress'));
     const eraseButton = button('pill small danger', 'Erase', () => {

@@ -38,6 +38,8 @@ import { navPointById, STATIONS, type StationDef } from '../world/data';
 import { cleanShipName, NAME_MAX, patternById, PATTERNS, randomShipName } from '../ship/livery';
 import { Rng } from '../engine/rng';
 import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
+import type { SchoolView } from '../systems/school';
+import { iconText } from './icons';
 
 /**
  * The ship and station screen. It sits on the left half of the screen so the
@@ -62,6 +64,8 @@ export interface StationHost {
   /** Leave the in-flight ship screen. */
   closeShip(): void;
   sound(kind: 'click' | 'buy' | 'deny'): void;
+  /** The flight school lesson in hand, or null once the school is over. */
+  school(): SchoolView | null;
 }
 
 type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'upgrades' | 'log';
@@ -177,6 +181,7 @@ export class StationScreen {
     this.creditsEl.textContent = credits(this.host.save().credits);
     for (const tab of Array.from(this.tabsEl.children)) tab.classList.toggle('on', (tab as HTMLElement).dataset.tab === this.tab);
     clear(this.body);
+    this.renderSchool();
     if (this.tab === 'overview') this.renderOverview();
     else if (this.tab === 'contracts' && station) this.renderContracts(station);
     else if (this.tab === 'market' && station) this.renderMarket(station);
@@ -184,6 +189,18 @@ export class StationScreen {
     else if (this.tab === 'log') this.renderLog();
     else this.renderUpgrades();
     this.body.scrollTop = scroll;
+  }
+
+  /** The lesson in hand, across the top of every tab until the school is done. */
+  private renderSchool(): void {
+    const school = this.host.school();
+    if (!school) return;
+    const card = el('div', 'school');
+    if (school.passed) card.appendChild(el('div', 'school-passed', school.passed));
+    const brief = el('div', 'school-brief');
+    brief.append(...iconText(school.brief));
+    add(card, el('div', 'school-title', `Flight school ${school.progress} \u00b7 ${school.title}`), brief);
+    this.body.appendChild(card);
   }
 
   private act(ok: boolean, shipChanged = false): void {

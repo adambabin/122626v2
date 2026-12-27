@@ -45,6 +45,14 @@ const PATHS = {
 
 export type IconName = keyof typeof PATHS;
 
+/** Text that names icons in braces ("Hold {boost} for a burst"), as nodes with the icons drawn in. */
+export function iconText(text: string): (Node | string)[] {
+  return text.split(/\{(\w+)\}/).map((part, i) => (i % 2 ? icon(part as IconName) : part));
+}
+
+/** Every icon there is, for checking text that names one in braces. */
+export const ICON_NAMES: readonly string[] = Object.keys(PATHS);
+
 const NS = 'http://www.w3.org/2000/svg';
 
 export function icon(name: IconName, className = ''): SVGSVGElement {

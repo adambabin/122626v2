@@ -50,6 +50,7 @@ backs out of whatever is open.
 
 What there is to do:
 
+- **Learn by doing** — flight school is eleven short lessons that take a new pilot through the game in order: steer, boost, dock, buy, take a contract, cruise, sell somewhere else, refit, mine, fight, race. Each is passed by doing the thing once, never by waiting, and pays a little; finishing pays a purse. The lesson in hand shows for a few seconds in flight with the buttons drawn in, sits at the top of the station and ship screens, and is on the pause sheet, where it can be skipped. Settings can start it again.
 - **Explore** — every planet, moon, station, field and landmark pays a discovery bonus the first time you reach it.
 - **Trade and take contracts** — each station has its own market and a contract board (freight, timed courier runs, bounties, surveys).
 - **Fight** — four factions hold their own ground, each with its own ships and its own way of fighting:
