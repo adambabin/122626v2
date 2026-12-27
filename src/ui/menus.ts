@@ -38,6 +38,9 @@ export interface MenuHost {
   school(): SchoolView | null;
   skipSchool(): void;
   restartSchool(): void;
+  /** Whether the controls tour can be shown from here: only with the flight controls on screen. */
+  canTour(): boolean;
+  showTour(): void;
 }
 
 const HOW_TO: readonly [readonly IconName[], string, string][] = [
@@ -409,6 +412,17 @@ export class Menus {
     });
     school.appendChild(schoolButton);
     body.appendChild(school);
+    if (this.host.canTour()) {
+      const tour = el('div', 'setting');
+      tour.appendChild(el('span', '', 'Controls tour'));
+      tour.appendChild(
+        button('pill small', 'Show me', () => {
+          this.host.sound('click');
+          this.host.showTour();
+        }),
+      );
+      body.appendChild(tour);
+    }
     const erase = el('div', 'setting');
     erase.appendChild(el('span', '', 'Erase all progress'));
     const eraseButton = button('pill small danger', 'Erase', () => {

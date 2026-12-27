@@ -21,6 +21,9 @@ const port = Number(process.env.PORT ?? 4173);
 const origin = `http://127.0.0.1:${port}`;
 const url = `${origin}/?debug`;
 const LOAD_TIMEOUT = 240_000; // software WebGL on CI runners is slow
+// A hosted build machine draws the game several times slower than a desk does. Waits are stretched
+// there, never shortened: a step still passes the moment the game gets to where it should be.
+const PATIENCE = Number(process.env.SMOKE_PATIENCE ?? (process.env.CI ? 4 : 1));
 
 if (!existsSync(`${root}dist/index.html`)) {
   console.error('No build found. Run `npm run build` first.');
@@ -69,13 +72,13 @@ try {
     const start = Date.now();
     for (;;) {
       if (await predicate(await state())) return;
-      if (Date.now() - start > timeout) throw new Error(message);
+      if (Date.now() - start > timeout * PATIENCE) throw new Error(message);
       await wait(250);
     }
   };
 
   /** A finger tap, which is how the game is played. Fails if the control is hidden or covered. */
-  const tap = (selector) => page.locator(selector).first().tap({ timeout: 10_000 });
+  const tap = (selector) => page.locator(selector).first().tap({ timeout: 10_000 * PATIENCE });
 
   const step = async (name, run) => {
     const start = Date.now();
@@ -110,8 +113,81 @@ try {
     await page.screenshot({ path: `${shots}smoke-departure.png` });
     await until((s) => !s.departing, 'the departure never ended', 8_000);
     expect(await page.locator('.hud').isVisible(), 'the flight controls should come up when the ship is clear');
+  });
+
+  await step('is shown round the controls before being asked to use them', async () => {
+    const tour = async () => (await state()).tour;
+    await until((s) => s.tour === '1 / 6' && s.paused, 'a new pilot should be shown the controls first');
+    expect((await state()).pointing === '', 'the lessons\' arrow should wait until the tour is over');
+    // Every stop lights up something that is really on the screen, and its card stays clear of it.
+    const seen = [];
+    for (let stop = 1; stop <= 6; stop++) {
+      await until((s) => s.tour === `${stop} / 6`, `the tour should be at stop ${stop}`);
+      const shown = await page.evaluate(() => {
+        const box = (node) => {
+          const r = node.getBoundingClientRect();
+          return { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
+        };
+        const rings = [...document.querySelectorAll('.tour-ring')].map(box);
+        const controls = [...document.querySelectorAll('.controls .btn, .controls .throttle, .controls .stick-base')].filter((n) => n.getClientRects().length > 0).map(box);
+        return {
+          title: document.querySelector('.tour-title').textContent,
+          card: box(document.querySelector('.tour-card')),
+          rings,
+          arrows: document.querySelectorAll('.tour-marks .tour-arrow').length,
+          labels: [...document.querySelectorAll('.tour-label')].map((n) => n.textContent),
+          // Each ring is drawn round one control: same middle, a little bigger.
+          onControls: rings.every((ring) => controls.some((c) => Math.abs((c.left + c.right) / 2 - (ring.left + ring.right) / 2) < 3 && Math.abs((c.top + c.bottom) / 2 - (ring.top + ring.bottom) / 2) < 3)),
+          width: window.innerWidth,
+          height: window.innerHeight,
+        };
+      });
+      seen.push(shown.title);
+      expect(shown.rings.length >= 1 && shown.arrows === shown.rings.length, `stop ${stop} (${shown.title}) should point at something with an arrow (${shown.rings.length} rings, ${shown.arrows} arrows)`);
+      expect(shown.onControls, `stop ${stop} (${shown.title}) should ring real controls`);
+      expect(shown.rings.length === 1 || shown.labels.length === shown.rings.length, `stop ${stop} points at several things and should name each (${shown.labels})`);
+      const card = shown.card;
+      expect(card.left >= 0 && card.top >= 0 && card.right <= shown.width && card.bottom <= shown.height, `the card for stop ${stop} should be on the screen (${JSON.stringify(card)})`);
+      for (const ring of shown.rings) {
+        const apart = card.left >= ring.right || ring.left >= card.right || card.top >= ring.bottom || ring.top >= card.bottom;
+        expect(apart, `the card for stop ${stop} (${shown.title}) should not cover what it is about`);
+      }
+      if (stop === 2) {
+        await page.screenshot({ path: `${shots}smoke-tour.png` });
+        // Back works, and the first stop has nowhere to go back to.
+        await tap('.tour-buttons .pill:has-text("Back")');
+        await until((s) => s.tour === '1 / 6', 'Back should return to the first stop');
+        expect(await page.locator('.tour-buttons .pill:has-text("Back")').isDisabled(), 'there is nothing before the first stop');
+        await tap('.tour-buttons .pill.primary');
+        await until((s) => s.tour === '2 / 6', 'Next should come forward again');
+      }
+      if (stop === 3) {
+        // The controls under the tour do nothing: a tap on the pause button just moves the tour on.
+        await wait(500);
+        const pause = await page.locator('.btn-pause').boundingBox();
+        await page.touchscreen.tap(pause.x + pause.width / 2, pause.y + pause.height / 2);
+        await until((s) => s.tour === '4 / 6', 'a tap off the card should move the tour on');
+        expect(!(await state()).menu, 'the pause button should not work through the tour');
+        continue;
+      }
+      if (stop === 6) expect(/start flying/i.test(await page.locator('.tour-buttons .pill.primary').innerText()), 'the last stop should hand over the ship');
+      await tap('.tour-buttons .pill.primary');
+    }
+    expect(new Set(seen).size === 6, `each stop should be about something different (${seen.join(', ')})`);
+    await until((s) => s.tour === '' && !s.paused, 'the tour should end and hand over the ship');
+    expect(await page.evaluate(() => window.vg18.save.school.toured), 'the tour should be marked as seen');
+    expect(await page.locator('.btn-dock').isHidden(), 'the dock button was only on show for the tour');
     await until((s) => s.mode === 'flight' && s.speed > 50, 'ship never got under way');
     await page.screenshot({ path: `${shots}smoke-flight.png` });
+
+    // It can be asked for again from the settings, and Escape or Skip ends it at once.
+    await tap('.btn-pause');
+    await tap('.tile:has-text("Settings")');
+    await tap('.setting:has-text("Controls tour") .pill');
+    await until((s) => s.tour === '1 / 6' && s.paused && !s.menu, 'the tour should open from the settings');
+    await page.keyboard.press('Escape');
+    await until((s) => s.tour === '' && !s.paused, 'Escape should end the tour');
+    expect((await tour()) === '', 'the tour should be gone');
   });
 
   await step('plays sound from the first tap, and mutes', async () => {
@@ -137,11 +213,10 @@ try {
     await page.mouse.move(130, 250);
     await page.mouse.down();
     await page.mouse.move(190, 250, { steps: 4 });
-    await wait(1000);
+    // However slowly the machine draws, the nose comes round while the stick is held over.
+    const turn = (s) => before[0] * s.forward[0] + before[1] * s.forward[1] + before[2] * s.forward[2];
+    await until((s) => turn(s) < 0.98, 'heading did not change with the stick held over', 15_000);
     await page.mouse.up();
-    const after = (await state()).forward;
-    const dot = before[0] * after[0] + before[1] * after[1] + before[2] * after[2];
-    expect(dot < 0.98, `heading did not change (dot ${dot.toFixed(3)})`);
   });
 
   await step('is taught to fly by doing it: the first lessons of flight school', async () => {
@@ -149,6 +224,8 @@ try {
     const start = await state();
     expect(start.school === '0:steer', `a new pilot should start at the first lesson, not ${start.school}`);
     expect(/Drag the left side of the screen to steer/.test(await brief()), 'the first lesson should be on screen');
+    await until((s) => s.pointing === 'stick', 'the first lesson should keep an arrow on the stick');
+    expect(await page.locator('.hud .tour-pointer .tour-arrow').isVisible(), 'the arrow should be on screen');
     // Nothing is passed by waiting: only by doing.
     await page.mouse.move(130, 250);
     await page.mouse.down();
@@ -159,11 +236,23 @@ try {
     expect(steered.credits === start.credits + 50, 'the lesson should pay');
     expect(/Slide the strip on the left edge/.test(await brief()), 'the next lesson should take its place');
     expect((await page.locator('.hint svg').count()) === 1, 'the lesson should draw the boost button, not name it');
+    // The arrow goes where the lesson is: the speed strip until it is at full, then the boost button.
+    await page.evaluate(() => window.vg18.input.setThrottle(0.5));
+    await until((s) => s.pointing === 'throttle', 'the speed lesson should point at the strip first');
+    const pointed = await page.evaluate(() => {
+      const tip = document.querySelector('.hud .tour-pointer .tour-arrow').getBoundingClientRect();
+      const strip = document.querySelector('.controls .throttle').getBoundingClientRect();
+      return { gap: Math.min(Math.abs(tip.left - strip.right), Math.abs(tip.right - strip.left), Math.abs(tip.top - strip.bottom), Math.abs(tip.bottom - strip.top)) };
+    });
+    expect(pointed.gap < 40, `the arrow should sit beside the strip, not ${Math.round(pointed.gap)} px from it`);
     await page.keyboard.down('KeyR');
+    await until((s) => s.pointing === 'boost' || s.school !== '1:boost', 'at full speed the arrow should move to the boost button');
     await page.keyboard.down('ShiftLeft');
     await until((s) => s.school === '2:dock', 'boosting did not pass the speed lesson', 20_000);
     await page.keyboard.up('ShiftLeft');
     await page.keyboard.up('KeyR');
+    // No station is in reach yet, so there is no dock button to point at.
+    await until((s) => s.pointing === (s.dockable ? 'dock' : ''), 'the docking lesson should point at the dock button only while there is one');
     await page.screenshot({ path: `${shots}smoke-school.png` });
     // The brief gets out of the way after a while. Pausing brings it back.
     await page.evaluate(() => (window.vg18.briefShown = 60));
@@ -253,6 +342,81 @@ try {
     await until((s) => s.map, 'map did not open with M');
     await page.keyboard.press('KeyM');
     await closed('M');
+  });
+
+  await step('finds its way round a crowded chart: knots open on a tap, and the chart turns, leans and comes back', async () => {
+    const chart = () => page.evaluate(() => window.vg18.map.debugChart());
+    const settled = async (message) => {
+      const start = Date.now();
+      for (;;) {
+        const c = await chart();
+        if (!c.flying) return c;
+        if (Date.now() - start > 8000 * PATIENCE) throw new Error(message);
+        await wait(150);
+      }
+    };
+    await tap('.btn-small[aria-label="System map"]');
+    await until((s) => s.map && s.paused, 'map did not open');
+    await tap('.map-tools [aria-label="Whole system"]');
+    const whole = await settled('the chart never settled on the whole system');
+    const crowded = whole.knots.filter((k) => k.rest.length > 0);
+    expect(whole.depth && whole.view.tilt > 0.5, 'the chart should open leaned back, so heights show');
+    expect(crowded.length >= 4, `at this scale most places share a mark with others (${crowded.length} knots)`);
+    const canvas = await page.locator('.map-canvas').boundingBox();
+    // One tap on a knot flies in until its members stand apart, and picks its chief.
+    const knot = whole.knots.find((k) => k.lead === 'meridia');
+    expect(knot && knot.rest.length >= 2, `Meridia should be drawn with its moon and port (${JSON.stringify(knot)})`);
+    await page.touchscreen.tap(canvas.x + knot.x, canvas.y + knot.y);
+    const opened = await settled('the chart never settled after opening a knot');
+    expect(opened.view.scale < whole.view.scale / 10, `opening a knot should fly well in (${whole.view.scale} -> ${opened.view.scale})`);
+    expect(opened.selected === 'meridia', `the knot's chief should be picked, not ${opened.selected}`);
+    expect(opened.knots.some((k) => k.lead === 'luneth' && k.rest.length === 0), 'the moon should now stand on its own');
+    expect(/MERIDIA/i.test(await page.locator('.map-info').innerText()), 'the panel should describe what was picked');
+    expect((await page.locator('.map-near .near').count()) >= 2, 'what lies close by should be offered');
+    await page.screenshot({ path: `${shots}smoke-map-knot.png` });
+    // The port and the race course beside it are still one mark: a second tap parts them.
+    const port = opened.knots.find((k) => k.lead === 'meridia-orbital');
+    expect(port && port.rest.length >= 1, `the port and its race course should still share a mark (${JSON.stringify(port)})`);
+    await page.touchscreen.tap(canvas.x + port.x, canvas.y + port.y);
+    const parted = await settled('the chart never settled after the second tap');
+    expect(parted.knots.some((k) => k.lead === 'meridia-orbital' && k.rest.length === 0) && parted.knots.some((k) => k.lead === 'meridia-circuit' && k.rest.length === 0), 'two taps should bring any place out on its own');
+    // A place close by is one tap from the panel.
+    await page.locator('.map-near .near', { hasText: 'Luneth' }).tap();
+    expect((await settled('the chart never settled on the moon')).selected === 'luneth', 'a "close by" place should be picked when tapped');
+    // The buttons on the chart: closer, further, flat and in depth, and back to everything.
+    const before = (await settled('')).view.scale;
+    await tap('.map-tools [aria-label="Zoom out"]');
+    const out = (await settled('zooming out never settled')).view.scale;
+    expect(out > before * 1.5, `zoom out should show more (${before} -> ${out})`);
+    await tap('.map-tools [aria-label="Zoom in"]');
+    expect(Math.abs((await settled('zooming in never settled')).view.scale - before) < before * 0.05, 'zoom in should undo zoom out');
+    await tap('.map-tools [aria-label="Flat chart"]');
+    const flat = await settled('the chart never lay flat');
+    expect(!flat.depth && flat.view.tilt < 0.01, 'the chart should lie flat when asked');
+    await tap('.map-tools [aria-label="Chart in depth"]');
+    expect((await settled('the chart never leaned back')).view.tilt > 0.5, 'and lean back again');
+    // Two fingers turn it; "Whole system" squares it up again.
+    const cdp = await context.newCDPSession(page);
+    const cx = canvas.x + canvas.width / 2;
+    const cy = canvas.y + canvas.height / 2;
+    const fingers = (angle, type) =>
+      cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: [
+          { x: cx + Math.cos(angle) * 70, y: cy + Math.sin(angle) * 70, id: 1 },
+          { x: cx - Math.cos(angle) * 70, y: cy - Math.sin(angle) * 70, id: 2 },
+        ],
+      });
+    await fingers(0, 'touchStart');
+    for (let i = 1; i <= 8; i++) await fingers(i * 0.1, 'touchMove');
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const turned = await settled('the chart never settled after turning');
+    expect(Math.abs(turned.view.yaw) > 0.3, `two fingers should turn the chart (yaw ${turned.view.yaw})`);
+    await tap('.map-tools [aria-label="Whole system"]');
+    const again = await settled('the chart never came back to the whole system');
+    expect(Math.abs(again.view.yaw) < 0.01 && Math.abs(again.view.scale - whole.view.scale) < whole.view.scale * 0.02, 'Whole system should put everything back');
+    await tap('.close[aria-label="Close map"]');
+    await until((s) => !s.map && !s.paused, 'map did not close after looking round');
   });
 
   await step('sets a course from the map', async () => {

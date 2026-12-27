@@ -21,6 +21,8 @@ import { GhostShip } from './world/ghostship';
 import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
 import { briefFor, School, type Facts, type SchoolView } from './systems/school';
+import { pointerFor } from './systems/tour';
+import { Tour } from './ui/tour';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
@@ -299,6 +301,8 @@ export class Game {
   private readonly moods = new Map<string, Mood>();
   /** Flight school: the lessons, what the pilot has done this session, and how long the brief has been up. */
   private school!: School;
+  /** The controls tour, and the arrow lessons keep on the control they ask for. */
+  private tour!: Tour;
   private readonly facts: Facts = { turned: 0, speed: 0, maxSpeed: 1, docked: null, cruising: false, bought: 0, contracts: 0, refits: 0, mined: 0, kills: 0, races: 0 };
   private readonly lastHeading = new Vector3(0, 0, -1);
   private briefShown = 0;
@@ -583,6 +587,8 @@ export class Game {
         this.briefShown = 0;
         this.writeSave();
       },
+      canTour: () => this.mode === 'flight' && !this.departure,
+      showTour: () => this.openTour(),
       respawn: () => {
         this.menus.close();
         this.transition(() => {
@@ -604,6 +610,12 @@ export class Game {
       setCourse: (id) => this.setCourse(id),
       closeMap: () => this.closeMap(),
       sound,
+    });
+    this.tour = new Tour(this.ui, this.hud.root, {
+      element: (target) => this.input.tourElement(target),
+      leftHanded: () => this.save.settings.leftHanded,
+      sound: () => this.audio.click(),
+      finished: () => this.closeTour(),
     });
     this.arrange = new ArrangeScreen(this.ui, {
       layout: () => this.save.settings.layout,
@@ -1020,6 +1032,10 @@ export class Game {
    * to close, so the key can go on to mean "pause".
    */
   private closeTop(): boolean {
+    if (this.tour.open) {
+      this.tour.finish();
+      return true;
+    }
     if (this.arrange.open) {
       this.closeArrange();
       return true;
@@ -1092,6 +1108,35 @@ export class Game {
 
   /** Photo mode, from the pause sheet: everything holds still and the camera is free. */
   /** The controls, all on show over whatever is behind, for the pilot to move about. Nothing flies meanwhile. */
+  /**
+   * Stops the game and points at each control in turn. It comes by itself before the first
+   * lesson, and can be asked for again from the settings.
+   */
+  private openTour(): void {
+    if (this.mode !== 'flight' || this.departure || this.tour.open) return;
+    this.menus.close();
+    this.map.hide();
+    this.stationUi.hide();
+    this.shipView = false;
+    this.renderer.setViewShift(0);
+    this.paused = true;
+    this.hud.setVisible(true);
+    this.hud.setHint(null);
+    this.input.setVisible(true);
+    this.input.setTouring(true);
+    this.audio.engine(0, 0, 0, false);
+    // Nothing to point at (no touch controls on this screen): count it as seen.
+    if (!this.tour.show()) this.closeTour();
+  }
+
+  private closeTour(): void {
+    this.tour.hide();
+    this.input.setTouring(false);
+    this.save.school.toured = true;
+    this.writeSave();
+    this.resume();
+  }
+
   private openArrange(back: () => void): void {
     this.menus.close();
     this.arrangeBack = back;
@@ -1537,6 +1582,8 @@ export class Game {
     save.playTime += dt;
 
     if (this.departure) return this.updateDeparture(dt);
+    // A new pilot is shown round the controls before being asked to use them.
+    if (this.school.tourDue) return this.openTour();
     input.update(dt);
     this.handleActions();
     if (this.mode !== 'flight' || this.paused) return;
@@ -2551,6 +2598,12 @@ export class Game {
     if (this.player.shield > this.player.stats.shield * 0.5) this.warnedShield = false;
     const cruiseState = state.cruising ? 'on' : this.cruiseOn ? 'charging' : this.env.massLocked ? 'locked' : 'off';
     this.input.setContext(this.dockable !== null, cruiseState, settings.assist, this.save.missiles, threat, inCockpit);
+    // The lesson in hand keeps an arrow on the control it is asking for.
+    const lesson = this.school.lesson;
+    const asked = lesson
+      ? pointerFor(lesson.id, { throttle: this.input.flight.throttle, canDock: this.dockable !== null, course: this.nav !== null, cruise: cruiseState, combat: threat, brief: this.briefShown < BRIEF_SECONDS, steering: this.input.steering })
+      : null;
+    this.tour.point(asked, 0.1);
     this.audio.setInterior(inCockpit);
     hud.setCockpit(inCockpit);
     // The scope comes up in a nebula too, if only to show how little it can see.
@@ -2773,6 +2826,8 @@ export class Game {
       weapon: this.save.weapon,
       beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
+      tour: this.tour.progress,
+      pointing: this.tour.pointing,
       escort: this.escort ? { stage: this.escort.stage, hull: this.escort.hullLeft, progress: this.escort.progress, name: this.escort.name, hunters: this.combat.enemies.filter((enemy) => enemy.huntsWard).length } : null,
       comfort: this.save.missions.filter((m) => m.kind === 'passenger').map((m) => m.comfort),
       ghost: this.ghost.showing,
