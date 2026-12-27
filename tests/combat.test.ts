@@ -5,6 +5,7 @@ import { computeStats, DEFAULT_SHIP, noUpgrades } from '../src/ship/parts';
 import { ShipAssets, ShipModel } from '../src/ship/shipmesh';
 import { Combat, MAX_ENEMIES, type AbilityCue, type CombatEvents, type Enemy, type PlayerCombatant } from '../src/systems/combat';
 import { ENEMIES, FACTION_IDS, wingFor, type FactionId } from '../src/systems/factions';
+import { FLARE, SEEKER, wouldFool } from '../src/systems/flares';
 import { Effects } from '../src/systems/fx';
 import { Rng } from '../src/engine/rng';
 import type { Asteroids } from '../src/world/asteroids';
@@ -26,6 +27,8 @@ interface Tally {
   drained: number;
   kills: Enemy[];
   cues: Record<AbilityCue, number>;
+  inbound: number;
+  fooled: number;
 }
 
 function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene: Scene } {
@@ -33,7 +36,7 @@ function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene
   const scene = new Scene();
   const assets = new ShipAssets(texture, null, texture);
   const fx = new Effects(scene, texture, 16, 1);
-  const tally: Tally = { shots: 0, playerShots: 0, hits: 0, damage: 0, drained: 0, kills: [], cues: { blink: 0, charge: 0, deflect: 0, spawn: 0, drain: 0 } };
+  const tally: Tally = { shots: 0, playerShots: 0, hits: 0, damage: 0, drained: 0, kills: [], cues: { blink: 0, charge: 0, deflect: 0, spawn: 0, drain: 0 }, inbound: 0, fooled: 0 };
   const events: CombatEvents = {
     onPlayerHit: (damage) => {
       tally.hits++;
@@ -51,6 +54,12 @@ function arena(): { combat: Combat; player: PlayerCombatant; tally: Tally; scene
     onExplosion: () => undefined,
     onAbility: (cue) => {
       tally.cues[cue]++;
+    },
+    onMissileInbound: () => {
+      tally.inbound++;
+    },
+    onMissileFooled: () => {
+      tally.fooled++;
     },
   };
   const rocks = { overlap: () => null } as unknown as Asteroids;
@@ -333,5 +342,106 @@ describe('aim help', () => {
     expect(shootAt(0.2, 0.24)).toBeGreaterThan(0);
     expect(shootAt(0.4, 0.24)).toBe(0);
     expect(shootAt(Math.PI, 0.24)).toBe(0);
+  });
+});
+
+describe('enemy missiles and flares', () => {
+  /** A missile coming straight at the ship from `distance` ahead, already at full speed. */
+  function launch(a: ReturnType<typeof arena>, distance: number): void {
+    const from = ahead(a.player, distance);
+    const velocity = a.player.state.forward.clone().multiplyScalar(-SEEKER.speed);
+    expect(a.combat.launchSeeker(from, velocity, null)).toBe(true);
+  }
+
+  it('finds a ship that does nothing about it', () => {
+    const a = arena();
+    launch(a, 2500);
+    expect(a.tally.inbound).toBe(1);
+    expect(a.combat.inbound).toBe(1);
+    run(a, 8);
+    expect(a.tally.hits).toBe(1);
+    expect(a.tally.damage).toBe(SEEKER.damage);
+    expect(a.combat.inbound).toBe(0);
+  });
+
+  it('is drawn off by a flare let go once it is close', () => {
+    const a = arena();
+    launch(a, 2500);
+    const near = { distance: 0, closing: 0 };
+    let waited = 0;
+    while (waited < 8) {
+      const seen = a.combat.nearestInbound(a.player, near);
+      expect(seen).not.toBeNull();
+      if (wouldFool(near.distance, near.closing)) break;
+      a.combat.update(DT, a.player);
+      waited += DT;
+    }
+    expect(near.closing).toBeGreaterThan(SEEKER.speed * 0.8);
+    expect(a.combat.dropFlare(a.player)).toBe(true);
+    run(a, 9);
+    expect(a.tally.fooled).toBe(1);
+    expect(a.combat.fooledCount).toBe(1);
+    expect(a.tally.hits).toBe(0);
+    expect(a.combat.inbound).toBe(0);
+  });
+
+  it('is not fooled by a flare let go the instant it launches from far off', () => {
+    const a = arena();
+    launch(a, 3200);
+    expect(a.combat.dropFlare(a.player)).toBe(true);
+    run(a, 9);
+    expect(a.tally.fooled).toBe(0);
+    expect(a.tally.hits).toBe(1);
+  });
+
+  it('draws off every missile close enough, with one flare', () => {
+    const a = arena();
+    launch(a, 1000);
+    launch(a, 1100);
+    expect(a.combat.inbound).toBe(2);
+    expect(a.combat.dropFlare(a.player)).toBe(true);
+    run(a, 9);
+    expect(a.tally.fooled).toBe(2);
+    expect(a.tally.hits).toBe(0);
+  });
+
+  it('takes a few seconds to ready the next flare', () => {
+    const a = arena();
+    expect(a.combat.dropFlare(a.player)).toBe(true);
+    expect(a.combat.dropFlare(a.player)).toBe(false);
+    run(a, FLARE.cooldown - 0.5);
+    expect(a.combat.dropFlare(a.player)).toBe(false);
+    run(a, 1);
+    expect(a.combat.dropFlare(a.player)).toBe(true);
+    // A wrecked ship lets nothing go.
+    run(a, FLARE.cooldown + 0.1);
+    a.player.alive = false;
+    expect(a.combat.dropFlare(a.player)).toBe(false);
+  });
+
+  it('flies no more than four at once, and clears away with the battle', () => {
+    const a = arena();
+    for (let i = 0; i < 4; i++) launch(a, 2000 + i * 100);
+    expect(a.combat.launchSeeker(ahead(a.player, 2000), new Vector3(), null)).toBe(false);
+    a.combat.clear();
+    expect(a.combat.inbound).toBe(0);
+    expect(a.combat.flareCooldown).toBe(0);
+    run(a, 6);
+    expect(a.tally.hits).toBe(0);
+  });
+
+  it('comes from seasoned pirates, never from a new pilot\'s first raiders', () => {
+    const green = arena();
+    green.combat.spawnWing('pirate', ahead(green.player, 2000), 0, green.player.state.position);
+    run(green, 45);
+    expect(green.tally.inbound).toBe(0);
+
+    const seasoned = arena();
+    const wing = seasoned.combat.spawnWing('pirate', ahead(seasoned.player, 2000), 2, seasoned.player.state.position);
+    expect(wing.every((enemy) => enemy.armed)).toBe(true);
+    run(seasoned, 45);
+    expect(seasoned.tally.inbound).toBeGreaterThan(0);
+    // Not a barrage: each ship reloads for at least eleven seconds.
+    expect(seasoned.tally.inbound).toBeLessThanOrEqual(wing.length * 4);
   });
 });

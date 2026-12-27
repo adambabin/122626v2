@@ -654,6 +654,15 @@ button {
   margin: -8px 0 -8px -8px;
 }
 
+.marker.missile > i {
+  border-color: #ff3a2a;
+  background: #ff3a2a;
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 -5.5px -5.5px;
+  box-shadow: 0 0 10px #ff3a2a;
+}
+
 .marker.locked > i {
   border-width: 2.5px;
   box-shadow: 0 0 8px var(--danger);
@@ -874,6 +883,57 @@ button {
   opacity: 0.45;
 }
 
+.btn-flare {
+  right: calc(var(--u) * 21.6 + var(--sar));
+  bottom: calc(var(--u) * 12 + var(--sab));
+  width: calc(var(--u) * 8.2);
+  height: calc(var(--u) * 8.2);
+  border-color: rgba(255, 226, 168, 0.55);
+  color: #ffe2a8;
+  /* The word sits under the icon so it fits inside the circle. */
+  flex-direction: column;
+  gap: 0;
+  font-size: calc(var(--u) * 1.2);
+  letter-spacing: 0.06em;
+}
+
+.btn-flare .icon {
+  width: 40%;
+  height: 40%;
+}
+
+/* A missile is in the air but still too far for a flare to work. */
+.btn-flare.flare-wait {
+  opacity: 0.6;
+}
+
+/* Now: a flare let go at this moment draws the missile off. */
+.btn-flare.flare-ready {
+  border-color: #ffe2a8;
+  background: rgba(255, 196, 96, 0.34);
+  box-shadow: 0 0 calc(var(--u) * 2.4) rgba(255, 196, 96, 0.8);
+  animation: flare-ready 0.36s ease-in-out infinite alternate;
+}
+
+.btn-flare.flare-cooling {
+  opacity: 0.35;
+}
+
+@keyframes flare-ready {
+  from {
+    transform: scale(1);
+  }
+  to {
+    transform: scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-flare.flare-ready {
+    animation: none;
+  }
+}
+
 .btn-target {
   right: calc(var(--u) * 12.2 + var(--sar));
   bottom: calc(var(--u) * 21 + var(--sab));
@@ -997,6 +1057,11 @@ button {
 .lefty .btn-missile {
   right: auto;
   left: calc(var(--u) * 12.6 + var(--sal));
+}
+
+.lefty .btn-flare {
+  right: auto;
+  left: calc(var(--u) * 21.6 + var(--sal));
 }
 
 .lefty .btn-target {

@@ -1,6 +1,7 @@
 import { Vector3 } from 'three';
 import type { Rng } from '../engine/rng';
 import { navPointById, stationPosition, STATIONS } from '../world/data';
+import type { LauncherDef } from './flares';
 
 /**
  * Who flies against the player, in what, and how each of them fights.
@@ -80,6 +81,8 @@ export interface AbilityDef {
   spawn?: { kind: EnemyKind; every: number; batch: number; max: number };
   /** Shields that come back fast unless kept under fire. */
   regen?: { delay: number; rate: number };
+  /** Homing missiles, which a flare at the right moment will fool. */
+  missiles?: LauncherDef;
 }
 
 export interface EnemyDef {
@@ -120,7 +123,9 @@ export const ENEMIES: Record<EnemyKind, EnemyDef> = {
   raider: {
     kind: 'raider', faction: 'pirate', label: 'Raider', hull: 70, shield: 45, speed: 229, boost: 496, accel: 150, pitch: 1.06, yaw: 0.86,
     minRadius: 9, heavy: false, bounty: 120, paint: 0x2a1c1c, trim: 0xb0201c, glow: 0xff5a3a,
-    weapon: PULSE, ai: DOGFIGHT, abilities: {},
+    weapon: PULSE, ai: DOGFIGHT,
+    // Seasoned crews and wanted pilots carry missiles; a new pilot's first raiders do not.
+    abilities: { missiles: { fromTier: 1, every: [11, 17], min: 700, max: 3200, cone: 0.5 } },
   },
 
   // --- Quillid: numbers ----------------------------------------------------
@@ -187,7 +192,7 @@ export interface FactionDef {
 
 export const FACTIONS: Record<FactionId, FactionDef> = {
   pirate: {
-    id: 'pirate', name: 'Pirates', blurb: 'Human raiders in patched-up ships.', tip: 'They break off after each pass. Turn with them.',
+    id: 'pirate', name: 'Pirates', blurb: 'Human raiders in patched-up ships.', tip: 'They break off after each pass. Turn with them. Seasoned crews carry missiles: flare when the button lights.',
     inbound: 'Pirates inbound', flagship: 'raider',
   },
   quillid: {

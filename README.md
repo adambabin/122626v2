@@ -39,12 +39,12 @@ normal or strong), graphics quality, a **battery saver** that draws 30 frames
 a second, volume and a sound test.
 A **game controller** works alongside the touch controls (Xbox, PlayStation
 or MFi, paired over Bluetooth): left stick steers, right stick rolls and sets
-speed, right trigger fires, left trigger brakes, A boost, B missile, X target,
+speed, right trigger fires, left trigger brakes, A boost, B missile, click a stick for a flare, X target,
 Y view, left bumper cruise, right bumper dock, Back map, Start pause or close.
 Menus are worked by touch.
 
 A keyboard works too, for testing on a computer: WASD/arrows steer, R/F
-throttle, Shift boost, X brake, Space fire, B missile, J cruise, T target,
+throttle, Shift boost, X brake, Space fire, B missile, Z flare, J cruise, T target,
 C view, M map, U ship, G dock, V flight assist, Esc pause — and Esc again
 backs out of whatever is open.
 
@@ -63,6 +63,7 @@ What there is to do:
   Damage shows. A hull below 60 % sparks, below 35 % it vents gas, and below 15 % it burns and its engines stutter. The same is true of every enemy, so a kill can be read before it happens.
 - **Answer what turns up** — out in open space a freighter may call for help (fight off its attackers for a reward), or cargo pods may be found adrift (fly through them to scoop them into the hold). One thing at a time, never during a fight or a race, and never on a station's doorstep.
 - **Make it yours** — besides parts and two paint colours, the shipyard offers a hull pattern (plain, nose, tail or bands: where the accent colour goes on the fuselage) and a name for the ship, typed or suggested. The name heads the ship screen and is saved with everything else.
+- **Flares** — seasoned pirate crews and every wanted pilot carry homing missiles. A missile is faster than the ship and is marked in red as it comes; the warning beeps quicken as it closes. A Flare button appears while one is in the air and lights up once a flare would work: let one go too early and it burns out before the missile arrives. One flare draws off every missile close enough, and the next takes five seconds to ready. A new pilot's first raiders carry none.
 - **Listen** — the ship's computer says a few words at the moments that matter (shields down, hull critical, hostiles inbound, area clear, cruise engaged, docking, a new place charted, a contract complete), using the voice built into the phone. It never repeats itself within a few seconds or talks over a warning, it goes quiet with the rest of the sound, and Settings can switch it off.
 - **Mine** — shoot an asteroid apart and what it held goes into the hold: Raw Ore from rock, Water from ice, and from about one rock in seven a vein of Platinum Ore worth several times as much. Which rocks hold a vein is fixed, so a good patch stays good. The Mining Cutters upgrade breaks rock 50% faster per level and frees more from each one.
 - **Trade with care** — your own trading moves a station's prices: each unit you sell there makes the next worth a little less (down to −30%), each unit you buy makes the next dearer, and the price drifts back over a few minutes of flying. The market shows what you have moved, and names a station you have found that pays more for what is in your hold; the map says the same when you pick a destination.

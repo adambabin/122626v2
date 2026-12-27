@@ -19,12 +19,14 @@ export type VoiceLine =
   | 'contract'
   | 'distress'
   | 'wanted'
-  | 'hold-full';
+  | 'hold-full'
+  | 'missile';
 
 /** What is said, and how much it matters: a higher number may cut in on a lower one. */
 export const LINES: Readonly<Record<VoiceLine, { text: string; priority: number }>> = {
   'hull-critical': { text: 'Warning. Hull critical.', priority: 3 },
   'shields-down': { text: 'Shields down.', priority: 3 },
+  missile: { text: 'Missile inbound.', priority: 3 },
   hostiles: { text: 'Hostiles inbound.', priority: 2 },
   wanted: { text: 'Wanted target ahead.', priority: 2 },
   distress: { text: 'Distress call received.', priority: 2 },

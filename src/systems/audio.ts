@@ -585,6 +585,17 @@ export class Audio {
     [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => this.tone('sine', f, f, 0.5, 0.11, i * 0.09));
   }
 
+  /** A flare leaving the tail: a hiss and a pop. */
+  flare(): void {
+    this.burst(0.5, 0.26, 1800, 7000, 'bandpass');
+    this.tone('triangle', 900, 300, 0.18, 0.1);
+  }
+
+  /** The missile warning: higher when a flare let go now would work. */
+  lockBeep(ready: boolean): void {
+    this.tone('square', ready ? 1480 : 990, ready ? 1480 : 990, 0.045, 0.085);
+  }
+
   warning(): void {
     this.tone('square', 620, 620, 0.09, 0.1);
     this.tone('square', 620, 620, 0.09, 0.1, 0.16);

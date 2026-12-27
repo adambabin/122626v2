@@ -15,6 +15,7 @@ import { Combat, type Enemy, type PlayerCombatant } from './systems/combat';
 import { APPROACH_TIMEOUT, DOCK_CONTACT_SPEED, dockRefusal, hangarPoint, stepApproach } from './systems/docking';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './systems/damage';
 import { dragOrbit, photoName, pinchDistance, stepDistance } from './systems/photo';
+import { beepGap, flareState, wouldFool } from './systems/flares';
 import { lode, rockBite } from './systems/mining';
 import { moodFor } from './systems/score';
 import { GAINS, gainStanding, perks, promotions } from './systems/standing';
@@ -174,6 +175,14 @@ export class Game {
   /** Paused with the camera circling the ship (the in-flight ship screen). */
   private shipView = false;
   private readonly voice = new Voice();
+  /** The closest missile hunting the ship, refreshed each frame. */
+  private readonly seeker = { distance: 0, closing: 0 };
+  private beepTimer = 0;
+  /** The flare hint is given once a session, the first time a missile comes. */
+  private flareHinted = false;
+  private readonly markSeeker = (at: Vector3): void => {
+    this.hud.marker(this.renderer.camera, at, 'missile', '', this.player.state.position.distanceTo(at), true);
+  };
   /** Whether the hull-critical and shields-down warnings have been given since things were last well. */
   private warnedHull = false;
   private warnedShield = false;
@@ -318,6 +327,11 @@ export class Game {
       onPlayerDrain: (energy, shield) => this.drainPlayer(energy, shield),
       onEnemyDestroyed: (enemy) => this.enemyDestroyed(enemy),
       onAbility: (cue, at) => this.audio.ability(cue, at.distanceTo(this.player.state.position)),
+      onMissileInbound: () => this.missileInbound(),
+      onMissileFooled: () => {
+        this.hud.toast('Missile fooled', 'good');
+        this.audio.chime();
+      },
       onRockDestroyed: (hit) => {
         // What the rock held depends on the rock, not on luck at the moment it broke.
         const found = lode(hit.field.def.id, hit.index, hit.radius, hit.field.def.ice, this.player.stats.cutters);
@@ -1070,6 +1084,10 @@ export class Game {
         this.hud.toast('No hostiles on scope');
       }
     }
+    if (input.consume('flare')) {
+      if (this.combat.dropFlare(p)) this.audio.flare();
+      else this.audio.deny();
+    }
     if (input.consume('missile')) {
       if (this.save.missiles <= 0) {
         this.audio.deny();
@@ -1211,6 +1229,17 @@ export class Game {
     }
     if (state.boosting) p.energy = Math.max(0, p.energy - BOOST_DRAIN * dt);
     p.energy = Math.min(p.stats.energy, p.energy + p.stats.energyRegen * dt);
+    // The missile warning quickens as one closes, and rises in pitch once a flare would work.
+    const near = this.combat.nearestInbound(p, this.seeker);
+    if (near) {
+      this.beepTimer -= dt;
+      if (this.beepTimer <= 0) {
+        this.beepTimer = beepGap(near.distance);
+        this.audio.lockBeep(wouldFool(near.distance, near.closing));
+      }
+    } else this.beepTimer = 0;
+    this.input.setFlare(flareState(near !== null, this.combat.flareCooldown, near?.distance ?? 0, near?.closing ?? 0));
+
     p.sinceHit += dt;
     this.sinceDrain += dt;
     if (p.sinceHit > SHIELD_DELAY) p.shield = Math.min(p.stats.shield, p.shield + p.stats.shield * 0.12 * dt);
@@ -1548,6 +1577,16 @@ export class Game {
   }
 
   /** Tells the pilot who has turned up, and the first time, how to fight them. */
+  /** A missile is on its way: say so, and the first time, say what to do about it. */
+  private missileInbound(): void {
+    this.hud.toast('Missile inbound', 'bad');
+    this.audio.warning();
+    this.voice.say('missile');
+    if (this.flareHinted) return;
+    this.flareHinted = true;
+    this.hud.toast('A flare only fools a missile that is close. Tap Flare when the button lights up.', 'info', 7000);
+  }
+
   private announce(faction: FactionId, text: string): void {
     const def = FACTIONS[faction];
     this.hud.toast(text, 'bad');
@@ -1810,6 +1849,7 @@ export class Game {
     for (const enemy of combat.enemies) {
       hud.marker(camera, enemy.position, enemy === target ? 'locked' : 'hostile', enemy === target ? enemy.name : '', pos.distanceTo(enemy.position), true);
     }
+    combat.forEachInbound(this.markSeeker);
     const nav = this.nav;
     if (nav && !gate) hud.marker(camera, nav.pos, 'nav', nav.name, Math.max(0, pos.distanceTo(nav.pos) - nav.radius), true);
     for (const mission of this.save.missions) {
@@ -1987,6 +2027,9 @@ export class Game {
       settings: { ...this.save.settings },
       aimCone: this.combat?.aimCone ?? 0,
       music: this.audio.musicMood,
+      inbound: this.combat.inbound,
+      fooled: this.combat.fooledCount,
+      flareCooldown: this.combat.flareCooldown,
       voice: { available: this.voice.available, enabled: this.voice.enabled, said: [...this.voice.log] },
       shipName: this.save.shipName,
       pattern: this.save.ship.pattern ?? 'plain',
@@ -2029,6 +2072,14 @@ export class Game {
   }
 
   /** Spawns hostiles ahead: `count` raiders for pirates, or that faction's wing for the tier. */
+  /** Sends a missile at the ship from `distance` ahead, already up to speed. */
+  debugSeeker(distance = 2500): boolean {
+    const state = this.player.state;
+    const from = tmpA.copy(state.position).addScaledVector(state.forward, distance);
+    const velocity = tmpB.copy(state.forward).multiplyScalar(-700).add(state.velocity);
+    return this.combat.launchSeeker(from, velocity, null);
+  }
+
   debugSpawn(count: number, faction: FactionId = 'pirate', tier = 1, distance = 1500): number {
     const p = this.player;
     return this.combat.spawnWing(faction, this.arrivalPoint(distance, tmpA), tier, p.state.position, faction === 'pirate' ? { count } : {}).length;

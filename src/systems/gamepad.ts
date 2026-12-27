@@ -15,7 +15,7 @@ import type { Action } from './input';
  *   left bumper     cruise drive    right bumper   dock
  *   d-pad up/down   speed           d-pad left     flight assist
  *   d-pad right     ship screen     Start          pause, or close a menu
- *   Back / Select   map
+ *   Back / Select   map             stick click    flare
  */
 
 /** The parts of a browser Gamepad this module reads. */
@@ -46,6 +46,8 @@ export interface PadFrame {
 
 const TAPS: readonly (readonly [number, Action])[] = [
   [1, 'missile'],
+  [10, 'flare'],
+  [11, 'flare'],
   [2, 'target'],
   [3, 'camera'],
   [4, 'cruise'],

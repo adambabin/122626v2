@@ -19,7 +19,7 @@ export type HudMode = 'minimal' | 'full';
 /** How long a gauge stays up after it last moved, in milliseconds. */
 const LINGER_MS = 3500;
 
-export type MarkerKind = 'nav' | 'mission' | 'hostile' | 'locked' | 'gate' | 'station' | 'unknown';
+export type MarkerKind = 'nav' | 'mission' | 'hostile' | 'locked' | 'missile' | 'gate' | 'station' | 'unknown';
 
 interface MarkerEl {
   root: HTMLDivElement;

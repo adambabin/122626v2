@@ -4,6 +4,7 @@ import { icon, type IconName } from '../ui/icons';
 import type { Settings } from './save';
 import { PadReader, pickPad, type PadFrame } from './gamepad';
 import { typing } from '../ui/dom';
+import type { FlareState } from './flares';
 
 /**
  * Player input: on-screen touch controls (the default on iPhone), optional
@@ -11,7 +12,7 @@ import { typing } from '../ui/dom';
  * FlightInput, so the flight model never knows which one is in use.
  */
 
-export type Action = 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist' | 'ship';
+export type Action = 'flare' | 'missile' | 'target' | 'camera' | 'dock' | 'map' | 'pause' | 'cruise' | 'assist' | 'ship';
 
 const STICK_RADIUS = 58;
 /** Controller sticks rest less exactly than a thumb on glass. */
@@ -109,6 +110,8 @@ export class Input {
   private readonly assistButton: HTMLButtonElement;
   private readonly missileButton: HTMLButtonElement;
   private readonly missileCount: HTMLSpanElement;
+  private readonly flareButton: HTMLButtonElement;
+  private flareShown: FlareState = 'hidden';
   private readonly targetButton: HTMLButtonElement;
   private readonly rollButtons: HTMLButtonElement[] = [];
   private cruiseState = '';
@@ -174,6 +177,10 @@ export class Input {
     this.missileCount.className = 'count';
     this.missileButton.appendChild(this.missileCount);
     this.tap(this.missileButton, 'missile');
+    // Only on screen while a missile is in the air; it lights when a flare would work.
+    this.flareButton = button(root, 'btn-flare flare-hidden', 'flare', 'Flare', 'Flare');
+    this.flareButton.hidden = true;
+    this.tap(this.flareButton, 'flare');
     this.targetButton = button(root, 'btn-target combat-only', 'target', 'Next target');
     this.tap(this.targetButton, 'target');
     this.cruiseButton = button(root, 'btn-cruise', 'cruise', 'Cruise drive');
@@ -322,7 +329,7 @@ export class Input {
   }
 
   private bindKeyboard(): void {
-    const taps: Record<string, Action> = { KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist', KeyU: 'ship' };
+    const taps: Record<string, Action> = { KeyZ: 'flare', KeyB: 'missile', KeyT: 'target', KeyC: 'camera', KeyG: 'dock', KeyM: 'map', Escape: 'pause', KeyP: 'pause', KeyJ: 'cruise', KeyV: 'assist', KeyU: 'ship' };
     window.addEventListener('keydown', (event) => {
       // Letters typed into the ship's name are not flight commands.
       if (typing(event)) return;
@@ -434,6 +441,14 @@ export class Input {
       this.missileCount.textContent = String(missiles);
       this.missileButton.classList.toggle('empty', missiles === 0);
     }
+  }
+
+  /** The flare button: hidden with no missile about, lit when a flare let go now would work. */
+  setFlare(state: FlareState): void {
+    if (state === this.flareShown) return;
+    this.flareShown = state;
+    this.flareButton.hidden = state === 'hidden';
+    this.flareButton.className = `btn btn-flare flare-${state}`;
   }
 
   update(dt: number): void {

@@ -543,6 +543,32 @@ try {
     expect(total <= mined.capacity, 'mining should never overfill the hold');
   });
 
+  await step('takes a missile, then fools the next one with a flare', async () => {
+    await page.evaluate(() => window.vg18.debugTeleport('meridia', 30000));
+    await wait(300);
+    expect(await page.locator('.btn-flare').isHidden(), 'the flare button should stay off screen until a missile is in the air');
+    const health = () => page.evaluate(() => window.vg18.player.shield + window.vg18.player.hull);
+    const before = await health();
+    await page.evaluate(() => window.vg18.debugSeeker(1800));
+    await until((s) => s.inbound === 1, 'the missile never launched');
+    expect(await page.locator('.btn-flare').isVisible(), 'the flare button should appear with a missile inbound');
+    expect((await page.locator('.marker.missile:visible').count()) === 1, 'the missile should be marked on screen');
+    await until((s) => s.inbound === 0, 'the missile never arrived', 15_000);
+    const hurt = await health();
+    expect(hurt < before - 20, `a missile left alone should hurt (${before} -> ${hurt})`);
+    // The next one: wait for the button to light, then let a flare go.
+    await page.evaluate(() => window.vg18.debugSeeker(3200));
+    await page.waitForSelector('.btn-flare.flare-ready', { timeout: 10_000 });
+    // By position, as a thumb would: the lit button pulses, which a scripted tap waits out for ever.
+    const box = await page.locator('.btn-flare').boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await until((s) => s.fooled === 1, 'the flare did not draw the missile off', 10_000);
+    await until((s) => s.inbound === 0, 'the fooled missile should stop hunting the ship');
+    expect((await health()) >= hurt, 'a fooled missile should do no harm');
+    expect(await page.locator('.btn-flare').isHidden(), 'the flare button should go away with the missile');
+    expect((await state()).voice.said.includes('missile'), 'the computer should have called the missile');
+  });
+
   await step('hunts a wanted pirate, and the stations think better of the pilot', async () => {
     const before = await state();
     expect(before.wanted.length === 3 && before.wantedTaken === 0, `three pirates should be posted to start with, not ${before.wanted}`);

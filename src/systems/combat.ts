@@ -20,6 +20,7 @@ import { computeStats, DEFAULT_SHIP, noUpgrades, PARTS, type ShipConfig, type Sh
 import { loft, ring } from '../ship/shipgeo';
 import { ShipModel, type ShipAssets } from '../ship/shipmesh';
 import type { Asteroids, RockHit } from '../world/asteroids';
+import { canLaunch, carriesMissiles, FLARE, fooled, SEEKER } from './flares';
 import { SPHERES } from '../world/bodies';
 import type { Station } from '../world/stations';
 import { DamageEmitter, engineFlicker, SPARK_BELOW } from './damage';
@@ -40,6 +41,9 @@ const WOUND_JET = new Vector3(0.74, 0.62, 0.26).normalize();
 const BOLT_SPEED = 2600;
 const BOLT_LIFE = 1.5;
 const MAX_MISSILES = 4;
+/** Enemy missiles in flight at once, and flares burning at once. */
+const MAX_SEEKERS = 4;
+const MAX_FLARES = 2;
 const MISSILE_SPEED = 1150;
 const MISSILE_DAMAGE = 150;
 const FORWARD = new Vector3(0, 0, -1);
@@ -83,6 +87,10 @@ export interface CombatEvents {
   onShot(byPlayer: boolean, at: Vector3, sound: number): void;
   onExplosion(at: Vector3, big: boolean): void;
   onAbility(cue: AbilityCue, at: Vector3, enemy: Enemy): void;
+  /** A homing missile has been launched at the player. */
+  onMissileInbound(from: Enemy | null): void;
+  /** A flare has drawn a missile off. */
+  onMissileFooled(): void;
 }
 
 type AiMode = 'approach' | 'attack' | 'break';
@@ -159,6 +167,9 @@ export class Enemy implements Target {
   mother: Enemy | null = null;
   /** Seconds the drain beam has been held on the player. */
   beamTime = 0;
+  /** Seconds until it may launch its next missile, and whether it carries any. */
+  missileTimer = 0;
+  readonly armed: boolean;
   muzzle = 0;
   readonly wound = new DamageEmitter();
   readonly breakPoint = new Vector3();
@@ -202,6 +213,9 @@ export class Enemy implements Target {
     this.reward = Math.round((def.bounty * (1 + Math.max(0, tier) * 0.25)) / 5) * 5;
     this.spawnTimer = def.abilities.spawn ? def.abilities.spawn.every * 0.4 : 0;
     this.blinkTimer = def.abilities.blink ? rng.range(1, def.abilities.blink.cooldown) : 0;
+    this.armed = carriesMissiles(def.abilities.missiles, tier, flagship);
+    // Not the instant it arrives: the pilot gets a few seconds of ordinary fighting first.
+    this.missileTimer = rng.range(4, 9);
     if (def.weapon.charge > 0) {
       const material = new SpriteMaterial({ map: assets.glow, color: def.weapon.color, blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false });
       this.tell = new Sprite(material);
@@ -230,6 +244,27 @@ export class Enemy implements Target {
     this.tell?.material.dispose();
     this.model.dispose();
   }
+}
+
+/** A decoy the pilot has let go. */
+interface Flare {
+  sprite: Sprite;
+  active: boolean;
+  /** Seconds since it was lit. */
+  age: number;
+  position: Vector3;
+  velocity: Vector3;
+}
+
+/** A missile hunting the player. */
+interface Seeker {
+  mesh: Mesh;
+  active: boolean;
+  life: number;
+  position: Vector3;
+  velocity: Vector3;
+  /** The flare that fooled it; once fooled it never finds the ship again. */
+  decoy: Flare | null;
 }
 
 interface Missile {
@@ -280,6 +315,12 @@ export class Combat {
   private readonly boltMesh: InstancedMesh;
 
   private readonly missiles: Missile[] = [];
+  private readonly seekers: Seeker[] = [];
+  private readonly flares: Flare[] = [];
+  /** Seconds until the next flare is ready. */
+  flareCooldown = 0;
+  /** Missiles drawn off by flares since the game began: for tests. */
+  fooledCount = 0;
   private readonly beams: Mesh<BoxGeometry, MeshBasicMaterial>[] = [];
   private beamsUsed = 0;
   private time = 0;
@@ -328,6 +369,27 @@ export class Combat {
       mesh.visible = false;
       scene.add(mesh);
       this.missiles.push({ mesh, glow, active: false, life: 0, position: new Vector3(), velocity: new Vector3(), target: null });
+    }
+
+    // Enemy missiles: the same shape in a darker coat, with a red tail.
+    const seekerMaterial = new MeshBasicMaterial({ color: 0x8a2a22 });
+    const seekerGlow = new SpriteMaterial({ map: assets.glow, color: 0xff3a2a, blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false });
+    for (let i = 0; i < MAX_SEEKERS; i++) {
+      const mesh = new Mesh(missileGeometry, seekerMaterial);
+      const glow = new Sprite(seekerGlow);
+      glow.position.set(0, 0, 2.6);
+      glow.scale.setScalar(9);
+      mesh.add(glow);
+      mesh.visible = false;
+      scene.add(mesh);
+      this.seekers.push({ mesh, active: false, life: 0, position: new Vector3(), velocity: new Vector3(), decoy: null });
+    }
+    const flareMaterial = new SpriteMaterial({ map: assets.glow, color: 0xffe2a8, blending: AdditiveBlending, transparent: true, depthWrite: false, toneMapped: false });
+    for (let i = 0; i < MAX_FLARES; i++) {
+      const sprite = new Sprite(flareMaterial);
+      sprite.visible = false;
+      scene.add(sprite);
+      this.flares.push({ sprite, active: false, age: 0, position: new Vector3(), velocity: new Vector3() });
     }
 
     // Drain beams: unit boxes stretched from the emitter to the ship.
@@ -415,7 +477,79 @@ export class Combat {
       m.active = false;
       m.mesh.visible = false;
     }
+    for (const seeker of this.seekers) {
+      seeker.active = false;
+      seeker.mesh.visible = false;
+    }
+    for (const flare of this.flares) {
+      flare.active = false;
+      flare.sprite.visible = false;
+    }
+    this.flareCooldown = 0;
     this.target = null;
+  }
+
+  /** Missiles in flight that still have the player in their sights. */
+  get inbound(): number {
+    let count = 0;
+    for (const seeker of this.seekers) if (seeker.active && !seeker.decoy) count++;
+    return count;
+  }
+
+  /** Calls back with the position of every missile still hunting the player. */
+  forEachInbound(visit: (position: Vector3) => void): void {
+    for (const seeker of this.seekers) if (seeker.active && !seeker.decoy) visit(seeker.position);
+  }
+
+  /**
+   * The closest missile still hunting the player.
+   * @returns its distance and how fast that is shrinking, or null when there is none
+   */
+  nearestInbound(player: PlayerCombatant, out: { distance: number; closing: number }): { distance: number; closing: number } | null {
+    let found = false;
+    out.distance = Infinity;
+    for (const seeker of this.seekers) {
+      if (!seeker.active || seeker.decoy) continue;
+      const to = tmpA.subVectors(player.state.position, seeker.position);
+      const distance = to.length();
+      if (distance >= out.distance) continue;
+      out.distance = distance;
+      out.closing = distance > 1 ? tmpB.subVectors(seeker.velocity, player.state.velocity).dot(to) / distance : 0;
+      found = true;
+    }
+    return found ? out : null;
+  }
+
+  /** Sends a missile after the player. Returns false if every tube is busy. */
+  launchSeeker(from: Vector3, velocity: Vector3, by: Enemy | null): boolean {
+    const seeker = this.seekers.find((s) => !s.active);
+    if (!seeker) return false;
+    seeker.active = true;
+    seeker.life = SEEKER.life;
+    seeker.decoy = null;
+    seeker.position.copy(from);
+    seeker.velocity.copy(velocity);
+    seeker.mesh.position.copy(from);
+    seeker.mesh.visible = true;
+    this.events.onMissileInbound(by);
+    return true;
+  }
+
+  /** Lets a flare go behind the ship. Returns false while the last one is still being replaced. */
+  dropFlare(player: PlayerCombatant): boolean {
+    if (!player.alive || this.flareCooldown > 0) return false;
+    const flare = this.flares.find((f) => !f.active) ?? this.flares[0]!;
+    const state = player.state;
+    flare.active = true;
+    flare.age = 0;
+    // Out of the tail and falling behind, so the missile is drawn away from the ship.
+    flare.position.copy(state.position).addScaledVector(state.forward, -(player.radius + 4));
+    flare.velocity.copy(state.velocity).multiplyScalar(0.55).addScaledVector(state.forward, -70);
+    flare.sprite.position.copy(flare.position);
+    flare.sprite.visible = true;
+    this.flareCooldown = FLARE.cooldown;
+    for (let k = 0; k < 6; k++) this.fx.spark(flare.position, 0xffe0a0, 1.6);
+    return true;
   }
 
   get hostileCount(): number {
@@ -715,6 +849,20 @@ export class Combat {
       }
     }
 
+    const launcher = def.abilities.missiles;
+    if (launcher && enemy.armed) {
+      enemy.missileTimer -= dt;
+      if (enemy.missileTimer <= 0 && player.alive && distance > 1) {
+        const offNose = Math.acos(Math.max(-1, Math.min(1, toPlayer.dot(state.forward) / distance)));
+        if (canLaunch(launcher, distance, offNose)) {
+          const from = tmpC.copy(state.position).addScaledVector(state.forward, enemy.radius + 4);
+          const push = tmpD.copy(state.velocity).addScaledVector(state.forward, 320);
+          // Every tube busy: try again shortly rather than waiting out a whole reload.
+          enemy.missileTimer = this.launchSeeker(from, push, enemy) ? this.rng.range(launcher.every[0], launcher.every[1]) : 2;
+        }
+      }
+    }
+
     let aimAngle = Math.PI;
     if (enemy.mode === 'break') {
       steerToward(state, enemy.breakPoint, steer);
@@ -977,6 +1125,71 @@ export class Combat {
       missile.mesh.position.copy(missile.position);
       if (missile.velocity.lengthSq() > 1) missile.mesh.quaternion.setFromUnitVectors(FORWARD, tmpA.copy(missile.velocity).normalize());
       if (this.rng.chance(dt * 40)) this.fx.puff(missile.position, 3.5, 0.6, 0x8a8f98);
+    }
+
+    // --- Flares ------------------------------------------------------------
+    this.flareCooldown = Math.max(0, this.flareCooldown - dt);
+    for (const flare of this.flares) {
+      if (!flare.active) continue;
+      flare.age += dt;
+      if (flare.age >= FLARE.burn) {
+        flare.active = false;
+        flare.sprite.visible = false;
+        continue;
+      }
+      flare.velocity.multiplyScalar(Math.exp(-dt * 0.6));
+      flare.position.addScaledVector(flare.velocity, dt);
+      flare.sprite.position.copy(flare.position);
+      // Bright and guttering, dying down as it burns out.
+      const left = 1 - flare.age / FLARE.burn;
+      flare.sprite.scale.setScalar((30 + 12 * Math.sin(this.time * 47)) * (0.35 + 0.65 * left));
+      if (this.rng.chance(dt * 34)) this.fx.spark(flare.position, 0xffe0a0, 1.4);
+    }
+
+    // --- Enemy missiles ----------------------------------------------------
+    for (const seeker of this.seekers) {
+      if (!seeker.active) continue;
+      seeker.life -= dt;
+      let detonate = seeker.life <= 0;
+      if (!seeker.decoy) {
+        for (const flare of this.flares) {
+          if (!flare.active || !fooled(seeker.position.distanceTo(flare.position), flare.age)) continue;
+          seeker.decoy = flare;
+          this.fooledCount++;
+          this.events.onMissileFooled();
+          break;
+        }
+      }
+      const decoy = seeker.decoy;
+      if (decoy) {
+        // It chases the flare while the flare burns, then flies on blind until its fuel is gone.
+        if (decoy.active) {
+          const to = tmpA.subVectors(decoy.position, seeker.position);
+          const distance = to.length();
+          if (distance < 14) detonate = true;
+          to.multiplyScalar(SEEKER.speed / Math.max(distance, 1));
+          seeker.velocity.lerp(to, Math.min(1, dt * SEEKER.turn * 1.5));
+        }
+      } else if (player.alive) {
+        const to = tmpA.subVectors(player.state.position, seeker.position);
+        const distance = to.length();
+        if (distance < player.radius + SEEKER.blast * 0.5) detonate = true;
+        to.multiplyScalar(SEEKER.speed / Math.max(distance, 1)).addScaledVector(player.state.velocity, 0.5);
+        seeker.velocity.lerp(to, Math.min(1, dt * SEEKER.turn));
+      }
+      seeker.position.addScaledVector(seeker.velocity, dt);
+      if (!detonate && this.asteroids.overlap(seeker.position, 3)) detonate = true;
+      if (detonate) {
+        this.fx.explosion(seeker.position, 8, undefined, 0xff7050);
+        this.events.onExplosion(seeker.position, false);
+        if (player.alive && seeker.position.distanceTo(player.state.position) < player.radius + SEEKER.blast) this.events.onPlayerHit(SEEKER.damage, seeker.position);
+        seeker.active = false;
+        seeker.mesh.visible = false;
+        continue;
+      }
+      seeker.mesh.position.copy(seeker.position);
+      if (seeker.velocity.lengthSq() > 1) seeker.mesh.quaternion.setFromUnitVectors(FORWARD, tmpA.copy(seeker.velocity).normalize());
+      if (this.rng.chance(dt * 40)) this.fx.puff(seeker.position, 3.5, 0.6, 0x8a8f98);
     }
   }
 

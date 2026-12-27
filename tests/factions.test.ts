@@ -67,7 +67,8 @@ describe('enemy classes', () => {
 
   it('makes each faction fight in its own way', () => {
     const abilities = (faction: string) => KINDS.filter((k) => ENEMIES[k].faction === faction).flatMap((k) => Object.keys(ENEMIES[k].abilities));
-    expect(abilities('pirate')).toEqual([]);
+    expect(abilities('pirate')).toEqual(['missiles']);
+    expect(KINDS.filter((k) => ENEMIES[k].abilities.missiles).map((k) => ENEMIES[k].faction)).toEqual(['pirate']);
     expect(abilities('quillid')).toContain('spawn');
     expect(new Set(abilities('dreth'))).toEqual(new Set(['frontArmour']));
     expect(abilities('nacre')).toContain('blink');
