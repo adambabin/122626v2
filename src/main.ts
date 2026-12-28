@@ -1,4 +1,5 @@
 import './styles.css';
+import { isTall } from './engine/framing';
 import { Game } from './game';
 
 /**
@@ -25,10 +26,12 @@ const note = element('p', 'loading-note', 'Starting up');
 loading.append(element('h1', 'logo', 'VG18'), element('p', 'tagline', 'Fly the Helion system'), bar, note);
 ui.appendChild(loading);
 
-// --- "Please rotate" overlay: Safari cannot lock orientation, so ask --------
-const rotate = element('div', 'screen rotate');
-rotate.append(element('div', 'phone'), element('p', '', 'Turn your phone sideways to fly.'));
-ui.appendChild(rotate);
+// --- Screen shape: on its side the game is flown with two thumbs, upright with one ---
+const shape = (): void => {
+  document.documentElement.classList.toggle('tall', isTall(window.innerWidth, window.innerHeight));
+};
+shape();
+window.addEventListener('resize', shape);
 
 // --- Page behaviour ---------------------------------------------------------
 const scrollable = '.panel-body, .map-list, .tabs, input[type="range"]';

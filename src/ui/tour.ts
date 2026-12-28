@@ -1,3 +1,4 @@
+import { isTall } from '../engine/framing';
 import {
   arrowAt,
   arrowTail,
@@ -8,6 +9,7 @@ import {
   stopsFor,
   tourProgress,
   tourText,
+  tourTitle,
   type Box,
   type Side,
   type TourStop,
@@ -180,8 +182,9 @@ export class Tour {
     this.shownAt = performance.now();
 
     setTextOf(this.step, tourProgress(this.index, this.stops.length));
-    setTextOf(this.title, stop.title);
-    this.text.replaceChildren(...iconText(tourText(stop, this.host.leftHanded())));
+    const upright = isTall(screen.width, screen.height);
+    setTextOf(this.title, tourTitle(stop, upright));
+    this.text.replaceChildren(...iconText(tourText(stop, this.host.leftHanded(), upright)));
     this.backButton.disabled = this.index === 0;
     this.nextButton.textContent = this.index === this.stops.length - 1 ? 'Start flying' : 'Next';
 

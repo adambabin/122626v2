@@ -27,7 +27,9 @@ import { GAINS, gainStanding, perks, promotions } from './systems/standing';
 import { Voice } from './systems/voice';
 import { collectWanted, wantedBoard, wantedIndex, wantedTag } from './systems/wanted';
 import { CARRIER, carrierAt, carrierDue, CarrierFight, carrierIndex, carrierTag } from './systems/carrier';
+import { displayFloor, viewCentre } from './engine/framing';
 import { arrivalRadius, lairRange } from './systems/arrival';
+import { AUTO_CONE, AUTO_REACH } from './systems/onethumb';
 import { bossAt, bossCall, bossDue, bossesDue, BOSSES, BossFight, bossFromTag, bossName, bossTag, bossTitle, marksUntilBoss, type BossDef, type BossFaction } from './systems/bosses';
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
@@ -1193,7 +1195,7 @@ export class Game {
     const dt = Math.min(0.05, Math.max(0.001, frameMs / 1000));
     const r = this.renderer;
     r.resize();
-    this.hud.resize(r.width, r.height);
+    this.hud.resize(r.width, r.height, viewCentre(r.lift) * r.height, displayFloor(r.width, r.height));
 
     if (!this.paused) {
       this.time += dt;
@@ -1653,7 +1655,7 @@ export class Game {
     facts.cruising = state.cruising;
     const lesson = this.school.lesson;
     this.briefShown += dt;
-    this.hud.setHint(lesson && this.briefShown < BRIEF_SECONDS ? briefFor(lesson, this.save.settings.leftHanded, false) : null);
+    this.hud.setHint(lesson && this.briefShown < BRIEF_SECONDS ? briefFor(lesson, this.save.settings.leftHanded, false, this.input.oneThumb) : null);
 
     // The missile warning quickens as one closes, and rises in pitch once a flare would work.
     const near = this.combat.nearestInbound(p, this.seeker);
@@ -1682,7 +1684,11 @@ export class Game {
     // --- Combat, racing ------------------------------------------------------
     // In a nebula nobody sees far, the pilot's sensors included.
     this.combat.sight = sightAt(this.murk.depth);
-    this.combat.firePlayer(p, dt, input.fire && !state.cruising && !this.autoDock);
+    // Upright, one thumb is busy steering: the guns open up by themselves when the nose is on a hostile.
+    const auto = input.oneThumb && this.save.settings.autoFire;
+    const onTarget = auto && this.combat.hostileCount > 0 && this.combat.onTarget(state, AUTO_CONE, AUTO_REACH);
+    input.setAuto(auto, onTarget && !state.cruising && !this.autoDock);
+    this.combat.firePlayer(p, dt, (input.fire || onTarget) && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
     this.updateEscort(dt);
     if (state.boosting) this.ride((comfort) => burn(comfort, dt));
@@ -2285,7 +2291,7 @@ export class Game {
   private schoolView(): SchoolView | null {
     const lesson = this.school.lesson;
     if (!lesson) return this.schoolPassed ? { progress: 'complete', title: 'The rest is yours to find', brief: '', passed: this.schoolPassed } : null;
-    return { progress: this.school.progress, title: lesson.title, brief: briefFor(lesson, this.save.settings.leftHanded, this.mode === 'docked'), passed: this.schoolPassed };
+    return { progress: this.school.progress, title: lesson.title, brief: briefFor(lesson, this.save.settings.leftHanded, this.mode === 'docked', this.input.oneThumb), passed: this.schoolPassed };
   }
 
   /** Hold, contracts and kit as they stand, so the next change can be told apart. */
@@ -2894,6 +2900,8 @@ export class Game {
       weapon: this.save.weapon,
       beam: this.combat.beamOn,
       school: this.school.finished ? 'done' : `${this.school.record.step}:${this.school.lesson!.id}`,
+      oneThumb: this.input.oneThumb,
+      taps: { burn: this.input.taps.burn, burst: this.input.taps.burst, braking: this.input.taps.braking },
       tour: this.tour.progress,
       pointing: this.tour.pointing,
       escort: this.escort ? { stage: this.escort.stage, hull: this.escort.hullLeft, progress: this.escort.progress, name: this.escort.name, hunters: this.combat.enemies.filter((enemy) => enemy.huntsWard).length } : null,

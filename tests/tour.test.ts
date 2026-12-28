@@ -13,6 +13,7 @@ import {
   TOUR,
   tourProgress,
   tourText,
+  tourTitle,
   type Box,
   type PointerContext,
   type TourTarget,
@@ -57,6 +58,25 @@ describe('the controls tour', () => {
     expect(tourText(steer, false)).toContain('left side');
     expect(tourText(steer, true)).toContain('right side');
     for (const stop of TOUR) expect(tourText(stop, true)).not.toContain('{side}');
+  });
+
+  it('reads for one thumb when the phone is upright', () => {
+    const by = (id: string) => TOUR.find((stop) => stop.id === id)!;
+    expect(tourText(by('steer'), false, true)).toContain('lower half');
+    expect(tourText(by('steer'), true, true)).toContain('lower half');
+    expect(tourText(by('fire'), false, true)).toContain('by themselves');
+    expect(tourText(by('boost'), false, true)).toContain('tap');
+    expect(tourText(by('boost'), false, true)).not.toMatch(/\bHold\b/);
+    expect(tourTitle(by('corner'), true)).toBe('The bottom row');
+    expect(tourTitle(by('corner'), false)).toBe('The corner buttons');
+    for (const stop of TOUR) {
+      const text = tourText(stop, false, true);
+      expect(text.length, stop.id).toBeLessThanOrEqual(190);
+      expect(text).not.toContain('{side}');
+      expect(tourTitle(stop, true).length).toBeGreaterThan(0);
+      // A stop with nothing different to say upright says what it always says.
+      if (!stop.upright) expect(text).toBe(tourText(stop, false));
+    }
   });
 
   it('counts its stops from one', () => {

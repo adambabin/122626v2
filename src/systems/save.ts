@@ -44,6 +44,8 @@ export interface Settings {
   aimHelp: AimHelp;
   /** Mirrors the touch controls: steering on the right, buttons on the left. */
   leftHanded: boolean;
+  /** With the phone upright, the guns open up by themselves when the nose is on a hostile. */
+  autoFire: boolean;
   /** Where the pilot has moved the touch controls to, and how big they made them. Empty means as designed. */
   layout: ControlLayout;
   /** 'saver' halves the frame rate to spare the battery. */
@@ -122,6 +124,7 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = {
   muted: false,
   aimHelp: 'normal',
   leftHanded: false,
+  autoFire: true,
   layout: {},
   frameRate: 'full',
 };
@@ -300,6 +303,7 @@ export function sanitizeSave(raw: unknown): SaveData {
     muted: bool(s.muted, false),
     aimHelp: s.aimHelp === 'off' || s.aimHelp === 'strong' ? s.aimHelp : 'normal',
     leftHanded: bool(s.leftHanded, false),
+    autoFire: bool(s.autoFire, true),
     layout: cleanLayout(s.layout),
     frameRate: s.frameRate === 'saver' ? 'saver' : 'full',
   };

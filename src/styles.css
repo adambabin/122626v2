@@ -203,39 +203,6 @@ button {
   margin: 0;
 }
 
-/* --- Rotate-device overlay ----------------------------------------------- */
-
-.rotate {
-  display: none;
-  background: #000;
-  z-index: 100;
-}
-
-.rotate .phone {
-  width: 46px;
-  height: 78px;
-  border: 3px solid var(--accent);
-  border-radius: 9px;
-  animation: rotate-hint 2.4s ease-in-out infinite;
-}
-
-@keyframes rotate-hint {
-  0%,
-  20% {
-    transform: rotate(0);
-  }
-  60%,
-  100% {
-    transform: rotate(90deg);
-  }
-}
-
-@media (orientation: portrait) and (pointer: coarse) {
-  .rotate {
-    display: flex;
-  }
-}
-
 /* --- Icons ----------------------------------------------------------------- */
 
 .icon {
@@ -340,7 +307,7 @@ button {
 .hud .off,
 .hud.dash .nav-name,
 .hud.dash .nav-sub,
-.hud.dash .target {
+:root:not(.tall) .hud.dash .target {
   display: none;
 }
 
@@ -2456,4 +2423,296 @@ input[type='range']::-webkit-slider-thumb {
   .tour-stick i {
     animation: none;
   }
+}
+
+/* --- Upright: flown with one thumb ------------------------------------------
+   Held upright the phone is tall and narrow. Everything the thumb needs sits in
+   the lower half, the ship flies in the upper half, and nothing has to be held:
+   see systems/onethumb. `.tall` is set on the page root by main.ts. */
+
+:root.tall {
+  /* Sizes follow the short side of the screen, as they do on its side. */
+  --u: clamp(5px, 1.55vw, 9px);
+  /* Where the thumb's half of the screen begins, from the top. */
+  --zone: 54%;
+  /* The line the buttons stand on: clear of the home bar and the row of menu buttons. */
+  --b0: calc(var(--sab) + 44px + var(--u) * 4.6);
+}
+
+:root:not(.tall) .tall-only,
+:root.tall .wide-only {
+  display: none !important;
+}
+
+/* Steering: a drag anywhere in the lower half that is not on a button. */
+.tall .stick-zone,
+.tall.lefty .stick-zone {
+  left: 0;
+  right: 0;
+  width: auto;
+  top: var(--zone);
+  bottom: 0;
+}
+
+.tall .stick-base {
+  transform: translate3d(60vw, 23vh, 0);
+}
+
+.tall.lefty .stick-base {
+  transform: translate3d(40vw, 23vh, 0);
+}
+
+/* Speed: on the thumb's own edge, set and left. */
+.tall .throttle {
+  left: auto;
+  right: calc(var(--u) * 1.6 + var(--sar));
+  top: calc(var(--zone) + var(--u) * 3);
+  bottom: var(--b0);
+  width: calc(var(--u) * 4.8);
+}
+
+.tall.lefty .throttle {
+  right: auto;
+  left: calc(var(--u) * 1.6 + var(--sal));
+}
+
+/* The buttons stand in a column on the far side, each one tap. */
+.tall .btn-brake,
+.tall .btn-boost,
+.tall .btn-fire,
+.tall .btn-missile,
+.tall .btn-target,
+.tall .btn-flare {
+  right: auto;
+}
+
+.tall .btn-brake {
+  left: calc(var(--u) * 5 + var(--sal));
+  bottom: var(--b0);
+  width: calc(var(--u) * 8);
+  height: calc(var(--u) * 8);
+}
+
+.tall .btn-boost {
+  left: calc(var(--u) * 4.5 + var(--sal));
+  bottom: calc(var(--b0) + var(--u) * 10);
+  width: calc(var(--u) * 9);
+  height: calc(var(--u) * 9);
+}
+
+.tall .btn-fire {
+  left: calc(var(--u) * 4.5 + var(--sal));
+  bottom: calc(var(--b0) + var(--u) * 21);
+  width: calc(var(--u) * 9);
+  height: calc(var(--u) * 9);
+}
+
+.tall .btn-missile {
+  left: calc(var(--u) * 5.3 + var(--sal));
+  bottom: calc(var(--b0) + var(--u) * 32);
+}
+
+.tall .btn-target {
+  left: calc(var(--u) * 15.5 + var(--sal));
+  bottom: calc(var(--b0) + var(--u) * 32.5);
+}
+
+.tall .btn-flare {
+  left: calc(var(--u) * 16 + var(--sal));
+  bottom: calc(var(--b0) + var(--u) * 18);
+}
+
+.tall.lefty .btn-brake,
+.tall.lefty .btn-boost,
+.tall.lefty .btn-fire,
+.tall.lefty .btn-missile,
+.tall.lefty .btn-target,
+.tall.lefty .btn-flare {
+  left: auto;
+}
+
+.tall.lefty .btn-brake {
+  right: calc(var(--u) * 5 + var(--sar));
+}
+
+.tall.lefty .btn-boost,
+.tall.lefty .btn-fire {
+  right: calc(var(--u) * 4.5 + var(--sar));
+}
+
+.tall.lefty .btn-missile {
+  right: calc(var(--u) * 5.3 + var(--sar));
+}
+
+.tall.lefty .btn-target {
+  right: calc(var(--u) * 15.5 + var(--sar));
+}
+
+.tall.lefty .btn-flare {
+  right: calc(var(--u) * 16 + var(--sar));
+}
+
+/* A button that a tap has left running stays lit until it is done. */
+.tall .btn-boost.down {
+  background: rgba(255, 179, 71, 0.45);
+}
+
+/* Cruise and Dock head the thumb's half, in the middle. */
+.tall .btn-cruise,
+.tall .btn-dock,
+.tall .controls.cockpit .btn-cruise,
+.tall .controls.cockpit .btn-dock {
+  bottom: auto;
+  top: calc(var(--zone) + var(--u) * 1.2);
+}
+
+/* Rolling needs a second thumb. */
+.tall .btn-roll {
+  display: none !important;
+}
+
+/* Ship, view, map and pause come down from the corner to where the thumb is. */
+.tall .top-buttons {
+  top: auto;
+  right: auto;
+  left: 50%;
+  bottom: calc(var(--u) * 1.4 + var(--sab));
+  transform: translateX(-50%);
+  gap: calc(var(--u) * 1.8);
+}
+
+/* Says the guns look after themselves, and lights while they fire. */
+.auto-chip {
+  display: none;
+}
+
+.tall .auto-chip {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--zone) + var(--u) * 10.5);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--u) * 0.9);
+  padding: calc(var(--u) * 0.5) calc(var(--u) * 1.5);
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 215, 106, 0.5);
+  background: rgba(40, 30, 0, 0.45);
+  color: #ffe9ad;
+  font-size: calc(var(--u) * 1.4);
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none !important;
+}
+
+.tall .auto-chip > i {
+  width: calc(var(--u) * 1.2);
+  height: calc(var(--u) * 1.2);
+  border-radius: 50%;
+  background: rgba(255, 215, 106, 0.45);
+}
+
+.tall .auto-chip.firing {
+  border-color: #ffd76a;
+  background: rgba(120, 80, 0, 0.6);
+}
+
+.tall .auto-chip.firing > i {
+  background: #ffd76a;
+  box-shadow: 0 0 calc(var(--u) * 1.4) #ffd76a;
+}
+
+/* The flight display keeps to the top, out of the thumb's half. */
+.tall .hud-speed {
+  bottom: calc(100% - var(--zone) + var(--u) * 1.2);
+}
+
+.tall .hud-side,
+.tall.lefty .hud-side {
+  top: calc(var(--u) * 1.4 + var(--sat));
+  right: calc(var(--u) * 1.6 + var(--sar));
+}
+
+.tall .hud-nav {
+  top: calc(var(--u) * 19 + var(--sat));
+  max-width: 86vw;
+}
+
+.tall .hint {
+  top: calc(var(--u) * 27 + var(--sat));
+  max-width: 88vw;
+}
+
+/* Notes wrap on a narrow screen where they would run off it. */
+.tall .toast,
+.tall .hint {
+  white-space: normal;
+  text-align: center;
+}
+
+.tall .toast {
+  max-width: 86vw;
+  border-radius: calc(var(--u) * 2.2);
+}
+
+/* Panels on a tall screen come up from the bottom, where the thumb is. */
+.tall .panel.narrow {
+  align-self: flex-end;
+}
+
+/* The pause button stands at the bottom right: nothing that leaves the game goes under it. */
+.tall .panel.narrow > .panel-foot {
+  justify-content: flex-start;
+}
+
+/* The ship and the station: the hull shows above, the sheet fills the rest,
+   and the way back to flying runs along the very bottom. */
+.tall .overlay.clear > .panel.left {
+  width: 100%;
+  margin: 0 0 calc(52px + var(--u) * 1.6);
+  align-self: flex-end;
+  height: 58%;
+}
+
+.tall .overlay.clear > .float-action {
+  left: calc(var(--u) * 1.6 + var(--sal));
+  right: calc(var(--u) * 1.6 + var(--sar));
+  bottom: calc(var(--u) * 1.4 + var(--sab));
+}
+
+/* The chart above, the list of places under it. */
+.tall .map-wrap {
+  flex-direction: column;
+}
+
+.tall .map-side {
+  width: auto;
+  height: 46%;
+  border-left: 0;
+  border-top: 1px solid var(--line);
+}
+
+.tall .howto {
+  grid-template-columns: 1fr;
+}
+
+/* In the pilot's seat the dashboard's middle screen stands at the top of the
+   thumb's half: Cruise, Dock and the auto-fire note move up onto its sill. */
+.tall .controls.cockpit .btn-cruise,
+.tall .controls.cockpit .btn-dock {
+  top: calc(var(--zone) - var(--u) * 7);
+}
+
+.tall .controls.cockpit .auto-chip {
+  top: calc(var(--zone) - var(--u) * 11.5);
+}
+
+/* The photo hint keeps clear of the close button in the corner. */
+.tall .photo-hint {
+  top: calc(var(--u) * 9 + var(--sat));
+  max-width: 80vw;
+  white-space: normal;
+  text-align: center;
 }

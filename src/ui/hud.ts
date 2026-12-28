@@ -78,6 +78,10 @@ export class Hud {
   private shownKey = '';
   width = 1;
   height = 1;
+  private centre = 0.5;
+  private floor = 1;
+  /** A tall screen: the dashboard's side screens do not fit on it, so their readouts stay on the page. */
+  private narrow = false;
 
   constructor(parent: HTMLElement) {
     const status = this.status;
@@ -180,8 +184,10 @@ export class Hud {
     const now = performance.now();
     let settled = true;
     for (const bar of this.bars) if (bar.value < 0.985) settled = false;
-    const gauges = !onDash && (full || !settled || now - this.gaugesMoved < LINGER_MS);
-    const scope = !onDash && (full || this.threat);
+    // The dashboard's side screens carry the gauges and the scope, where there is room for them.
+    const sides = onDash && !this.narrow;
+    const gauges = !sides && (full || !settled || now - this.gaugesMoved < LINGER_MS);
+    const scope = !sides && (full || this.threat);
     const money = full || now - this.creditsMoved < LINGER_MS;
     const key = `${gauges ? 1 : 0}${scope ? 1 : 0}${money ? 1 : 0}${onDash ? 1 : 0}`;
     if (key === this.shownKey) return;
@@ -194,9 +200,17 @@ export class Hud {
     this.root.classList.toggle('dash', onDash);
   }
 
-  resize(width: number, height: number): void {
+  /**
+   * @param centre where the middle of the view falls, from the top (it is above the middle of a tall screen)
+   * @param floor how far down the screen markers for things out of view may sit (a tall screen keeps its lower part for the thumb)
+   */
+  resize(width: number, height: number, centre = height / 2, floor = height): void {
     this.width = width;
     this.height = height;
+    this.centre = centre;
+    this.floor = floor;
+    this.narrow = floor < height;
+    this.tick();
   }
 
   setBars(shield: number, hull: number, energy: number): void {
@@ -338,17 +352,18 @@ export class Hud {
     const inside = front && x > margin && x < this.width - margin && y > margin && y < this.height - margin;
     if (!inside) {
       if (!pin) return;
-      // Direction from screen centre; flipped when the point is behind us.
+      // Direction from the middle of the view; flipped when the point is behind us.
       let dx = x - this.width / 2;
-      let dy = y - this.height / 2;
+      let dy = y - this.centre;
       if (!front) {
         dx = -dx;
         dy = -dy;
       }
       if (Math.abs(dx) < 1e-3 && Math.abs(dy) < 1e-3) dy = 1;
-      const scale = Math.min((this.width / 2 - margin) / Math.max(Math.abs(dx), 1e-6), (this.height / 2 - margin) / Math.max(Math.abs(dy), 1e-6));
+      const room = dy > 0 ? this.floor - margin - this.centre : this.centre - margin;
+      const scale = Math.min((this.width / 2 - margin) / Math.max(Math.abs(dx), 1e-6), Math.max(room, 1) / Math.max(Math.abs(dy), 1e-6));
       x = this.width / 2 + dx * scale;
-      y = this.height / 2 + dy * scale;
+      y = this.centre + dy * scale;
     }
     const marker = this.markers[this.markerCount++]!;
     const cls = `marker ${kind}${inside ? '' : ' edge'}`;

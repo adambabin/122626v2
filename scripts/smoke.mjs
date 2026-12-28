@@ -1959,6 +1959,148 @@ try {
     await closeChart();
   });
 
+  await step('held upright, is flown and fought with one thumb, and the menus still work', async () => {
+    const UP = { width: 390, height: 844 };
+    const glError = () => page.evaluate(() => window.vg18.renderer.gl.getContext().getError());
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugSetCourse(null); window.vg18.debugTeleport('meridia-orbital', 2600); });
+    await page.setViewportSize(UP);
+    await until((s) => s.oneThumb === true, 'turning the phone upright did not switch to one-thumb flying');
+    await eventually(async () => await page.evaluate(() => document.documentElement.classList.contains('tall')), 'the page did not take its upright layout');
+    expect((await page.locator('.rotate').count()) === 0, 'nothing should ask for the phone to be turned any more');
+    await until((s) => s.mode === 'flight' && !s.paused && !s.departing, 'not flying after turning upright');
+    await wait(400);
+
+    // Everything the thumb needs is on screen, in the lower half, and nothing sits on anything else.
+    const boxes = await page.evaluate(() => {
+      const pick = (selector) => {
+        const el = document.querySelector(selector);
+        if (!el || el.hidden) return null;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && getComputedStyle(el).display !== 'none' ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+      };
+      const named = { speed: '.throttle', fire: '.btn-fire', boost: '.btn-boost', brake: '.btn-brake', cruise: '.btn-cruise', pause: '.btn-pause', map: '.top-buttons [aria-label="System map"]', view: '.top-buttons [aria-label="Change view"]', ship: '.top-buttons [aria-label="Ship and upgrades"]' };
+      const out = {};
+      for (const [name, selector] of Object.entries(named)) out[name] = pick(selector);
+      out.rollShown = [...document.querySelectorAll('.btn-roll')].some((el) => getComputedStyle(el).display !== 'none');
+      return out;
+    });
+    expect(boxes.rollShown === false, 'the roll buttons need a second thumb: they should be away upright');
+    const names = ['speed', 'fire', 'boost', 'brake', 'cruise', 'pause', 'map', 'view', 'ship'];
+    for (const name of names) {
+      const b = boxes[name];
+      expect(b, `upright, the ${name} control is not on screen`);
+      expect(b.x >= 0 && b.y >= 0 && b.x + b.w <= UP.width + 0.5 && b.y + b.h <= UP.height + 0.5, `upright, the ${name} control runs off the screen (${JSON.stringify(b)})`);
+      expect(b.y >= UP.height * 0.5, `upright, the ${name} control is out of a thumb's reach (${JSON.stringify(b)})`);
+      expect(name === 'speed' || Math.min(b.w, b.h) >= 34, `upright, the ${name} control is too small to hit (${JSON.stringify(b)})`);
+    }
+    for (let i = 0; i < names.length; i++) {
+      for (let j = i + 1; j < names.length; j++) {
+        const a = boxes[names[i]];
+        const b = boxes[names[j]];
+        const overlap = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 1;
+        expect(!overlap, `upright, ${names[i]} and ${names[j]} sit on each other`);
+      }
+    }
+    // The ship flies in the upper part, clear of the thumb.
+    const framing = await page.evaluate(() => ({ lift: window.vg18.renderer.lift, fov: window.vg18.renderer.camera.fov }));
+    expect(framing.lift > 0.1 && framing.fov > 85, `upright, the view should be lifted and opened up (${JSON.stringify(framing)})`);
+
+    // Steering: one thumb dragged in the lower half.
+    const cdp = await context.newCDPSession(page);
+    const touch = (type, x, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+    const before = (await state()).forward;
+    await touch('touchStart', 230, 640);
+    for (let i = 1; i <= 8; i++) {
+      await touch('touchMove', 230 + i * 6, 640);
+      await wait(20);
+    }
+    const turn = (a, b) => Math.acos(Math.max(-1, Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])));
+    let turned = 0;
+    for (const start = Date.now(); turned < 0.5 && Date.now() - start < 12_000 * PATIENCE; ) {
+      await wait(200);
+      turned = turn(before, (await state()).forward);
+    }
+    await touch('touchEnd', 278, 640);
+    expect(turned >= 0.5, `a thumb dragged in the lower half should steer the ship (turned ${turned.toFixed(2)} rad)`);
+
+    // Speed is set on the strip and left; one tap on Boost burns by itself and then stops.
+    const strip = boxes.speed;
+    const sx = strip.x + strip.w / 2;
+    await touch('touchStart', sx, strip.y + strip.h - 8);
+    for (let i = 1; i <= 10; i++) {
+      await touch('touchMove', sx, strip.y + strip.h - 8 - ((strip.h - 12) * i) / 10);
+      await wait(20);
+    }
+    await touch('touchEnd', sx, strip.y + 4);
+    await eventually(async () => (await page.evaluate(() => window.vg18.input.flight.throttle)) > 0.95, 'sliding the strip to the top did not set full speed');
+    const cruiseSpeed = await page.evaluate(() => window.vg18.player.stats.maxSpeed);
+    await until((s) => s.speed > cruiseSpeed * 0.9, 'the ship did not come up to speed');
+    await tap('.btn-boost');
+    await until((s) => s.taps.burn > 0, 'a tap on Boost did not start a burn');
+    await until((s) => s.speed > cruiseSpeed * 1.25, 'one tap on Boost should take the ship well past its top speed');
+    await until((s) => s.taps.burn === 0, 'the burn never ended by itself', 15_000);
+
+    // Brake stays on until it is tapped again.
+    await tap('.btn-brake');
+    await until((s) => s.taps.braking === true, 'a tap on Brake did not put it on');
+    await until((s) => s.speed < 40, 'the brake, left on, should stop the ship');
+    expect((await state()).taps.braking === true, 'the brake should stay on until it is tapped again');
+    await page.screenshot({ path: `${shots}smoke-upright.png` });
+    await tap('.btn-brake');
+    await until((s) => s.taps.braking === false, 'a second tap on Brake did not let it go');
+
+    // The guns look after themselves: a raider ahead is shot down with no finger on Fire.
+    await page.evaluate(() => { window.vg18.debugTeleport('shards-a', 0); window.vg18.combat.clear(); });
+    await wait(500);
+    await page.evaluate(() => window.vg18.debugSpawn(1, 'pirate', 0, 500));
+    let lit = false;
+    let left = 1;
+    for (const start = Date.now(); left > 0 && Date.now() - start < 60_000 * PATIENCE; ) {
+      await page.evaluate(() => { const game = window.vg18; if (game.player.hull < 60) game.player.hull = 100; game.debugAim(); });
+      await wait(120);
+      const now = await page.evaluate(() => ({ left: window.vg18.combat.hostileCount, lit: document.querySelector('.auto-chip')?.classList.contains('firing') === true, shown: document.querySelector('.auto-chip')?.hidden === false }));
+      lit ||= now.lit && now.shown;
+      left = now.left;
+    }
+    expect(lit, 'with a hostile under the nose the auto-fire note should light');
+    expect(left === 0, 'the guns should have shot the raider down by themselves');
+    await page.screenshot({ path: `${shots}smoke-upright-fight.png` });
+    await page.evaluate(() => window.vg18.combat.clear());
+
+    // Pause sits under the thumb, and the tap that opens it must not fall through to what comes up beneath.
+    await tap('.btn-pause');
+    await until((s) => s.paused === true, 'Pause did not pause upright');
+    await wait(700);
+    expect((await state()).mode === 'flight', 'the tap on Pause went through to Save and quit');
+    const sheet = await page.locator('.overlay:not([hidden]) .panel').first().boundingBox();
+    expect(sheet && sheet.x >= 0 && sheet.x + sheet.width <= UP.width + 0.5 && sheet.y + sheet.height <= UP.height + 0.5, `the pause sheet does not fit an upright screen (${JSON.stringify(sheet)})`);
+    await page.screenshot({ path: `${shots}smoke-upright-pause.png` });
+    await tap('.overlay:not([hidden]) .pill.primary');
+    await until((s) => s.paused === false, 'Resume did not resume upright');
+
+    // The map: the chart above, the list of places below, and the way back at the bottom.
+    await tap('.top-buttons [aria-label="System map"]');
+    await eventually(async () => await page.locator('.map-list').isVisible(), 'the map did not open upright');
+    const chartBox = await page.locator('.map-chart').boundingBox();
+    const listBox = await page.locator('.map-side').boundingBox();
+    expect(chartBox && listBox && chartBox.height > 250 && listBox.y >= chartBox.y + chartBox.height - 1 && listBox.width > 300, `upright, the list of places should run under the chart (${JSON.stringify({ chartBox, listBox })})`);
+    await page.screenshot({ path: `${shots}smoke-upright-map.png` });
+    await tap('.map-foot .pill.primary');
+    await until((s) => s.mode === 'flight' && !s.paused, 'the map did not close upright');
+
+    // And on its side again it is the two-thumb game it was.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await until((s) => s.oneThumb === false, 'turning the phone back did not restore two-thumb flying');
+    await eventually(async () => await page.evaluate(() => !document.documentElement.classList.contains('tall')), 'the page kept its upright layout');
+    const wide = await page.evaluate(() => {
+      const r = document.querySelector('.btn-fire').getBoundingClientRect();
+      return { fire: r.left + r.width / 2, lift: window.vg18.renderer.lift, fov: window.vg18.renderer.camera.fov, taps: window.vg18.debugState().taps };
+    });
+    expect(wide.fire > 844 * 0.7 && wide.lift === 0 && wide.fov < 85, `on its side the game should be as it was (${JSON.stringify(wide)})`);
+    expect(wide.taps.burn === 0 && wide.taps.braking === false, 'nothing a tap left running should outlast turning the phone');
+    expect((await glError()) === 0, 'turning the phone raised a graphics error');
+  });
+
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {
     await page.evaluate(() => window.vg18.debugDamage(99_999));
     await until((s) => s.mode === 'dead', 'the ship survived');

@@ -55,6 +55,14 @@ const HOW_TO: readonly [readonly IconName[], string, string][] = [
   [['dock'], 'Dock', 'Appears when you are slow and close to a station.'],
 ];
 
+/** The same, for a phone held upright and flown with one thumb. The rest of HOW_TO follows these. */
+const HOW_TO_ONE_THUMB: readonly [readonly IconName[], string, string][] = [
+  [[], 'One thumb', 'Drag anywhere in the lower half to steer. Pull down to climb.'],
+  [[], 'Speed', 'Slide the strip on the edge and leave it where you want it.'],
+  [['fire', 'missile'], 'Weapons', 'The guns open up by themselves when your nose is on a hostile. A tap on Fire shoots for two seconds. The missile and target buttons appear when hostiles are near. When a missile is coming for you a Flare button appears: tap it once it lights up.'],
+  [['boost', 'brake'], 'Boost and brake', 'A tap on Boost burns for three seconds. A tap on Brake holds until you tap it again.'],
+];
+
 interface Sheet {
   body: HTMLElement;
   foot: HTMLElement;
@@ -254,7 +262,9 @@ export class Menus {
   showHelp(back: () => void, dismiss: () => void = back): void {
     const { body, foot } = this.sheet('How to Fly', { narrow: false, back, dismiss });
     const grid = el('div', 'howto');
-    for (const [glyphs, key, text] of HOW_TO) {
+    const upright = document.documentElement.classList.contains('tall');
+    const rows = upright ? [...HOW_TO_ONE_THUMB, ...HOW_TO.slice(HOW_TO_ONE_THUMB.length)] : HOW_TO;
+    for (const [glyphs, key, text] of rows) {
       const row = el('div');
       const keyEl = el('b');
       for (const glyph of glyphs) keyEl.appendChild(icon(glyph));
@@ -263,6 +273,7 @@ export class Menus {
       grid.appendChild(row);
     }
     body.appendChild(grid);
+    body.appendChild(el('p', 'muted', upright ? 'Turn the phone on its side to fly with two thumbs.' : 'Hold the phone upright to fly with one thumb.'));
     body.appendChild(el('p', 'muted', 'Every menu closes with the cross in its corner, or by tapping outside it.'));
     body.appendChild(el('p', 'muted', 'Controller: left stick steers, right stick rolls and sets speed, right trigger fires, left trigger brakes, A boost, B missile, X target, Y view, click a stick for a flare, left bumper cruise, right bumper dock, Back map, Start pause or close. Menus are worked by touch.'));
     body.appendChild(el('p', 'muted', 'Keyboard: WASD / arrows steer, R F throttle, Shift boost, X brake, Space fire, B missile, Z flare, J cruise, T target, C view, M map, U ship, G dock, V assist, Esc pause or close.'));
@@ -383,7 +394,8 @@ export class Menus {
       s.layout = flipLayout(s.layout);
     });
     body.appendChild(el('p', 'muted', 'Left-handed puts steering and speed under your right thumb, and the weapons under your left.'));
-    const arrange = el('div', 'setting');
+    // Arranging is for the wide screen: upright, the controls stand where one thumb reaches them.
+    const arrange = el('div', 'setting wide-only');
     arrange.appendChild(el('span', '', 'Touch controls'));
     arrange.appendChild(
       button('pill small', Object.keys(s.layout).length ? 'Arrange (changed)' : 'Arrange', () => {
@@ -392,7 +404,10 @@ export class Menus {
       }),
     );
     body.appendChild(arrange);
-    body.appendChild(el('p', 'muted', 'Drag each button to where your thumbs want it, and make it bigger or smaller.'));
+    body.appendChild(el('p', 'muted wide-only', 'Drag each button to where your thumbs want it, and make it bigger or smaller.'));
+    body.appendChild(el('p', 'muted tall-only', 'Turn the phone on its side to move the buttons about. Upright, they stand where one thumb can reach them.'));
+    seg('Auto-fire, phone upright', [['On', true], ['Off', false]] as const, () => s.autoFire, (v) => void (s.autoFire = v));
+    body.appendChild(el('p', 'muted', 'With the phone upright you fly with one thumb. On, the guns open up by themselves when your nose is on a hostile. Either way, a tap on Fire shoots for two seconds.'));
     seg<AimHelp>('Aim help', [['Off', 'off'], ['Normal', 'normal'], ['Strong', 'strong']], () => s.aimHelp, (v) => void (s.aimHelp = v));
     body.appendChild(el('p', 'muted', 'Pulls your shots onto a target that is nearly in your sights. Off means every shot goes exactly where the nose points.'));
 

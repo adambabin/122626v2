@@ -45,6 +45,16 @@ if (typeof window !== 'undefined') {
   );
 }
 
+/**
+ * Ignores the browser's follow-up click for a moment. A flight button acts as
+ * the finger lands, and may open a screen under that finger: the click that
+ * follows when it lifts belongs to the flight button, not to whatever the new
+ * screen happens to have put there.
+ */
+export function hushClicks(): void {
+  quietUntil = performance.now() + QUIET_MS;
+}
+
 /** True when a key press belongs to a text box being typed in, not to the game. */
 export function typing(event: Event): boolean {
   const target = event.target;
