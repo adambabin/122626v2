@@ -6,6 +6,7 @@ import { ShipAssets, ShipModel } from '../src/ship/shipmesh';
 import { WEAPONS, type WeaponId } from '../src/ship/weapons';
 import { MURK } from '../src/systems/nebula';
 import { Combat, MAX_ENEMIES, type AbilityCue, type CombatEvents, type Enemy, type PlayerCombatant } from '../src/systems/combat';
+import { AUTO_CONE, AUTO_REACH } from '../src/systems/onethumb';
 import { ESCORT } from '../src/systems/escort';
 import { ENEMIES, FACTION_IDS, wingFor, type FactionId } from '../src/systems/factions';
 import { FLARE, SEEKER, wouldFool } from '../src/systems/flares';
@@ -306,6 +307,66 @@ describe('abilities', () => {
     expect(a.tally.kills).toContain(enemy);
     run(a, 20);
     expect(a.tally.cues.spawn).toBe(spawned);
+  });
+});
+
+describe('guns that open up by themselves (one thumb)', () => {
+  /** A quiet raider pinned `angle` radians off the nose, `distance` away. */
+  function pinned(angle: number, distance: number, cone = 0) {
+    const a = arena();
+    a.combat.aimCone = cone;
+    const [enemy] = a.combat.spawnWing('pirate', ahead(a.player, distance), 0, a.player.state.position, { count: 1 });
+    const spot = a.player.state.position.clone().add(new Vector3(Math.sin(angle), 0, -Math.cos(angle)).multiplyScalar(distance));
+    enemy!.state.position.copy(spot);
+    enemy!.state.velocity.set(0, 0, 0);
+    enemy!.cooldown = 60;
+    return { a, enemy: enemy!, spot };
+  }
+
+  it('says the nose is on a hostile dead ahead', () => {
+    const { a } = pinned(0, 700);
+    expect(a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH)).toBe(true);
+  });
+
+  it('says so a little off the nose, and not well off it', () => {
+    expect((() => { const { a } = pinned(AUTO_CONE * 0.6, 700); return a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH); })()).toBe(true);
+    expect((() => { const { a } = pinned(-AUTO_CONE * 0.6, 700); return a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH); })()).toBe(true);
+    expect((() => { const { a } = pinned(AUTO_CONE * 2.5, 700); return a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH); })()).toBe(false);
+    expect((() => { const { a } = pinned(Math.PI, 700); return a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH); })()).toBe(false);
+  });
+
+  it('holds fire on a hostile too far away to hit', () => {
+    const { a } = pinned(0, AUTO_REACH + 600);
+    expect(a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH)).toBe(false);
+  });
+
+  it('opens up wherever aim help would pull the shot on', () => {
+    const wide = 0.13;
+    const { a } = pinned(0.1, 700, wide);
+    expect(a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH)).toBe(true);
+    const strict = pinned(0.1, 700, 0);
+    expect(strict.a.combat.onTarget(strict.a.player.state, AUTO_CONE, AUTO_REACH)).toBe(false);
+  });
+
+  it('has nothing to say with no one about', () => {
+    const a = arena();
+    expect(a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH)).toBe(false);
+  });
+
+  it('brings a raider down with no finger on the trigger', () => {
+    const { a, enemy, spot } = pinned(0.02, 600, 0.09);
+    let shots = 0;
+    for (let t = 0; t < 12 && enemy.alive; t += DT) {
+      enemy.state.position.copy(spot);
+      enemy.state.velocity.set(0, 0, 0);
+      enemy.cooldown = 5;
+      const on = a.combat.onTarget(a.player.state, AUTO_CONE, AUTO_REACH);
+      if (on) shots++;
+      a.combat.firePlayer(a.player, DT, on);
+      a.combat.update(DT, a.player);
+    }
+    expect(shots).toBeGreaterThan(0);
+    expect(enemy.alive).toBe(false);
   });
 });
 

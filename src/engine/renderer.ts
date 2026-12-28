@@ -1,6 +1,12 @@
 import { ACESFilmicToneMapping, PerspectiveCamera, Scene, SRGBColorSpace, WebGLRenderer } from 'three';
+import { fovForScreen, liftForScreen } from './framing';
 import { Glow } from './glow';
 import { DynamicResolution, type QualityProfile } from './quality';
+
+/** The view from the pilot's seat does not change with speed. */
+const COCKPIT_FOV = 62;
+/** How much of a sideways view shift becomes lift on a tall screen. */
+const TALL_SHIFT = 0.6;
 
 /**
  * Three-pass renderer.
@@ -21,14 +27,20 @@ export class Renderer {
   /** The camera the game drives. The other two mirror it every frame. */
   readonly camera = new PerspectiveCamera(62, 1, 2, 90_000);
   readonly farCamera = new PerspectiveCamera(62, 1, 60, 8_000_000);
-  readonly cockpitCamera = new PerspectiveCamera(62, 1, 0.05, 40);
+  readonly cockpitCamera = new PerspectiveCamera(COCKPIT_FOV, 1, 0.05, 40);
   readonly drs: DynamicResolution;
   /** The halo round bright things, laid over the finished frame at the highest quality. */
   readonly glow = new Glow();
   cockpitVisible = false;
   private viewShift = 0;
+  /** The field of view the scene asks for. A tall screen is drawn with more: see framing. */
+  private sceneFov = 62;
   width = 1;
   height = 1;
+  /** Width over height. */
+  aspect = 1;
+  /** How far above the middle of the screen the middle of the view sits, as a share of its height. */
+  lift = 0;
   /** Called whenever the backing-store scale changes. */
   onPixelRatioChange: ((ratio: number) => void) | null = null;
   onContextLost: (() => void) | null = null;
@@ -83,17 +95,16 @@ export class Renderer {
     this.width = w;
     this.height = h;
     this.gl.setSize(w, h, false);
-    const aspect = w / h;
-    for (const cam of [this.camera, this.farCamera, this.cockpitCamera]) {
-      cam.aspect = aspect;
-      cam.updateProjectionMatrix();
-    }
+    this.aspect = w / h;
+    for (const cam of [this.camera, this.farCamera, this.cockpitCamera]) cam.aspect = this.aspect;
+    this.applyFov();
     this.applyViewShift();
   }
 
   /**
-   * Slides the picture sideways by a fraction of the screen width, so the
-   * subject can sit beside a UI panel instead of behind it (docked screens).
+   * Moves the subject clear of a UI panel (docked screens), by a fraction of
+   * the screen: sideways on a wide screen, where the panel stands beside it,
+   * and upward on a tall one, where the panel comes up from the bottom.
    */
   setViewShift(fraction: number): void {
     if (fraction === this.viewShift) return;
@@ -102,18 +113,34 @@ export class Renderer {
   }
 
   private applyViewShift(): void {
-    for (const cam of [this.camera, this.farCamera]) {
-      if (this.viewShift === 0) cam.clearViewOffset();
-      else cam.setViewOffset(this.width, this.height, -this.viewShift * this.width, 0, this.width, this.height);
+    const tall = this.aspect < 1;
+    // On a tall screen the middle of the view always sits above the middle of the screen, clear of the thumb.
+    const rest = liftForScreen(this.aspect);
+    const extra = tall ? Math.abs(this.viewShift) * TALL_SHIFT : 0;
+    const aside = tall ? 0 : this.viewShift;
+    this.lift = rest + extra;
+    for (const cam of [this.camera, this.farCamera, this.cockpitCamera]) {
+      // The pilot's seat stays put when the world slides aside.
+      const x = cam === this.cockpitCamera ? 0 : aside;
+      if (x === 0 && this.lift === 0) cam.clearViewOffset();
+      else cam.setViewOffset(this.width, this.height * (1 + 2 * rest), -x * this.width, (2 * rest + extra) * this.height, this.width, this.height);
     }
   }
 
   setFov(fov: number): void {
-    if (Math.abs(fov - this.camera.fov) < 0.01) return;
-    this.camera.fov = fov;
-    this.farCamera.fov = fov;
-    this.camera.updateProjectionMatrix();
-    this.farCamera.updateProjectionMatrix();
+    if (Math.abs(fov - this.sceneFov) < 0.01) return;
+    this.sceneFov = fov;
+    this.applyFov();
+  }
+
+  private applyFov(): void {
+    const fov = fovForScreen(this.sceneFov, this.aspect);
+    for (const cam of [this.camera, this.farCamera]) {
+      cam.fov = fov;
+      cam.updateProjectionMatrix();
+    }
+    this.cockpitCamera.fov = fovForScreen(COCKPIT_FOV, this.aspect);
+    this.cockpitCamera.updateProjectionMatrix();
   }
 
   /** Draws at the sharpest this device is allowed, whatever the frame rate has been (photo mode: nothing is moving). */

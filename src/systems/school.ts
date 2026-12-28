@@ -43,6 +43,8 @@ export interface Lesson {
   docked: boolean;
   /** How a flight lesson reads from inside a station, where it differs. */
   atStation?: string;
+  /** How it reads with the phone held upright and flown with one thumb, where it differs. */
+  upright?: string;
   done(now: Facts, start: Facts, home: string): boolean;
 }
 
@@ -50,11 +52,13 @@ export const LESSONS: readonly Lesson[] = [
   {
     id: 'steer', title: 'Find your feet', reward: 50, docked: false,
     brief: 'Drag the {side} side of the screen to steer. Swing the nose right round.',
+    upright: 'Drag in the lower half of the screen to steer. Swing the nose right round.',
     done: (now, start) => now.turned - start.turned >= 1.5,
   },
   {
     id: 'boost', title: 'Open her up', reward: 50, docked: false,
     brief: 'Slide the strip on the {side} edge up to full, then hold {boost}.',
+    upright: 'Slide the strip on the edge up to full, then tap {boost}.',
     done: (now) => now.speed >= now.maxSpeed * 1.25,
   },
   {
@@ -216,11 +220,12 @@ export interface SchoolView {
   passed: string;
 }
 
-/** The line shown to the pilot, with {side} filled in. */
-export function briefFor(lesson: Lesson, leftHanded: boolean, docked: boolean): string {
+/** The line shown to the pilot, with {side} filled in. `upright` is a phone held tall and flown with one thumb. */
+export function briefFor(lesson: Lesson, leftHanded: boolean, docked: boolean, upright = false): string {
   const side = leftHanded ? 'right' : 'left';
+  const words = (upright && lesson.upright) || lesson.brief;
   // Read in the wrong place, a lesson starts with how to get to the right one.
-  if (docked && !lesson.docked) return (lesson.atStation ?? `Launch first. ${lesson.brief}`).replaceAll('{side}', side);
-  const brief = lesson.brief.replaceAll('{side}', side);
+  if (docked && !lesson.docked) return (lesson.atStation ?? `Launch first. ${words}`).replaceAll('{side}', side);
+  const brief = words.replaceAll('{side}', side);
   return lesson.docked && !docked ? `Dock at a station {dock}. ${brief}` : brief;
 }

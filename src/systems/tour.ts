@@ -23,6 +23,9 @@ export interface TourStop {
   title: string;
   /** What it is for. Icon names in braces are drawn as the buttons themselves; {side} is the hand the steering is under. */
   text: string;
+  /** The heading and the line with the phone held upright and flown with one thumb, where they differ. */
+  uprightTitle?: string;
+  upright?: string;
   marks: readonly TourMark[];
 }
 
@@ -30,6 +33,7 @@ export const TOUR: readonly TourStop[] = [
   {
     id: 'steer', title: 'Steering',
     text: 'Put a thumb anywhere on the {side} side and drag. A stick appears under it: the ship follows your thumb.',
+    upright: 'Put your thumb anywhere in the lower half and drag. A stick appears under it: the ship follows your thumb.',
     marks: [{ target: 'stick' }],
   },
   {
@@ -40,11 +44,13 @@ export const TOUR: readonly TourStop[] = [
   {
     id: 'fire', title: 'Weapons',
     text: 'Hold {fire} to fire. More buttons join it only when there is something to fight.',
+    upright: 'The guns open up by themselves when your nose is on a hostile. A tap on {fire} shoots for two seconds.',
     marks: [{ target: 'fire' }],
   },
   {
     id: 'boost', title: 'Boost and brake',
     text: 'Hold {boost} for a burst of speed while your power lasts. Hold {brake} to stop quickly.',
+    upright: 'A tap on {boost} burns for three seconds while your power lasts. A tap on {brake} holds the brake until you tap it again.',
     marks: [{ target: 'boost', label: 'Boost' }, { target: 'brake', label: 'Brake' }],
   },
   {
@@ -54,14 +60,20 @@ export const TOUR: readonly TourStop[] = [
   },
   {
     id: 'corner', title: 'The corner buttons',
+    uprightTitle: 'The bottom row',
     text: 'Your ship and its upgrades, the view from outside or from the seat, the map for picking where to go, and pause.',
     marks: [{ target: 'ship', label: 'Ship' }, { target: 'view', label: 'View' }, { target: 'map', label: 'Map' }, { target: 'pause', label: 'Pause' }],
   },
 ];
 
-/** The line for a stop, with {side} filled in. */
-export function tourText(stop: TourStop, leftHanded: boolean): string {
-  return stop.text.replaceAll('{side}', leftHanded ? 'right' : 'left');
+/** The line for a stop, with {side} filled in. `upright` is a phone held tall and flown with one thumb. */
+export function tourText(stop: TourStop, leftHanded: boolean, upright = false): string {
+  return ((upright && stop.upright) || stop.text).replaceAll('{side}', leftHanded ? 'right' : 'left');
+}
+
+/** The heading for a stop. */
+export function tourTitle(stop: TourStop, upright = false): string {
+  return (upright && stop.uprightTitle) || stop.title;
 }
 
 /** Where the tour is, as "2 / 6". */

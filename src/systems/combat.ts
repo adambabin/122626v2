@@ -848,6 +848,24 @@ export class Combat {
     return out.copy(state.position).addScaledVector(state.forward, 1800);
   }
 
+  /**
+   * True when a shot let go now would be on a hostile: the locked one, or
+   * whichever is nearest the nose. This is what the one-thumb layout fires on.
+   * @param cone how far off the nose still counts when aim help is off or narrower (radians)
+   */
+  onTarget(state: ShipState, cone: number, reach: number): boolean {
+    const within = Math.max(this.aimCone, cone);
+    const edge = Math.cos(within);
+    const near = this.nearestInCone(state, within * 1.5, reach);
+    for (const target of [this.target, near]) {
+      if (!target) continue;
+      const to = tmpB.subVectors(this.aimPoint(state, target, tmpC), state.position);
+      const distance = to.length();
+      if (distance <= reach && to.dot(state.forward) > edge * distance) return true;
+    }
+    return false;
+  }
+
   /** The cutting beam: on for as long as the trigger is held and there is energy, hitting the first thing in its path. */
   private fireBeam(player: PlayerCombatant, dt: number, trigger: boolean): void {
     const weapon = this.weapon;

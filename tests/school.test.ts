@@ -62,6 +62,21 @@ describe('lessons', () => {
     for (const lesson of LESSONS) for (const docked of [true, false]) expect(briefFor(lesson, true, docked)).not.toContain('{side}');
   });
 
+  it('reads for one thumb when the phone is upright', () => {
+    expect(briefFor(LESSONS[0]!, false, false, true)).toContain('lower half');
+    expect(briefFor(LESSONS[1]!, false, false, true)).toContain('tap {boost}');
+    expect(briefFor(LESSONS[1]!, false, false, true)).not.toContain('hold');
+    expect(briefFor(LESSONS[1]!, false, true, true)).toMatch(/^Launch first\. Slide the strip on the edge/);
+    for (const lesson of LESSONS) {
+      for (const docked of [true, false]) {
+        const brief = briefFor(lesson, true, docked, true);
+        expect(brief.length, lesson.id).toBeLessThanOrEqual(130);
+        expect(brief).not.toContain('{side}');
+        if (!lesson.upright) expect(brief).toBe(briefFor(lesson, true, docked));
+      }
+    }
+  });
+
   it('say how to get to where the lesson is done', () => {
     const by = (id: string) => LESSONS.find((lesson) => lesson.id === id)!;
     // A station lesson, read in flight.

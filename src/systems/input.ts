@@ -1,11 +1,13 @@
+import { isTall } from '../engine/framing';
 import { clamp } from '../engine/rng';
 import type { FlightInput } from '../ship/flight';
 import { icon, type IconName } from '../ui/icons';
 import type { Settings } from './save';
 import { PadReader, pickPad, type PadFrame } from './gamepad';
-import { typing } from '../ui/dom';
+import { hushClicks, typing } from '../ui/dom';
 import type { FlareState } from './flares';
 import type { ControlId, ControlLayout } from './layout';
+import { TapActions } from './onethumb';
 import type { TourTarget } from './tour';
 
 /**
@@ -82,6 +84,10 @@ export class Input {
   /** True once the player has touched the screen (hides keyboard hints). */
   touchUsed = false;
   tiltActive = false;
+  /** The phone is upright: one thumb flies, so buttons are taps and nothing is held. */
+  oneThumb = false;
+  /** What a tap has left running (a burn, a burst, the brake). */
+  readonly taps = new TapActions();
 
   private readonly root: HTMLDivElement;
   private readonly pending = new Set<Action>();
@@ -115,6 +121,12 @@ export class Input {
   private readonly flareButton: HTMLButtonElement;
   private flareShown: FlareState = 'hidden';
   private readonly targetButton: HTMLButtonElement;
+  private readonly fireButton: HTMLButtonElement;
+  private readonly boostButton: HTMLButtonElement;
+  private readonly brakeButton: HTMLButtonElement;
+  /** Upright only: says the guns will open up by themselves, and lights while they do. */
+  private readonly autoChip: HTMLDivElement;
+  private autoShown = '';
   private readonly rollButtons: HTMLButtonElement[] = [];
   /** The controls the pilot can move and resize. */
   private readonly movable = new Map<ControlId, HTMLElement>();
@@ -181,9 +193,16 @@ export class Input {
     const fire = button(root, 'btn-fire', 'fire', 'Fire lasers');
     const boost = button(root, 'btn-boost', 'boost', 'Boost');
     const brake = button(root, 'btn-brake', 'brake', 'Brake');
-    this.hold(fire, 'fire');
-    this.hold(boost, 'boost');
-    this.hold(brake, 'brake');
+    this.hold(fire, 'fire', () => this.taps.tapFire());
+    this.hold(boost, 'boost', () => this.taps.tapBoost());
+    this.hold(brake, 'brake', () => this.taps.tapBrake());
+    this.fireButton = fire;
+    this.boostButton = boost;
+    this.brakeButton = brake;
+    this.autoChip = document.createElement('div');
+    this.autoChip.className = 'auto-chip combat-only';
+    this.autoChip.append(document.createElement('i'), document.createTextNode('Auto-fire'));
+    root.appendChild(this.autoChip);
     // Weapons controls only appear when there is something to shoot at.
     this.missileButton = button(root, 'btn-missile combat-only', 'missile', 'Launch missile');
     this.missileCount = document.createElement('span');
@@ -234,7 +253,11 @@ export class Input {
     this.shown.set('stick', this.stickBase);
     for (const id of ['throttle', 'fire', 'boost', 'brake', 'cruise', 'dock'] as const) this.shown.set(id, this.movable.get(id)!);
     // Shifts are kept as a share of the screen: work them out again when it changes shape.
-    window.addEventListener('resize', () => this.applyLayout(this.settings.layout));
+    window.addEventListener('resize', () => {
+      this.shapeChanged();
+      this.applyLayout(this.settings.layout);
+    });
+    this.shapeChanged();
 
     this.bindKeyboard();
     this.applySettings(settings);
@@ -245,10 +268,27 @@ export class Input {
   // Touch plumbing
   // -------------------------------------------------------------------------
 
-  private hold(el: HTMLElement, key: keyof Input['held']): void {
+  /** Wide screen or upright: an upright phone is flown with one thumb. */
+  private shapeChanged(): void {
+    const tall = isTall(window.innerWidth, window.innerHeight);
+    if (tall === this.oneThumb) return;
+    this.oneThumb = tall;
+    this.taps.clear();
+    for (const key of Object.keys(this.held) as (keyof Input['held'])[]) this.held[key] = false;
+  }
+
+  /**
+   * A button that works for as long as it is held. With one thumb flying
+   * nothing can be held, so there the press is handed to `tapped` instead.
+   */
+  private hold(el: HTMLElement, key: keyof Input['held'], tapped?: () => void): void {
     const set = (down: boolean) => (event: PointerEvent) => {
       event.preventDefault();
       this.touchUsed = true;
+      if (this.oneThumb && tapped) {
+        if (down && !this.arranging && !this.touring) tapped();
+        return;
+      }
       this.held[key] = down;
       el.classList.toggle('down', down);
       if (down) el.setPointerCapture?.(event.pointerId);
@@ -257,6 +297,7 @@ export class Input {
     el.addEventListener('pointerup', set(false));
     el.addEventListener('pointercancel', set(false));
     el.addEventListener('lostpointercapture', () => {
+      if (this.oneThumb && tapped) return;
       this.held[key] = false;
       el.classList.remove('down');
     });
@@ -265,6 +306,8 @@ export class Input {
   private tap(el: HTMLElement, action: Action): void {
     el.addEventListener('pointerdown', (event) => {
       event.preventDefault();
+      // These open screens (pause, map, ship, dock) under the finger that pressed them.
+      hushClicks();
       this.touchUsed = true;
       this.pending.add(action);
       el.classList.add('down');
@@ -330,6 +373,7 @@ export class Input {
       this.touchUsed = true;
       this.throttlePointer = event.pointerId;
       el.setPointerCapture?.(event.pointerId);
+      this.taps.speedSet();
       set(event);
     });
     el.addEventListener('pointermove', (event) => {
@@ -438,7 +482,8 @@ export class Input {
     const width = this.root.clientWidth || window.innerWidth;
     const height = this.root.clientHeight || window.innerHeight;
     for (const [id, el] of this.movable) {
-      const placement = layout[id];
+      // What the pilot arranged was arranged for the wide screen; upright, the controls stand as designed.
+      const placement = this.oneThumb ? undefined : layout[id];
       if (!placement) {
         el.style.removeProperty('--dx');
         el.style.removeProperty('--dy');
@@ -516,6 +561,7 @@ export class Input {
   setVisible(visible: boolean): void {
     this.root.hidden = !visible;
     if (!visible) {
+      this.taps.clear();
       for (const key of Object.keys(this.held) as (keyof Input['held'])[]) this.held[key] = false;
       this.stickPointer = -1;
       this.stickX = 0;
@@ -553,6 +599,19 @@ export class Input {
     this.flareShown = state;
     this.flareButton.hidden = state === 'hidden';
     this.flareButton.className = `btn btn-flare flare-${state}`;
+  }
+
+  /**
+   * The chip that stands in for the fire button when the guns look after themselves.
+   * @param armed the pilot has auto-fire switched on
+   * @param firing the guns are firing by themselves right now
+   */
+  setAuto(armed: boolean, firing: boolean): void {
+    const state = !armed ? 'off' : firing ? 'firing' : 'armed';
+    if (state === this.autoShown) return;
+    this.autoShown = state;
+    this.autoChip.hidden = !armed;
+    this.autoChip.classList.toggle('firing', firing);
   }
 
   update(dt: number): void {
@@ -597,9 +656,17 @@ export class Input {
     flight.pitch = clamp(pitch * settings.sensitivity, -1, 1);
     flight.yaw = clamp(yaw * settings.sensitivity, -1, 1);
     flight.roll = clamp(this.keyRoll + padRoll + (this.held.rollRight ? 1 : 0) - (this.held.rollLeft ? 1 : 0), -1, 1);
-    flight.boost = this.held.boost || keys.has('ShiftLeft') || keys.has('ShiftRight') || (pad.active && pad.boost);
-    flight.brake = this.held.brake || keys.has('KeyX') || (pad.active && pad.brake);
-    this.fire = this.held.fire || keys.has('Space') || (pad.active && pad.fire);
+    // With one thumb a tap leaves these running: see TapActions.
+    const taps = this.taps;
+    taps.update(dt);
+    if (this.oneThumb && !this.arranging && !this.touring) {
+      this.boostButton.classList.toggle('down', taps.burn > 0);
+      this.fireButton.classList.toggle('down', taps.burst > 0);
+      this.brakeButton.classList.toggle('down', taps.braking);
+    }
+    flight.boost = this.held.boost || taps.burn > 0 || keys.has('ShiftLeft') || keys.has('ShiftRight') || (pad.active && pad.boost);
+    flight.brake = this.held.brake || taps.braking || keys.has('KeyX') || (pad.active && pad.brake);
+    this.fire = this.held.fire || taps.burst > 0 || keys.has('Space') || (pad.active && pad.fire);
   }
 
   private readPad(): PadFrame {
