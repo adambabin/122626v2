@@ -1783,17 +1783,6 @@ export class Game {
     this.briefShown += dt;
     this.hud.setHint(lesson && this.briefShown < BRIEF_SECONDS ? briefFor(lesson, this.save.settings.leftHanded, false, this.input.oneThumb) : null);
 
-    // The missile warning quickens as one closes, and rises in pitch once a flare would work.
-    const near = this.combat.nearestInbound(p, this.seeker);
-    if (near) {
-      this.beepTimer -= dt;
-      if (this.beepTimer <= 0) {
-        this.beepTimer = beepGap(near.distance);
-        this.audio.lockBeep(wouldFool(near.distance, near.closing));
-      }
-    } else this.beepTimer = 0;
-    this.input.setFlare(flareState(near !== null, this.combat.flareCooldown, near?.distance ?? 0, near?.closing ?? 0));
-
     p.sinceHit += dt;
     this.sinceDrain += dt;
     if (p.sinceHit > SHIELD_DELAY) p.shield = Math.min(p.stats.shield, p.shield + p.stats.shield * 0.12 * dt);
@@ -1816,6 +1805,17 @@ export class Game {
     input.setAuto(auto, onTarget && !state.cruising && !this.autoDock);
     this.combat.firePlayer(p, dt, (input.fire || onTarget) && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
+    // The missile warning quickens as one closes, and rises in pitch once a flare would work. Read after the
+    // missiles have moved, so the light never outlives the missile it was lit for, even by a frame.
+    const near = this.combat.nearestInbound(p, this.seeker);
+    if (near) {
+      this.beepTimer -= dt;
+      if (this.beepTimer <= 0) {
+        this.beepTimer = beepGap(near.distance);
+        this.audio.lockBeep(wouldFool(near.distance, near.closing));
+      }
+    } else this.beepTimer = 0;
+    this.input.setFlare(flareState(near !== null, this.combat.flareCooldown, near?.distance ?? 0, near?.closing ?? 0));
     this.updateEscort(dt);
     this.storyRun.frame(dt, this.time);
     if (state.boosting) this.ride((comfort) => burn(comfort, dt));

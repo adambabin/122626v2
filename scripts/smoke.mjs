@@ -1231,13 +1231,22 @@ try {
     await until((s) => s.inbound === 0, 'the missile never arrived', 15_000);
     const hurt = await health();
     expect(hurt < before - 20, `a missile left alone should hurt (${before} -> ${hurt})`);
+    // The button is put away with the missile it was lit for. Waiting for that also keeps the next wait honest:
+    // a light left over from the first missile would be taken for the second, and the flare let go far too soon.
+    await eventually(async () => await page.locator('.btn-flare').isHidden(), 'the flare button should be put away once the missile has gone');
+    const fooled = (await state()).fooled;
     // The next one: wait for the button to light, then let a flare go.
     await page.evaluate(() => window.vg18.debugSeeker(3200));
-    await page.waitForSelector('.btn-flare.flare-ready', { timeout: 10_000 });
+    await page.waitForSelector('.btn-flare.flare-ready', { timeout: 10_000 * PATIENCE });
     // By position, as a thumb would: the lit button pulses, which a scripted tap waits out for ever.
     const box = await page.locator('.btn-flare').boundingBox();
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await until((s) => s.fooled === 1, 'the flare did not draw the missile off', 10_000);
+    try {
+      await until((s) => s.fooled === fooled + 1, 'the flare did not draw the missile off', 10_000);
+    } catch (error) {
+      const s = await state();
+      throw new Error(`${error.message} (fooled ${s.fooled}, inbound ${s.inbound}, button "${await page.locator('.btn-flare').getAttribute('class')}")`);
+    }
     await until((s) => s.inbound === 0, 'the fooled missile should stop hunting the ship');
     expect((await health()) >= hurt, 'a fooled missile should do no harm');
     await eventually(async () => await page.locator('.btn-flare').isHidden(), 'the flare button should go away with the missile');
