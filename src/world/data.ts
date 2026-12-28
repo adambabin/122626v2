@@ -701,8 +701,19 @@ export function stationPosition(station: StationDef, out = new Vector3()): Vecto
   return out;
 }
 
+/**
+ * Ports that are not part of the charted world: a hold the pilot has built.
+ * They are found by id like any other, and never listed with the rest, so the
+ * world's own lists (and all that is dealt out from them) stay as they are.
+ */
+const EXTRA_STATIONS: StationDef[] = [];
+
+export function addStation(def: StationDef): void {
+  if (!EXTRA_STATIONS.some((s) => s.id === def.id)) EXTRA_STATIONS.push(def);
+}
+
 export function stationById(id: string): StationDef {
-  const station = STATIONS.find((s) => s.id === id);
+  const station = STATIONS.find((s) => s.id === id) ?? EXTRA_STATIONS.find((s) => s.id === id);
   if (!station) throw new Error(`Unknown station: ${id}`);
   return station;
 }
@@ -782,8 +793,21 @@ export function navPoints(): readonly NavPoint[] {
   return list;
 }
 
+/** Places the pilot has made for themselves, for as long as they stand. Not in navPoints(): see addStation. */
+const EXTRA_NAV: NavPoint[] = [];
+
+export function setExtraNavPoint(point: NavPoint, present: boolean): void {
+  const at = EXTRA_NAV.findIndex((p) => p.id === point.id);
+  if (at >= 0) EXTRA_NAV.splice(at, 1);
+  if (present) EXTRA_NAV.push(point);
+}
+
+export function extraNavPoints(): readonly NavPoint[] {
+  return EXTRA_NAV;
+}
+
 export function navPointById(id: string): NavPoint | undefined {
-  return navPoints().find((p) => p.id === id);
+  return navPoints().find((p) => p.id === id) ?? EXTRA_NAV.find((p) => p.id === id);
 }
 
 const tmpGateA = new Vector3();

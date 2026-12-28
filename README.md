@@ -12,8 +12,19 @@ kilobytes and works offline once opened.
 ## Play
 
 Once deployed (see below): open `https://adambabin.github.io/122626v2/` in
-Safari on the iPhone, turn the phone sideways, and tap **Launch**.
+Safari on the iPhone and tap **Launch**. Hold the phone either way: on its
+side for two thumbs, upright for one.
 For full screen, tap **Share → Add to Home Screen** and start it from the icon.
+
+**Upright, with one thumb.** Turn the phone upright and the game follows: the
+view opens out, the ship sits a little above the middle, and every control
+moves into the lower half. Drag anywhere there to steer. The guns fire by
+themselves while the nose is on a hostile (Settings → Auto-fire). Boost and
+fire are taps that run for a few seconds, brake is tap on, tap off, and the
+speed strip, ship, view, map and pause are all within the thumb's reach.
+Turn the phone back and everything is where it was.
+
+The table below is the layout on its side.
 
 | Control | What it does |
 | --- | --- |
@@ -52,6 +63,7 @@ What there is to do:
 
 - **Learn by doing** — flight school is eleven short lessons that take a new pilot through the game in order: steer, boost, dock, buy, take a contract, cruise, sell somewhere else, refit, mine, fight, race. Each is passed by doing the thing once, never by waiting, and pays a little; finishing pays a purse. The lesson in hand shows for a few seconds in flight with the buttons drawn in, sits at the top of the station and ship screens, and is on the pause sheet, where it can be skipped. Settings can start it again.
 - **Explore** — every planet, moon, station, field and landmark pays a discovery bonus the first time you reach it.
+- **Fly for the League** — the outer lanes belong to gangs and worse, and the League of Free Stations is hiring pilots to take them back a sector at a time. Sign on at any station's **League** tab. The first sector is the Tempest Trojans, held by the Blackwake gang, and it is won in five written missions: scout the field, clear an old survey outpost and pay to build a **hold** in it (your own port in enemy ground: a berth, repairs, a workshop, and a place to wake up), burn the gang's fuel tenders, bring a downed League pilot home through the rocks, and break the gang's captain at his hideout. Named contacts brief you by radio as you fly. A freed sector is quiet to cross, and is drawn on the map in green; held ground is ringed in red. The gang raids what it has lost: answer the raid in time and it pays, ignore it and the sector falls, though only the last fight has to be won again. Defences bought at the hold (a patrol, a garrison, a fortress) give more time, then beat off ordinary raids without you, then end the worry for good. Hurting the gangs raises your **heat**, and at high heat bounty hunters come looking for you in open space, two of them by name; heat cools as you fly, faster in port, fastest at your own hold, and can be paid off.
 - **Trade and take contracts** — each station has its own market and a contract board (freight, timed courier runs, bounties, surveys).
 - **Fight** — four factions hold their own ground, each with its own ships and its own way of fighting:
   - **Pirates** in the rock fields: human raiders in patched-up ships that make slashing passes.
@@ -123,7 +135,9 @@ src/
   ship/              parts and stats, flight model, procedural ship geometry
   systems/           input, camera, cockpit (modelled, with live instruments),
                      combat, racing, audio, effects, economy, missions,
-                     progress (all buying/selling/reward rules), save
+                     progress (all buying/selling/reward rules), save,
+                     story (the League's sectors, missions, heat, hunters and
+                     raids as plain rules) and storyrun (the same, flown)
   ui/                HUD, menus, system map, station and ship screens, icons
                      (plain DOM + CSS)
 tests/               unit tests for the rule and simulation modules

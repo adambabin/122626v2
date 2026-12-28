@@ -95,7 +95,7 @@ export class Traffic {
     const rng = this.rng;
     // Shuttles keep to their own system: a lane to the far side of the gate leads nowhere a shuttle can go.
     const here = stationStar(station.def);
-    const others = this.stations.list.filter((other) => other !== station && stationStar(other.def) === here);
+    const others = this.stations.list.filter((other) => other !== station && other.lively && stationStar(other.def) === here);
     for (let attempt = 0; attempt < 8 && others.length > 0; attempt++) {
       const other = rng.pick(others);
       craft.lane.subVectors(other.position, station.position).normalize();
@@ -140,7 +140,7 @@ export class Traffic {
 
   update(dt: number, time: number, viewer: Vector3): void {
     const nearest = this.stations.nearest(viewer);
-    const station = nearest.distance < ACTIVE_RANGE ? nearest.station : null;
+    const station = nearest.distance < ACTIVE_RANGE && nearest.station.lively ? nearest.station : null;
     if (station !== this.station) {
       this.station = station;
       // Populate the new port at once: some ships mid-approach, some leaving.

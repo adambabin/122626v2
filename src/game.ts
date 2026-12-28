@@ -33,6 +33,8 @@ import { AUTO_CONE, AUTO_REACH } from './systems/onethumb';
 import { bossAt, bossCall, bossDue, bossesDue, BOSSES, BossFight, bossFromTag, bossName, bossTag, bossTitle, marksUntilBoss, type BossDef, type BossFaction } from './systems/bosses';
 import { EventProps } from './world/eventprops';
 import { WardShip } from './world/wardship';
+import { StoryRun } from './systems/storyrun';
+import { cleanStory, clock as storyClock, holdBuilt, homeLane, holdName, holdOpen, holdPosition, sectorCentre, SECTORS, standingOf, unwrittenSectors, type Line, type SectorDef } from './systems/story';
 import { weaponById } from './ship/weapons';
 import { Departure, DEPARTURE } from './systems/departure';
 import { Lightning, murkAt, RICH_GOODS, sightAt, type Murk } from './systems/nebula';
@@ -55,16 +57,16 @@ import { frameDue, frameGap, SAVER_FPS } from './engine/pacing';
 import { AIM_CONE, clearSave, defaultSave, deviceStore, loadSave, writeSave, type KeyValueStore, type SaveData } from './systems/save';
 import { Hud, type RadarBlip } from './ui/hud';
 import { clock, credits, distance, duration, el } from './ui/dom';
-import { MapScreen } from './ui/map';
+import { MapScreen, type MapSector } from './ui/map';
 import { Menus } from './ui/menus';
 import { StationScreen } from './ui/station';
 import { Asteroids } from './world/asteroids';
 import { nearestSphere, routeAround, segmentBlocked, SPHERES, sunlightAt, type Sphere } from './world/bodies';
-import { BODIES, gateIn, GATES, navPointById, navPoints, POIS, RACES, starAt, starOf, starPosition, STARS, stationPosition, stationStar, STATIONS, SUN, systemOf, type NavPoint, type StarDef } from './world/data';
+import { BODIES, gateIn, GATES, navPointById, navPoints, POIS, RACES, setExtraNavPoint, starAt, starOf, starPosition, STARS, stationPosition, stationStar, STATIONS, SUN, systemOf, type NavPoint, type StarDef } from './world/data';
 import { Planets } from './world/planets';
 import { Pois } from './world/pois';
 import { Sky } from './world/sky';
-import { Stations, type Station } from './world/stations';
+import { Station, Stations } from './world/stations';
 import { Gates } from './world/gates';
 import { bakeSunMap, Sun } from './world/sun';
 import { Traffic } from './world/traffic';
@@ -279,6 +281,12 @@ export class Game {
   /** The shuttle of an escort contract, and how its run is going. */
   private ward!: WardShip;
   private escort: EscortRun | null = null;
+  /** The League's war for the lanes as it is flown, the ship of the pilot it has the player bring home, and the rocks that are (or may become) holds. */
+  private storyRun!: StoryRun;
+  private storyWard!: WardShip;
+  private readonly holds = new Map<Station, SectorDef>();
+  /** Radio calls made while docked, kept for the moment the ship is clear of the bay. */
+  private readonly radioHeld: Line[] = [];
   /** How each passenger was last seen to feel, so a change for the worse is said once. */
   private readonly moods = new Map<string, Mood>();
   /** Flight school: the lessons, what the pilot has done this session, and how long the brief has been up. */
@@ -377,6 +385,8 @@ export class Game {
     const keepouts = [
       ...STATIONS.map((s) => ({ pos: stationPosition(s), radius: 800 })),
       ...POIS.map((p) => ({ pos: new Vector3().fromArray(p.pos), radius: 700 })),
+      // The story's places: the rock a hold is built on, the fuel moorings, the lost pilot's beacon.
+      ...SECTORS.flatMap((sector) => [{ pos: holdPosition(sector), radius: 800 }, { pos: sector.beacon, radius: 260 }, ...sector.tenders.map((pos) => ({ pos, radius: 260 })), ...homeLane(sector)]),
       ...RACES.flatMap((race) => buildGates(race).map((gate) => ({ pos: gate.position, radius: race.gateRadius + 40 }))),
     ];
     this.asteroids = new Asteroids(baker, r.nearScene, r.farScene, profile.asteroidDensity, keepouts, r.pixelRatio);
@@ -385,6 +395,13 @@ export class Game {
     await nextFrame();
     this.assets = new ShipAssets(glow, buildEnvironment(r.gl));
     this.stations = new Stations(r.nearScene, this.assets);
+    // The rocks the story makes holds of stand with the stations from the start: empty, and shut, until they are won.
+    for (const sector of SECTORS) {
+      const hold = new Station(sector.hold, this.assets);
+      r.nearScene.add(hold.group);
+      this.stations.list.push(hold);
+      this.holds.set(hold, sector);
+    }
     this.gates = new Gates(r.nearScene, this.assets);
     this.pois = new Pois(r.nearScene, r.farScene, this.assets, glow);
     this.murkView = new MurkView(r.farScene, r.nearScene, glow);
@@ -393,6 +410,7 @@ export class Game {
     this.traffic = new Traffic(r.nearScene, this.assets, this.stations, this.fx, 8);
     this.eventProps = new EventProps(r.nearScene, this.assets, glow);
     this.ward = new WardShip(r.nearScene, this.assets);
+    this.storyWard = new WardShip(r.nearScene, this.assets, { nose: 'dart', body: 'lance', wings: 'swept', engines: 'twinjet', tail: 'fin', primary: 0x2b4c7e, secondary: 0xe0a030, glow: 0x7fd0ff });
     this.events = new EventDirector(this.rng);
 
     progress(0.9, 'Fuelling your ship');
@@ -437,6 +455,7 @@ export class Game {
         if (d < 600) this.cameraRig.shake(0.5 * (1 - d / 600));
       },
     });
+    this.buildStory();
     this.racing = new Racing(r.nearScene, {
       onStart: (race) => {
         this.cruiseOn = false;
@@ -645,6 +664,10 @@ export class Game {
         this.writeSave();
       },
       school: () => this.schoolView(),
+      league: () => this.storyRun,
+      setCourse: (id) => {
+        this.nav = navPointById(id) ?? null;
+      },
       launch: () => {
         sound('click');
         this.transition(() => this.launch());
@@ -652,6 +675,86 @@ export class Game {
       closeShip: () => this.closeShip(),
       sound,
     });
+  }
+
+  /** The story's hands on the game: what it may ask, spend, say and put in space. */
+  private buildStory(): void {
+    const state = this.player.state;
+    this.storyRun = new StoryRun(
+      {
+        story: () => this.save.story,
+        playTime: () => this.save.playTime,
+        pilot: () => state.position,
+        cruising: () => state.cruising,
+        busy: () => this.racing.active !== null || this.escort?.stage === 'under-way' || this.carrierFight !== null || this.bossFight !== null || this.events.active !== null || this.autoDock !== null || this.jump !== null,
+        nearPort: () => nearStation(state.position),
+        tier: () => Math.min(2, Math.floor(this.save.kills / 8)),
+        credits: () => this.save.credits,
+        ore: () => this.save.cargo.ore ?? 0,
+        spend: (price, ore) => {
+          const save = this.save;
+          save.credits = Math.max(0, save.credits - price);
+          const left = (save.cargo.ore ?? 0) - ore;
+          if (ore > 0) {
+            if (left > 0) save.cargo.ore = left;
+            else delete save.cargo.ore;
+          }
+          this.hud.setCredits(save.credits);
+        },
+        pay: (reward) => {
+          this.save.credits += reward;
+          this.hud.setCredits(this.save.credits);
+          if (this.mode === 'flight') this.audio.chime();
+        },
+        radio: (who, text) => this.radio({ who, text }),
+        news: (text, kind) => {
+          if (this.mode === 'flight') this.hud.toast(text, kind, 5000);
+        },
+        ahead: (distance, out) => this.arrivalPoint(distance, out),
+        astern: (distance, out) => out.copy(state.position).addScaledVector(state.forward, -distance),
+        flash: (at) => this.fx.puff(at, 70, 0.45, 0x9ad0ff, ZERO),
+        changed: () => {
+          this.syncHolds();
+          this.writeSave();
+        },
+      },
+      this.combat,
+      this.storyWard,
+      this.rng,
+    );
+    this.syncHolds();
+  }
+
+  /** A voice on the radio. Docked, nobody is at the set: it is said once the ship is out. */
+  private radio(line: Line): void {
+    if (this.mode !== 'flight' || this.departure) {
+      if (this.radioHeld.length >= 4) this.radioHeld.shift();
+      this.radioHeld.push(line);
+    } else if (this.hud.radio(line.who, line.text)) {
+      this.audio.radio();
+    }
+  }
+
+  /** Makes each hold what the save says it is: shut, a cleared rock to build on, or a port of the pilot's own. */
+  private syncHolds(): void {
+    for (const [station, sector] of this.holds) {
+      const record = this.save.story.sectors[sector.id]!;
+      station.lively = holdBuilt(record);
+      // On the chart once the pilot may go there; off it again if a new game takes it away.
+      setExtraNavPoint({ id: sector.hold.id, name: holdName(sector, record), type: 'station', pos: station.position, radius: station.radius, blurb: sector.hold.blurb }, holdOpen(record));
+    }
+  }
+
+  /** What a port is called: a hold is only a ruin until it is built. */
+  private portName(station: Station): string {
+    const sector = this.holds.get(station);
+    return sector ? holdName(sector, this.save.story.sectors[sector.id]!) : station.def.name;
+  }
+
+  /** True for a hold the pilot has not yet won: there is nobody there to open the bay. */
+  private shut(station: Station): boolean {
+    const sector = this.holds.get(station);
+    return sector !== undefined && !holdOpen(this.save.story.sectors[sector.id]!);
   }
 
   private bindWindow(): void {
@@ -893,6 +996,10 @@ export class Game {
       this.save = defaultSave();
       this.save.settings = settings;
       this.school = new School(this.save.school, this.facts);
+      this.storyRun.reset();
+      this.radioHeld.length = 0;
+      this.hud.hushRadio();
+      this.syncHolds();
       this.discoveredSet.clear();
       for (const id of this.save.discovered) this.discoveredSet.add(id);
       this.surveyProgress.clear();
@@ -951,6 +1058,8 @@ export class Game {
     // Docking with a shuttle still out there is walking away from it.
     const left = this.abandonEscort();
     if (left) notes.push(left);
+    const league = this.storyRun.docked(station.def.id);
+    this.hud.hushRadio();
     for (const mission of completeDeliveries(save, station.def.id)) {
       if (mission.kind === 'passenger') notes.push(`${MOOD_ARRIVAL[mood(mission.comfort)]}: ${mission.title}, comfort ${comfortText(mission.comfort)}. Paid ${credits(mission.reward)}.`);
       else notes.push(`Delivered: ${mission.title}. Paid ${credits(mission.reward)}.`);
@@ -958,11 +1067,13 @@ export class Game {
     }
     notes.push(...this.promotionLines(standingBefore));
     if (notes.length > extraNotes.length + (left ? 1 : 0)) this.voice.say('contract');
+    // The League's notice is news, not pay: it goes on the board after the voice has had its say.
+    notes.push(...league);
     save.station = station.def.id;
     this.facts.docked = station.def.id;
     this.snapshotKit();
     this.schoolCheck();
-    this.discover(station.def.id);
+    if (!this.holds.has(station)) this.discover(station.def.id);
     this.parkAt(station);
     this.syncSave();
     this.mode = 'docked';
@@ -1063,7 +1174,22 @@ export class Game {
       navTarget: this.nav?.id ?? null,
       raceBest: this.save.raceBest,
       sales: this.saleLines(),
+      sectors: this.mapSectors(),
     });
+  }
+
+  /** Whose ground is whose, for the chart: the sectors the story has reached, and the rest of what is held. */
+  private mapSectors(): MapSector[] {
+    const story = this.save.story;
+    const out: MapSector[] = [];
+    for (const sector of SECTORS) {
+      const record = story.sectors[sector.id]!;
+      const standing = standingOf(record);
+      const note = standing === 'free' ? 'Free' : standing === 'raid' ? `Raid · ${storyClock(record.raid)} left` : `Held by ${sector.holder}`;
+      out.push({ name: sector.name, centre: sectorCentre(sector), radius: sector.radius, standing, note });
+    }
+    for (const ground of unwrittenSectors()) out.push({ name: ground.name, centre: ground.centre, radius: ground.radius, standing: 'held', note: '' });
+    return out;
   }
 
   private closeMap(): void {
@@ -1399,7 +1525,7 @@ export class Game {
         this.autoDockTime = 0;
         this.cruiseOn = false;
         this.audio.click();
-        this.hud.toast(`Docking at ${this.autoDock.def.name}. Autopilot has the ship; brake to cancel.`, 'info', 2600);
+        this.hud.toast(`Docking at ${this.portName(this.autoDock)}. Autopilot has the ship; brake to cancel.`, 'info', 2600);
         this.voice.say('docking');
       }
     }
@@ -1421,7 +1547,7 @@ export class Game {
 
   /** The stations of the system the ship is in: news travels between them, not through the gate. */
   private localStations(): Station[] {
-    return this.stations.list.filter((station) => stationStar(station.def) === this.star);
+    return this.stations.list.filter((station) => !this.holds.has(station) && stationStar(station.def) === this.star);
   }
 
   /** Where the nav computer steers for a destination: the place itself, or this system's gate on the way to it. */
@@ -1691,6 +1817,7 @@ export class Game {
     this.combat.firePlayer(p, dt, (input.fire || onTarget) && !state.cruising && !this.autoDock);
     this.combat.update(dt, p);
     this.updateEscort(dt);
+    this.storyRun.frame(dt, this.time);
     if (state.boosting) this.ride((comfort) => burn(comfort, dt));
     this.racing.update(dt, state.position, save.raceBest);
     if (this.racing.active) this.ghost.update(this.racing.elapsed, this.renderer.camera.position, dt);
@@ -1737,7 +1864,7 @@ export class Game {
     // --- Docking --------------------------------------------------------------
     const refusal = dockRefusal(nearStation.distance, nearStation.station.radius, state.cruising, hostileRange, this.racing.active !== null);
     this.sinceLaunch += dt;
-    const offered = refusal === null && (this.sinceLaunch > LAUNCH_QUIET_SECONDS || nearStation.station !== this.dockedAt);
+    const offered = refusal === null && !this.shut(nearStation.station) && (this.sinceLaunch > LAUNCH_QUIET_SECONDS || nearStation.station !== this.dockedAt);
     this.dockable = offered || this.autoDock === nearStation.station ? nearStation.station : null;
 
     // --- Slow systems (4 Hz) ---------------------------------------------------
@@ -1945,6 +2072,8 @@ export class Game {
     const left = this.abandonEscort();
     if (left) lines.push(left);
     this.moods.clear();
+    this.storyRun.reset();
+    this.hud.hushRadio();
     this.writeSave();
     this.combat.clear();
     this.endEvent();
@@ -1972,6 +2101,11 @@ export class Game {
     if (bounty > 0) {
       save.credits += bounty;
       this.hud.toast(`${enemy.name} destroyed · +${credits(bounty)}`, 'good');
+    }
+    // A ship the League's work had named: the story pays for it, and says what it meant.
+    if (this.storyRun.enemyDestroyed(enemy)) {
+      if (enemy.boss) this.cameraRig.shake(0.5);
+      return;
     }
     const wanted = wantedIndex(enemy.bounty);
     const carrier = carrierIndex(enemy.bounty);
@@ -2238,6 +2372,7 @@ export class Game {
 
   /** A raider's shot has landed on the shuttle. */
   private wardHit(damage: number): void {
+    if (this.storyRun.wardHit(damage)) return;
     const run = this.escort;
     if (!run) return;
     const quiet = !run.underFire;
@@ -2494,6 +2629,9 @@ export class Game {
       }
     }
     this.tendEscort();
+    this.storyRun.tend(dt);
+    // What was said on the radio in port is heard once the ship is clear of it.
+    if (this.radioHeld.length && !this.departure) this.radio(this.radioHeld.shift()!);
     for (const mission of [...save.missions]) {
       const target = navPointById(mission.target);
       if (!target) continue;
@@ -2529,7 +2667,7 @@ export class Game {
     // close to a station or catch a ship that is only passing through at cruise.
     if (this.combat.hostileCount === 0 && !this.racing.active && !p.state.cruising) {
       const territory = territoryAt(pos);
-      if (territory && !nearStation(pos)) {
+      if (territory && !nearStation(pos) && !this.storyRun.quiet(pos)) {
         this.encounterTimer -= dt;
         if (this.encounterTimer <= 0) {
           this.encounterTimer = this.rng.range(55, 100);
@@ -2543,7 +2681,7 @@ export class Game {
     }
     // Random events: a call for help, or cargo adrift. One at a time, and never on top of a station.
     {
-      const conditions = { flying: p.alive, cruising: p.state.cruising, racing: this.racing.active !== null, docking: this.autoDock !== null, hostiles: this.combat.hostileCount, clear: !nearStation(pos), cloud: this.murk.depth > 0.3 };
+      const conditions = { flying: p.alive, cruising: p.state.cruising, racing: this.racing.active !== null, docking: this.autoDock !== null, hostiles: this.combat.hostileCount, clear: !nearStation(pos) && !this.storyRun.quiet(pos), cloud: this.murk.depth > 0.3 };
       const distance = this.events.active ? pos.distanceTo(this.eventProps.position) : Infinity;
       const outcome = this.events.update(dt, conditions, distance, this.combat.hostileCount);
       if (outcome.type === 'start') {
@@ -2562,7 +2700,7 @@ export class Game {
         this.hud.toast(`The freighter is safe and under way${save.shipName ? `. Its captain thanks the ${save.shipName}` : ''} · +${credits(reward)}`, 'good', 4500);
         // The nearest station hears who saved its freighter.
         let nearest = this.stations.list[0]!;
-        for (const station of this.stations.list) if (station.position.distanceToSquared(pos) < nearest.position.distanceToSquared(pos)) nearest = station;
+        for (const station of this.stations.list) if (!this.holds.has(station) && station.position.distanceToSquared(pos) < nearest.position.distanceToSquared(pos)) nearest = station;
         const before = { ...save.standing };
         gainStanding(save.standing, nearest.def.id, GAINS.rescue);
         this.toastPromotions(before);
@@ -2620,6 +2758,8 @@ export class Game {
       const at = this.ward.state.position;
       hud.marker(camera, at, 'mission', run.stage === 'waiting' ? `${run.name} · waiting` : `${run.name} ${Math.round(run.hullLeft * 100)}%`, pos.distanceTo(at), true);
     }
+    const wanted = this.storyRun.targets();
+    for (const target of wanted) hud.marker(camera, target.at, 'mission', target.label, pos.distanceTo(target.at), true);
     for (const mission of this.save.missions) {
       // An escort is flown beside the shuttle, not to where the shuttle is bound.
       if (mission.kind === 'escort' || (nav && mission.target === nav.id)) continue;
@@ -2629,7 +2769,9 @@ export class Game {
     }
     for (const station of this.stations.list) {
       if (!station.group.visible || (nav && nav.id === station.def.id)) continue;
-      hud.marker(camera, station.position, 'station', station.def.name, pos.distanceTo(station.position), false);
+      // A hold the story is pointing at already has its marker.
+      if (this.holds.has(station) && wanted.some((target) => target.at.distanceToSquared(station.position) < 2500)) continue;
+      hud.marker(camera, station.position, 'station', this.portName(station), pos.distanceTo(station.position), false);
     }
     for (const ring of this.gates.list) {
       if (!ring.group.visible || (leg && leg.id === ring.def.id)) continue;
@@ -2744,8 +2886,7 @@ export class Game {
       hud.setTarget(null);
     }
 
-    hud.setMissions(
-      this.save.missions.map((m) => ({
+    const lines = this.save.missions.map((m) => ({
         title: m.title,
         detail: this.missionDetail(m),
         // Worth screen space only while it needs attention: a deadline closing in, a scan or an escort
@@ -2755,8 +2896,11 @@ export class Game {
           (m.kind === 'survey' && this.surveyProgress.has(m.id)) ||
           (m.kind === 'escort' && this.escort?.stage === 'under-way') ||
           (m.kind === 'passenger' && m.comfort < 0.7),
-      })),
-    );
+    }));
+    // The League's work stands first: it is the reason for being out here.
+    const objective = this.storyRun.objective();
+    if (objective) lines.unshift(objective);
+    hud.setMissions(lines);
 
     // Radar: on screen when there is a threat, on the dashboard from the pilot's seat.
     if (!hud.radarShown && !inCockpit) return;
@@ -3051,6 +3195,80 @@ export class Game {
     p.state.velocity.set(0, 0, 0);
     this.cameraRig.reset(p.state);
     return true;
+  }
+
+  /** The League's war as it stands. */
+  debugStory(): Record<string, unknown> {
+    const story = this.save.story;
+    const pos = this.player.state.position;
+    return {
+      joined: story.joined,
+      heat: story.heat,
+      hunters: [...story.hunters],
+      huntersDown: [...story.huntersDown],
+      hunterAt: story.hunterAt,
+      playTime: this.save.playTime,
+      sectors: Object.fromEntries(SECTORS.map((sector) => [sector.id, { ...story.sectors[sector.id]! }])),
+      objective: this.storyRun.objective(),
+      targets: this.storyRun.targets().map((target) => ({ label: target.label, distance: Math.round(pos.distanceTo(target.at)) })),
+      run: this.storyRun.debug(),
+      radio: this.hud.radioLine,
+      quiet: this.storyRun.quiet(pos),
+      holds: [...this.holds].map(([station, sector]) => ({ id: sector.hold.id, name: this.portName(station), shut: this.shut(station), lively: station.lively, distance: Math.round(pos.distanceTo(station.position)) })),
+      station: this.save.station,
+      ore: this.save.cargo.ore ?? 0,
+    };
+  }
+
+  /** Moves the ship to the first place the story has marked, `gap` metres short of it and facing it. */
+  debugStoryGo(gap = 600, index = 0): boolean {
+    const target = this.storyRun.targets()[index];
+    if (!target) return false;
+    const p = this.player;
+    const out = tmpA.subVectors(target.at, starPosition(starAt(target.at))).normalize();
+    p.state.position.copy(target.at).addScaledVector(out, -gap);
+    faceAlong(p.state.quaternion, out);
+    p.state.forward.copy(out);
+    p.state.velocity.set(0, 0, 0);
+    p.state.dropCruise();
+    this.cruiseOn = false;
+    this.cameraRig.reset(p.state);
+    return true;
+  }
+
+  /** Shoots down up to `count` of the ships the story has out, the named one first, as the pilot would have. */
+  debugStoryKill(count = 1): number {
+    let done = 0;
+    for (const enemy of this.storyRun.debugShips()) {
+      if (done >= count) break;
+      if (this.combat.debugDestroy(enemy)) done++;
+    }
+    return done;
+  }
+
+  /** Changes the story's record: a mission to stand at, heat, a raid falling due. */
+  debugStorySet(change: { stage?: number; step?: number; heat?: number; free?: boolean; raidAt?: number; raid?: number; defence?: number; hunterAt?: number; ore?: number; hunters?: string[] }, sectorId = SECTORS[0]!.id): void {
+    const story = this.save.story;
+    const record = story.sectors[sectorId];
+    if (!record) return;
+    if (change.stage !== undefined || change.step !== undefined || change.free !== undefined) {
+      // Through the save's own check, so the hold and the rest follow from the mission as they would in play.
+      const raw = structuredClone(story);
+      Object.assign(raw.sectors[sectorId]!, { stage: change.stage ?? record.stage, step: change.step ?? record.step, free: change.free ?? record.free });
+      raw.joined = true;
+      this.save.story = cleanStory(raw);
+      this.storyRun.reset();
+    }
+    const now = this.save.story;
+    const sector = now.sectors[sectorId]!;
+    if (change.heat !== undefined) now.heat = change.heat;
+    if (change.raidAt !== undefined) sector.raidAt = change.raidAt;
+    if (change.raid !== undefined) sector.raid = change.raid;
+    if (change.defence !== undefined) sector.defence = change.defence;
+    if (change.hunterAt !== undefined) now.hunterAt = change.hunterAt;
+    if (change.hunters !== undefined) now.hunters = change.hunters;
+    if (change.ore !== undefined) this.save.cargo.ore = change.ore;
+    this.syncHolds();
   }
 
   /** Applies raw damage to the player (exercises the shield, hull and respawn flow). */
