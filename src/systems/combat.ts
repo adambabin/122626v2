@@ -1047,6 +1047,13 @@ export class Combat {
     this.removeEnemy(enemy);
   }
 
+  /** Destroys a ship as the pilot's guns would have. For tests of what follows a kill; the gunnery has its own. */
+  debugDestroy(enemy: Enemy): boolean {
+    if (!enemy.alive || !this.enemies.includes(enemy)) return false;
+    this.destroyEnemy(enemy);
+    return true;
+  }
+
   /** Jumps a ship to the player's flank, with a flash at both ends. */
   private blink(enemy: Enemy, player: PlayerCombatant, blink: NonNullable<AbilityDef['blink']>): void {
     const state = enemy.state;

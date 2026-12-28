@@ -295,6 +295,8 @@ export function portHeading(def: StationDef, position: Vector3, rng: Rng, out = 
 }
 
 export class Station {
+  /** Shuttles come and go here. False for a rock nobody has made a port of yet. */
+  lively = true;
   readonly group = new Group();
   readonly position = new Vector3();
   /** World-space docking port, refreshed as the station turns. */

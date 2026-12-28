@@ -51,6 +51,29 @@ import { Rng } from '../engine/rng';
 import { add, button, clear, credits, duration, el, hex, iconButton } from './dom';
 import { comfortText } from '../systems/passengers';
 import type { SchoolView } from '../systems/school';
+import type { StoryRun } from '../systems/storyrun';
+import {
+  bossName,
+  clock as raidClock,
+  defenceName,
+  DEFENCES,
+  HEAT_MAX,
+  heatLevel,
+  HOLD_COST,
+  holdBuilt,
+  holdName,
+  holdOpen,
+  HUNTED,
+  NAMED_HUNTERS,
+  nextDefence,
+  objective,
+  payOffPrice,
+  sectorOfHold,
+  SECTORS,
+  stageOf,
+  unwrittenSectors,
+  type SectorDef,
+} from '../systems/story';
 import { iconText } from './icons';
 
 /**
@@ -80,13 +103,18 @@ export interface StationHost {
   sound(kind: 'click' | 'buy' | 'deny'): void;
   /** The flight school lesson in hand, or null once the school is over. */
   school(): SchoolView | null;
+  /** The League's desk: signing on, building a hold, paying for a sector's defence. */
+  league(): StoryRun;
+  /** Lays in a course for a place the League's work is at. */
+  setCourse(id: string): void;
 }
 
-type Tab = 'overview' | 'contracts' | 'market' | 'shipyard' | 'hangar' | 'upgrades' | 'log';
+type Tab = 'overview' | 'contracts' | 'league' | 'market' | 'shipyard' | 'hangar' | 'upgrades' | 'log';
 /** Tab, label, and whether it is offered docked / in flight. */
 const TABS: readonly [Tab, string, boolean, boolean][] = [
   ['overview', 'Overview', false, true],
   ['contracts', 'Contracts', true, false],
+  ['league', 'League', true, true],
   ['market', 'Market', true, false],
   ['shipyard', 'Shipyard', true, true],
   ['hangar', 'Hangar', true, false],
@@ -162,9 +190,26 @@ export class StationScreen {
   show(station: StationDef, notes: string[]): void {
     this.station = station;
     this.notes = notes;
-    this.tab = 'contracts';
-    this.title.textContent = station.name;
+    // A hold has no board and no market: what it is for is on the League's page.
+    this.tab = sectorOfHold(station.id) ? 'league' : 'contracts';
     this.present();
+  }
+
+  /** The hold docked at, if it is one, and whether it has been built yet. */
+  private hold(): { sector: SectorDef; built: boolean } | null {
+    const sector = this.station ? sectorOfHold(this.station.id) : undefined;
+    return sector ? { sector, built: holdBuilt(this.host.save().story.sectors[sector.id]!) } : null;
+  }
+
+  /** Which tabs are offered here, and what the place is called. A rock just cleared has a berth and nothing else. */
+  private offer(): void {
+    const docked = this.station !== null;
+    const hold = this.hold();
+    for (const tab of Array.from(this.tabsEl.children) as HTMLElement[]) {
+      const def = TABS.find((t) => t[0] === tab.dataset.tab)!;
+      tab.hidden = hold ? !(def[0] === 'league' || def[0] === 'log' || (def[0] === 'upgrades' && hold.built)) : !(docked ? def[2] : def[3]);
+    }
+    if (this.station) this.title.textContent = hold ? holdName(hold.sector, this.host.save().story.sectors[hold.sector.id]!) : this.station.name;
   }
 
   /** Opens the parts of the screen that travel with the ship. */
@@ -178,10 +223,7 @@ export class StationScreen {
 
   private present(): void {
     const docked = this.station !== null;
-    for (const tab of Array.from(this.tabsEl.children) as HTMLElement[]) {
-      const def = TABS.find((t) => t[0] === tab.dataset.tab)!;
-      tab.hidden = !(docked ? def[2] : def[3]);
-    }
+    this.offer();
     this.closeButton.hidden = docked;
     this.launchButton.hidden = !docked;
     this.backButton.hidden = docked;
@@ -221,6 +263,7 @@ export class StationScreen {
     if (this.tab === 'overview') this.renderOverview();
     else if (this.tab === 'hangar' && station) this.renderHangar(station);
     else if (this.tab === 'contracts' && station) this.renderContracts(station);
+    else if (this.tab === 'league') this.renderLeague();
     else if (this.tab === 'market' && station) this.renderMarket(station);
     else if (this.tab === 'shipyard') this.renderShipyard();
     else if (this.tab === 'log') this.renderLog();
@@ -249,6 +292,133 @@ export class StationScreen {
       this.host.changed();
     }
     this.render();
+  }
+
+  // --- The League ---------------------------------------------------------------
+
+  private renderLeague(): void {
+    const host = this.host;
+    const save = host.save();
+    const story = save.story;
+    const league = host.league();
+    const body = this.body;
+    const docked = this.station !== null;
+    const hold = this.hold();
+    if (this.notes.length) {
+      for (const note of this.notes) body.appendChild(el('p', '', note));
+      this.notes = [];
+    }
+    const row = (name: string, desc: string, ...right: (HTMLElement | null)[]): HTMLElement => {
+      const line = el('div', 'row');
+      const text = el('div', 'grow');
+      add(text, el('div', 'name', name));
+      if (desc) text.appendChild(el('div', 'desc', desc));
+      line.appendChild(text);
+      for (const item of right) if (item) line.appendChild(item);
+      body.appendChild(line);
+      return line;
+    };
+    const course = (id: string): HTMLButtonElement =>
+      button('pill small', 'Set course', () => {
+        host.sound('click');
+        host.setCourse(id);
+        this.notes = ['Course laid in. It is on your display when you launch.'];
+        this.render();
+      });
+
+    if (!story.joined) {
+      body.appendChild(el('h3', '', 'The League of Free Stations'));
+      body.appendChild(el('p', '', 'Pirate gangs and three alien powers hold the outer lanes, and every hauler that flies them pays or burns. The free stations have had enough, and they are hiring.'));
+      body.appendChild(el('p', 'muted', 'Fly for the League and win the lanes back, one sector at a time: scout it, take a rock for a hold, starve the gang, and break it. A freed sector is safe to cross. Keeping it is another matter.'));
+      const join = button('pill small', 'Sign on', () => this.act(league.join()));
+      join.dataset.act = 'join';
+      join.disabled = !docked;
+      row('Cmdr Ines Okafor', docked ? 'First work: the Tempest Trojans, held by the Blackwake gang.' : 'Dock at any station to sign on.', join);
+      return;
+    }
+
+    // How badly they want the pilot.
+    const level = heatLevel(story.heat);
+    const meter = el('div', 'meter');
+    const fill = el('div', `meter-fill${story.heat >= HUNTED ? ' hot' : ''}`);
+    fill.style.width = `${Math.round((story.heat / HEAT_MAX) * 100)}%`;
+    meter.appendChild(fill);
+    const price = payOffPrice(story.heat);
+    let pay: HTMLButtonElement | null = null;
+    if (docked && !hold && story.heat >= 1) {
+      pay = button('pill small', `Pay off ${credits(price)}`, () => this.act(league.payOff()));
+      pay.dataset.act = 'payoff';
+      pay.disabled = save.credits < price;
+    }
+    const heat = row(`Heat: ${level}`, story.heat >= HUNTED ? 'The gangs are paying hunters to find you. It cools as you fly, and faster in port.' : 'Hurt the gangs and they pay hunters to find you. It cools as you fly, and faster in port.', meter, pay);
+    heat.classList.add('standing');
+    for (const id of story.hunters) {
+      const hunter = NAMED_HUNTERS[id];
+      if (hunter) row(hunter.name, `Hunting you. ${credits(hunter.bounty)} from the League when brought down.`, el('span', 'tag pricey', 'Hunting'));
+    }
+    for (const id of story.huntersDown) {
+      const hunter = NAMED_HUNTERS[id];
+      if (hunter) row(hunter.name, 'Brought down.', el('span', 'tag on', 'Down'));
+    }
+
+    for (const sector of SECTORS) {
+      const record = story.sectors[sector.id]!;
+      const stage = stageOf(sector, record);
+      const state = record.free ? (record.raid > 0 ? `Raid: ${raidClock(record.raid)} of flying left` : 'Free') : `Held by ${record.lost > 0 ? bossName(sector, record) : sector.holder}`;
+      body.appendChild(el('h3', '', `${sector.name} \u00b7 ${state}`));
+
+      if (record.free && record.raid > 0) {
+        row('Raiders are in the sector', 'Go there and break them before the time runs out, or the gang has it back.', course(holdOpen(record) ? sector.hold.id : sector.anchor));
+      }
+
+      // The missions, in order: done, in hand, and still to come.
+      sector.chain.forEach((entry, index) => {
+        if (index < record.stage || record.free) {
+          row(entry.title, '', el('span', 'tag on', 'Done'));
+        } else if (stage && index === record.stage) {
+          const line = row(entry.title, `${entry.by}: ${entry.brief}`, el('span', 'tag cheap', 'Now'));
+          line.classList.add('league-now');
+          const building = entry.kind === 'hold' && record.step === 1;
+          if (building && hold?.sector === sector) {
+            const ore = save.cargo.ore ?? 0;
+            const build = button('pill small', 'Build', () => {
+              const result = league.buildHold(sector.id);
+              if (result === 'ok') this.notes = [`${sector.hold.name} is yours. Repairs and missiles are under Upgrades, and this is where you wake if you are shot down.`];
+              this.offer();
+              this.act(result === 'ok');
+            });
+            build.dataset.act = 'build';
+            build.disabled = save.credits < HOLD_COST.credits || ore < HOLD_COST.ore;
+            row('Build the hold', `${credits(HOLD_COST.credits)} and ${HOLD_COST.ore} ore. You have ${credits(save.credits)} and ${ore} ore.${ore < HOLD_COST.ore ? ' The rocks round here are full of it: break a few.' : ''}`, build);
+          } else {
+            const where = entry.kind === 'assault' ? sector.lair : holdOpen(record) ? sector.hold.id : sector.anchor;
+            row('Next', `${objective(sector, record)}.`, course(where));
+          }
+        } else {
+          const line = row(entry.title, '');
+          line.classList.add('unknown');
+        }
+      });
+
+      // What has been paid for to keep it. Bought once, and kept even if the sector is lost and won again.
+      if (record.free || record.defence > 0) {
+        row('Defence', record.defence > 0 ? `${defenceName(record.defence)}${record.free ? '' : ': stands again when the sector is won back'}` : 'None. A raid nobody answers takes the sector back.', el('span', record.defence > 0 ? 'tag on' : 'tag pricey', record.defence > 0 ? defenceName(record.defence) : 'Open'));
+      }
+      const next = nextDefence(record);
+      if (next) {
+        const buy = button('pill small', 'Buy', () => this.act(league.buyDefence(sector.id)));
+        buy.dataset.act = 'defence';
+        buy.disabled = !docked || save.credits < next.price;
+        row(next.name, docked ? next.text : `${next.text} Bought at any port.`, el('div', 'price', credits(next.price)), buy);
+        for (const later of DEFENCES.filter((d) => d.level > next.level)) row(later.name, later.text, el('div', 'price', credits(later.price))).classList.add('unknown');
+      }
+    }
+
+    const rest = unwrittenSectors();
+    if (rest.length) {
+      body.appendChild(el('h3', '', 'Still held'));
+      body.appendChild(el('p', 'muted', `${rest.map((ground) => `${ground.name} (${ground.holder})`).join(', ')}. The League has no plan for these yet.`));
+    }
   }
 
   // --- Overview (in flight) ----------------------------------------------------

@@ -11,6 +11,7 @@ import { cleanGhost, type GhostRun } from './ghost';
 import { cleanHangar, type StoredShip } from './hangar';
 import { cleanLayout, type ControlLayout } from './layout';
 import { cleanSchool, freshSchool, type SchoolRecord } from './school';
+import { cleanStory, freshStory, openHolds, type StoryRecord } from './story';
 
 /**
  * Persistent player progress. Everything is plain JSON in localStorage (which
@@ -106,6 +107,8 @@ export interface SaveData {
   tutorial: boolean;
   /** Flight school: which lesson the pilot is on. */
   school: SchoolRecord;
+  /** The League's war for the lanes: sectors won, holds built, and how badly the gangs want the pilot. */
+  story: StoryRecord;
   settings: Settings;
 }
 
@@ -166,6 +169,7 @@ export function defaultSave(): SaveData {
     playTime: 0,
     tutorial: false,
     school: freshSchool(),
+    story: freshStory(),
     settings: { ...DEFAULT_SETTINGS, layout: {} },
   };
 }
@@ -228,9 +232,12 @@ export function sanitizeSave(raw: unknown): SaveData {
   save.missiles = Math.round(num(r.missiles, base.missiles, 0, MAX_MISSILES));
   save.hull = num(r.hull, 1, 0.05, 1);
   save.discovered = [...new Set([...base.discovered, ...stringList(r.discovered, (id) => navIds.has(id))])];
-  save.station = typeof r.station === 'string' && stationIds.has(r.station) ? r.station : base.station;
-  // Stored ships follow the same rules as the one being flown: owned parts, owned guns.
-  save.hangar = cleanHangar(r.hangar, save.station);
+  save.story = cleanStory(r.story);
+  // A pilot may wake at a station, or at a hold of their own.
+  const holds = openHolds(save.story);
+  save.station = typeof r.station === 'string' && (stationIds.has(r.station) || holds.includes(r.station)) ? r.station : base.station;
+  // Stored ships follow the same rules as the one being flown: owned parts, owned guns. They are kept at stations, never at a hold.
+  save.hangar = cleanHangar(r.hangar, stationIds.has(save.station) ? save.station : base.station);
   for (const stored of save.hangar) {
     for (const slot of SLOTS) if (!save.ownedParts.includes(stored.ship[slot])) stored.ship[slot] = DEFAULT_SHIP[slot];
     if (!save.ownedWeapons.includes(stored.weapon)) stored.weapon = 'pulse';

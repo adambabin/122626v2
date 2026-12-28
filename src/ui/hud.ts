@@ -60,6 +60,13 @@ export class Hud {
   private readonly targetName = el('div', 'target-name');
   private readonly targetBars: HTMLElement[] = [];
   private readonly missionsEl = el('div', 'missions');
+  /** Someone speaking on the radio: who, and what they say. One at a time; the rest wait their turn. */
+  private readonly radioEl = el('div', 'radio');
+  private readonly radioWho = el('b');
+  private readonly radioText = el('span');
+  private readonly radioQueue: { who: string; text: string }[] = [];
+  private radioTimer = 0;
+  private radioBusy = false;
   private readonly hintEl = el('div', 'hint');
   private readonly reticle = el('div', 'reticle');
   private readonly lead = el('div', 'lead');
@@ -106,7 +113,9 @@ export class Hud {
     this.radarCtx = this.radar.getContext('2d');
 
     const nav = el('div', 'hud-nav');
-    add(nav, this.navName, this.navSub, this.raceEl, this.warningEl, this.toasts);
+    add(this.radioEl, this.radioWho, this.radioText);
+    this.radioEl.hidden = true;
+    add(nav, this.navName, this.navSub, this.raceEl, this.warningEl, this.toasts, this.radioEl);
 
     const speedBox = this.speedBox;
     add(speedBox, this.speedEl, this.speedSub);
@@ -301,6 +310,49 @@ export class Hud {
     while (this.toasts.childElementCount > (this.mode === 'full' ? 3 : 2)) this.toasts.firstElementChild?.remove();
     window.setTimeout(() => node.classList.add('out'), hold);
     window.setTimeout(() => node.remove(), hold + 500);
+  }
+
+  /**
+   * A line spoken on the radio. Each stays up long enough to read, and one
+   * that comes while another is up waits for it.
+   * @returns true when it is shown at once, so that it can be given a sound
+   */
+  radio(who: string, text: string): boolean {
+    const queue = this.radioQueue;
+    // Talk must keep up with the flying: with two already waiting, the older of them is stale by the time it would be heard.
+    if (queue.length >= 2) queue.shift();
+    queue.push({ who, text });
+    if (this.radioBusy) return false;
+    this.nextRadio();
+    return true;
+  }
+
+  private nextRadio(): void {
+    const line = this.radioQueue.shift();
+    window.clearTimeout(this.radioTimer);
+    this.radioBusy = line !== undefined;
+    this.radioEl.hidden = !line;
+    if (!line) return;
+    this.radioWho.textContent = line.who;
+    this.radioText.textContent = line.text;
+    // Start the card's entrance again for each speaker.
+    this.radioEl.classList.remove('in');
+    void this.radioEl.offsetWidth;
+    this.radioEl.classList.add('in');
+    // Long enough to read; shorter when someone else is waiting to speak, so the talk keeps up with the flying.
+    const hold = Math.min(6500, 1800 + line.text.length * 36);
+    this.radioTimer = window.setTimeout(() => this.nextRadio(), this.radioQueue.length ? hold * 0.7 : hold);
+  }
+
+  /** What is on the radio just now, for tests: 'who: text', or '' when it is quiet. */
+  get radioLine(): string {
+    return this.radioBusy ? `${this.radioWho.textContent}: ${this.radioText.textContent}` : '';
+  }
+
+  /** Cuts the radio off: the pilot has docked, or is no longer there to hear it. */
+  hushRadio(): void {
+    this.radioQueue.length = 0;
+    this.nextRadio();
   }
 
   flashDamage(): void {

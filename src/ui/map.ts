@@ -1,6 +1,6 @@
 import type { Vector3 } from 'three';
 import { arrived, between, carriesOn, centredOn, CHART, doubleTap, fitting, framed, knots, leaned, neighbourhood, nextInKnot, opens, placeLabel, project, scaleBar, slid, touched, turned, zoomed, type ChartSize, type ChartView, type Knot, type LabelBox, type Mark } from '../systems/chart';
-import { BODIES, bodyById, bodyPosition, CLOUDS, FIELDS, gateById, gateIn, navPoints, routeDistance, starAt, starById, starOf, starPosition, STARS, type NavPoint, type StarDef } from '../world/data';
+import { BODIES, bodyById, bodyPosition, CLOUDS, extraNavPoints, FIELDS, gateById, gateIn, navPointById, navPoints, routeDistance, starAt, starById, starOf, starPosition, STARS, type NavPoint, type StarDef } from '../world/data';
 import { add, button, clear, clock, distance, el, hex, iconButton, onPress } from './dom';
 
 /**
@@ -33,6 +33,18 @@ export interface MapState {
   raceBest: Readonly<Record<string, number>>;
   /** By station id: what in the hold sells best there, as lines ready to show. */
   sales: Readonly<Record<string, readonly string[]>>;
+  /** Ground somebody holds, or that has been won back: drawn as rings on the chart. */
+  sectors: readonly MapSector[];
+}
+
+export interface MapSector {
+  name: string;
+  centre: Vector3;
+  radius: number;
+  /** Held by an enemy, free, or free and being raided. */
+  standing: 'held' | 'free' | 'raid';
+  /** A few words under the name: who holds it, or how long a raid has left. Empty for ground with no story yet. */
+  note: string;
 }
 
 export interface MapHost {
@@ -142,7 +154,7 @@ export class MapScreen {
   show(state: MapState): void {
     this.state = state;
     this.overlay.hidden = false;
-    const target = state.navTarget ? navPoints().find((p) => p.id === state.navTarget) : undefined;
+    const target = state.navTarget ? navPointById(state.navTarget) : undefined;
     this.selected = target ?? null;
     this.turnTo(starAt(state.player), true);
   }
@@ -170,7 +182,8 @@ export class MapScreen {
     const far = this.far();
     this.other.hidden = !this.known(far);
     this.other.setAttribute('aria-label', `Chart of the ${far.name} system`);
-    this.points = navPoints().filter((p) => starAt(p.pos) === star && (p.type !== 'poi' || state.discovered.has(p.id) || state.revealed.has(p.id)));
+    // A hold of the pilot's own is on the chart with the stations.
+    this.points = [...navPoints(), ...extraNavPoints()].filter((p) => starAt(p.pos) === star && (p.type !== 'poi' || state.discovered.has(p.id) || state.revealed.has(p.id)));
     this.fit();
     this.buildList();
     this.renderInfo();
@@ -415,6 +428,9 @@ export class MapScreen {
     this.info.appendChild(el('p', 'muted', `${TYPE_LABEL[point.type]} · ${distance(this.range(point))}${away ? ' by the gate' : ''}${visited ? '' : ' · unvisited'}`));
     this.info.appendChild(el('p', '', visited || point.type === 'station' ? point.blurb : 'No survey data yet. Fly there to chart it.'));
     for (const line of state.sales[point.id] ?? []) this.info.appendChild(el('p', 'tip', line));
+    // Whose ground it stands on, where the League's war has reached it.
+    const ground = state.sectors.find((sector) => sector.note && sector.centre.distanceToSquared(point.pos) <= sector.radius * sector.radius);
+    if (ground) this.info.appendChild(el('p', ground.standing === 'free' ? 'tip' : 'warn', `${ground.name}: ${ground.note.charAt(0).toLowerCase()}${ground.note.slice(1)}`));
     if (point.type === 'race') {
       const best = state.raceBest[point.id];
       this.info.appendChild(el('p', 'muted', best ? `Your best: ${clock(best)}` : 'No time set. Fly through the green gate to start.'));
@@ -568,11 +584,38 @@ export class MapScreen {
       ctx.fill();
     }
 
+    // Whose ground it is: a broken red ring round what an enemy holds, a green one round what has been won back.
+    for (const sector of state.sectors) {
+      if (starAt(sector.centre) !== this.view) continue;
+      const c = at(sector.centre.x, sector.centre.y, sector.centre.z);
+      // From far off a sector is a speck: it is still drawn, as a small ring that says whose it is.
+      const r = Math.max(sector.note ? 7 : 4, sector.radius / view.scale);
+      if (r > 4000) continue;
+      const colour = sector.standing === 'free' ? '90,255,160' : sector.standing === 'raid' ? '255,190,90' : '255,90,74';
+      ctx.lineWidth = sector.note ? 1.5 : 1;
+      ctx.strokeStyle = `rgba(${colour},${sector.note ? 0.7 : 0.32})`;
+      ctx.fillStyle = `rgba(${colour},${sector.note ? 0.07 : 0.03})`;
+      ctx.setLineDash(sector.standing === 'free' ? [] : [6, 5]);
+      ctx.beginPath();
+      ctx.ellipse(c.x, c.y, r, Math.max(2, r * Math.max(lean, 0.5)), 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.setLineDash([]);
+      // Named only once the ring is big enough to carry the words.
+      if (sector.note && r > 34) {
+        ctx.fillStyle = `rgba(${colour},0.9)`;
+        ctx.textAlign = 'center';
+        ctx.fillText(sector.note, c.x, c.y + Math.max(2, r * Math.max(lean, 0.5)) + 9);
+        ctx.textAlign = 'left';
+      }
+    }
+    ctx.lineWidth = 1;
+
     // Course line: the leg of the course that lies on this chart. A course to the other system
     // runs from the ship to the gate here, and from the gate there to where it ends.
     const here = starAt(state.player) === this.view;
     const player = at(state.player.x, state.player.y, state.player.z);
-    const target = state.navTarget ? navPoints().find((p) => p.id === state.navTarget) : null;
+    const target = state.navTarget ? (navPointById(state.navTarget) ?? null) : null;
     if (target) {
       const gate = gateIn(this.view).pos;
       const ends = starAt(target.pos) === this.view;

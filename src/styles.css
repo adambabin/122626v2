@@ -475,6 +475,45 @@ button {
   opacity: 0;
 }
 
+/* The League's page: the mission in hand stands out from those done and those to come. */
+.row.league-now {
+  border-left: calc(var(--u) * 0.4) solid var(--accent);
+  padding-left: calc(var(--u) * 1.2);
+}
+
+.meter-fill.hot {
+  background: #ff5a4a;
+}
+
+/* A voice on the radio: who is speaking, then what they say, under the notes at the top of the view. */
+.radio {
+  margin: calc(var(--u) * 0.8) auto 0;
+  width: max-content;
+  max-width: min(44vw, calc(var(--u) * 62));
+  padding: calc(var(--u) * 0.8) calc(var(--u) * 1.6);
+  border-radius: calc(var(--u) * 1.4);
+  background: rgba(8, 14, 24, 0.82);
+  border: 1px solid rgba(120, 200, 255, 0.45);
+  border-left: calc(var(--u) * 0.5) solid var(--accent);
+  font-size: calc(var(--u) * 1.4);
+  line-height: 1.35;
+  text-align: left;
+  text-shadow: none;
+}
+
+.radio.in {
+  animation: toast-in 0.25s ease-out;
+}
+
+.radio b {
+  display: block;
+  color: var(--accent);
+  font-size: calc(var(--u) * 1.15);
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
 @keyframes toast-in {
   from {
     opacity: 0;
@@ -2172,6 +2211,13 @@ input[type='range']::-webkit-slider-thumb {
   font-size: calc(var(--u) * 1.4);
 }
 
+/* Ground an enemy holds, or raiders are in. */
+.map-info p.warn {
+  margin: calc(var(--u) * 0.4) 0;
+  color: #ffc4bd;
+  font-size: calc(var(--u) * 1.4);
+}
+
 /* --- Livery ----------------------------------------------------------------- */
 
 .seg.patterns {
@@ -2650,6 +2696,10 @@ input[type='range']::-webkit-slider-thumb {
 .tall .hint {
   white-space: normal;
   text-align: center;
+}
+
+.tall .radio {
+  max-width: 86vw;
 }
 
 .tall .toast {

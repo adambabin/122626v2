@@ -1231,13 +1231,22 @@ try {
     await until((s) => s.inbound === 0, 'the missile never arrived', 15_000);
     const hurt = await health();
     expect(hurt < before - 20, `a missile left alone should hurt (${before} -> ${hurt})`);
+    // The button is put away with the missile it was lit for. Waiting for that also keeps the next wait honest:
+    // a light left over from the first missile would be taken for the second, and the flare let go far too soon.
+    await eventually(async () => await page.locator('.btn-flare').isHidden(), 'the flare button should be put away once the missile has gone');
+    const fooled = (await state()).fooled;
     // The next one: wait for the button to light, then let a flare go.
     await page.evaluate(() => window.vg18.debugSeeker(3200));
-    await page.waitForSelector('.btn-flare.flare-ready', { timeout: 10_000 });
+    await page.waitForSelector('.btn-flare.flare-ready', { timeout: 10_000 * PATIENCE });
     // By position, as a thumb would: the lit button pulses, which a scripted tap waits out for ever.
     const box = await page.locator('.btn-flare').boundingBox();
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
-    await until((s) => s.fooled === 1, 'the flare did not draw the missile off', 10_000);
+    try {
+      await until((s) => s.fooled === fooled + 1, 'the flare did not draw the missile off', 10_000);
+    } catch (error) {
+      const s = await state();
+      throw new Error(`${error.message} (fooled ${s.fooled}, inbound ${s.inbound}, button "${await page.locator('.btn-flare').getAttribute('class')}")`);
+    }
     await until((s) => s.inbound === 0, 'the fooled missile should stop hunting the ship');
     expect((await health()) >= hurt, 'a fooled missile should do no harm');
     await eventually(async () => await page.locator('.btn-flare').isHidden(), 'the flare button should go away with the missile');
@@ -2099,6 +2108,211 @@ try {
     expect(wide.fire > 844 * 0.7 && wide.lift === 0 && wide.fov < 85, `on its side the game should be as it was (${JSON.stringify(wide)})`);
     expect(wide.taps.burn === 0 && wide.taps.braking === false, 'nothing a tap left running should outlast turning the phone');
     expect((await glError()) === 0, 'turning the phone raised a graphics error');
+  });
+
+  await step('flies for the League: scouts a sector, builds a hold in it, breaks the gang, and then has to keep it', async () => {
+    const story = () => page.evaluate(() => window.vg18.debugStory());
+    const untilStory = async (predicate, message, timeout = 30_000) => {
+      const start = Date.now();
+      for (;;) {
+        const s = await story();
+        if (predicate(s)) return s;
+        if (Date.now() - start > timeout * PATIENCE) throw new Error(`${message} (${JSON.stringify({ sector: s.sectors.trojans, run: s.run, objective: s.objective, radio: s.radio })})`);
+        await wait(150);
+      }
+    };
+    const dock = async (where) => {
+      await page.locator('.btn-dock').waitFor({ state: 'visible', timeout: 10_000 * PATIENCE }).catch(() => expect(false, `no berth was offered at ${where}`));
+      await tap('.btn-dock');
+      await until((s) => s.mode === 'docked', `did not dock at ${where}`, 60_000);
+    };
+    const launch = async () => {
+      await tap('.float-action:has-text("Launch")');
+      await until((s) => s.mode === 'flight' && s.departing, 'did not launch');
+      await page.touchscreen.tap(420, 150);
+      await until((s) => s.mode === 'flight' && !s.departing, 'the departure did not end');
+    };
+    const text = (selector) => page.evaluate((sel) => document.querySelector(sel)?.textContent ?? '', selector);
+
+    // Nothing of it until the pilot signs on, which is done at a station.
+    const fresh = await story();
+    expect(fresh.joined === false && fresh.objective === null && fresh.targets.length === 0, `the League should ask nothing of a pilot who has not signed on: ${JSON.stringify(fresh)}`);
+    expect(fresh.holds.length === 1 && fresh.holds[0].shut === true && fresh.holds[0].name === 'Old survey outpost', `the rock should be nobody's yet: ${JSON.stringify(fresh.holds)}`);
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugSetCourse(null); window.vg18.debugTeleport('meridia-orbital', 400); });
+    await dock('Meridia Orbital');
+    await eventually(async () => (await text('.overlay.clear .panel.left .panel-body')).includes('League of Free Stations is asking for pilots'), 'the notice board should say the League is hiring');
+    await tap('.tab[data-tab="league"]');
+    await eventually(async () => (await page.locator('button[data-act="join"]').count()) === 1, 'the League tab should offer to sign the pilot on');
+    await tap('button[data-act="join"]');
+    const joined = await untilStory((s) => s.joined, 'signing on did nothing');
+    expect(joined.objective?.title === 'Eyes on the Trojans' && joined.targets[0]?.label === 'Listening point 1', `the first job should be the scouting: ${JSON.stringify(joined.objective)}`);
+    await eventually(async () => (await text('.overlay.clear .panel.left .panel-body')).includes('Held by the Blackwake gang') && (await text('.overlay.clear .panel.left .panel-body')).includes('Break the Tallyman'), 'the League tab should lay out the sector and its five missions');
+    await page.screenshot({ path: `${shots}smoke-league.png` });
+    await launch();
+    // What was said in port is heard on the way out.
+    await untilStory((s) => s.radio.startsWith('Cmdr Okafor: '), 'nobody came on the radio after launch', 10_000);
+    await eventually(async () => await page.locator('.radio').isVisible(), 'the radio card is not on screen');
+
+    // Scout: hold at each listening point until it is scanned.
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStoryGo(500); });
+      await untilStory((s) => s.sectors.trojans.stage > 0 || s.sectors.trojans.step > i, `listening point ${i + 1} was not scanned`, 20_000);
+    }
+    const scouted = await story();
+    expect(scouted.sectors.trojans.stage === 1 && scouted.heat > 0, `scouting should lead to the hold, and be noticed: ${JSON.stringify(scouted.sectors.trojans)}`);
+    const paid = await state();
+
+    // The hold: shut until its lookouts are driven off, then a berth and nothing more until it is paid for.
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStoryGo(900); });
+    await wait(600);
+    expect(await page.locator('.btn-dock').isHidden(), 'a rock still in the gang\'s hands should not offer a berth');
+    await untilStory((s) => s.run.scene === 'lookouts' && s.run.left === 3, 'the lookouts never came out');
+    expect((await story()).quiet === true, 'no chance meetings should be laid on top of the story\'s own fight');
+    expect((await page.evaluate(() => window.vg18.debugStoryKill(3))) === 3, 'three lookouts should have been there to shoot down');
+    const cleared = await untilStory((s) => s.sectors.trojans.step === 1, 'the rock was not counted as cleared');
+    expect(cleared.holds[0].shut === false && cleared.holds[0].lively === false, `a cleared rock should open, and still be a ruin: ${JSON.stringify(cleared.holds)}`);
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStoryGo(900); });
+    await dock('the old outpost');
+    await eventually(async () => (await text('.overlay.clear .panel.left .panel-head h2')) === 'Old survey outpost', 'the ruin should go by its own name');
+    expect(await page.locator('.tab[data-tab="market"]').isHidden() && await page.locator('.tab[data-tab="upgrades"]').isHidden() && await page.locator('.tab[data-tab="league"]').isVisible(), 'a ruin has no market and no workshop');
+    // Not without the ore.
+    await page.evaluate(() => { window.vg18.debugCredits(5000); window.vg18.debugStorySet({ ore: 0 }); });
+    await tap('.tab[data-tab="log"]');
+    await tap('.tab[data-tab="league"]');
+    await eventually(async () => await page.locator('button[data-act="build"]').isDisabled(), 'the hold should not be built without ore');
+    await page.evaluate(() => window.vg18.debugStorySet({ ore: 5 }));
+    await tap('.tab[data-tab="log"]');
+    await tap('.tab[data-tab="league"]');
+    const before = await state();
+    await tap('button[data-act="build"]');
+    const built = await untilStory((s) => s.sectors.trojans.hold === 2, 'paying for the hold did not build it');
+    const after = await state();
+    expect(after.credits === before.credits - 2000 && built.ore === 1, `the hold should cost 2,000 credits and 4 ore (${before.credits} -> ${after.credits}, ore ${built.ore})`);
+    expect(built.holds[0].name === 'Trojan Hold' && built.holds[0].lively === true && built.station === 'trojan-hold', `the rock should be the pilot's own port now: ${JSON.stringify(built.holds)}`);
+    await eventually(async () => (await text('.overlay.clear .panel.left .panel-head h2')) === 'Trojan Hold' && await page.locator('.tab[data-tab="upgrades"]').isVisible(), 'the built hold should take its name and open its workshop');
+    await page.screenshot({ path: `${shots}smoke-hold.png` });
+    // The game is kept: a pilot who closes it here wakes here.
+    const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('vg18.save') ?? '{}'));
+    expect(kept.station === 'trojan-hold' && kept.story?.sectors?.trojans?.hold === 2, 'the hold should be written into the saved game');
+    await launch();
+
+    // Sabotage: each tender is moored with two guards; it is the tender that counts.
+    for (let i = 0; i < 3; i++) {
+      await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStoryGo(1500); });
+      const out = await untilStory((s) => s.run.scene === `tender${i}` && s.run.left === 3, `tender ${i + 1} and her guards never showed`);
+      expect(out.targets[0].label === 'Fuel tender', 'the tender should be marked');
+      if (i === 0) {
+        const moored = await page.evaluate(() => { const tender = window.vg18.combat.enemies.find((enemy) => enemy.name === 'Fuel tender'); return tender ? { speed: tender.stats.maxSpeed, moving: tender.state.velocity.length() } : null; });
+        expect(moored && moored.speed === 0 && moored.moving < 1, `a moored tender should stay moored: ${JSON.stringify(moored)}`);
+      }
+      expect((await page.evaluate(() => window.vg18.debugStoryKill(1))) === 1, 'the tender was not there to burn');
+      await untilStory((s) => s.sectors.trojans.stage === 3 || s.sectors.trojans.step === i + 1, `tender ${i + 1} burning was not counted`);
+    }
+    const starved = await story();
+    expect(starved.sectors.trojans.stage === 3 && starved.hunters.includes('harrow'), `burning the fuel should bring on the rescue and a hunter: ${JSON.stringify(starved.hunters)}`);
+
+    // The hunter the Tallyman pays finds the pilot in open space, a long way from the field.
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStorySet({ hunterAt: 0 }); window.vg18.debugTeleport('ringside', 30000); });
+    const tailed = await untilStory((s) => s.run.hunter === 'Cass Harrow', 'the named hunter never came', 20_000);
+    expect(tailed.sectors.trojans.stage === 3, 'being hunted should not disturb the mission in hand');
+    const purse = (await state()).credits;
+    expect((await page.evaluate(() => window.vg18.debugStoryKill(1))) === 1, 'the hunter was not there to shoot down');
+    const rid = await untilStory((s) => s.huntersDown.includes('harrow'), 'the hunter was not recorded as brought down');
+    expect((await state()).credits === purse + 1800 && rid.hunters.length === 0, 'the League should pay 1,800 for Cass Harrow');
+
+    // Rescue: reach her, hold off two wings, and see her home down the cleared lane.
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStorySet({ hunterAt: 1e9 }); window.vg18.debugStoryGo(900); });
+    const found = await untilStory((s) => s.sectors.trojans.stage === 3 && s.sectors.trojans.step === 1, 'reaching Vale did not start the rescue');
+    // The Trojans are pirate ground, and a wing that met the pilot on the way in is still about. This pilot does not shoot back,
+    // so whatever is not the story's own is waved off: the gang's ordinary wings have steps of their own.
+    const sweep = () => page.evaluate(() => {
+      const game = window.vg18;
+      const cast = new Set(game.storyRun.debugShips());
+      for (const enemy of [...game.combat.enemies]) if (!cast.has(enemy)) game.combat.removeEnemy(enemy);
+    });
+    await sweep();
+    expect((await story()).quiet === true, 'no new wing should arrive by chance while Vale is out');
+    expect(found.run.ward > 0.9 && found.targets[0].label.startsWith('Suri Vale'), `Vale's ship should be out and marked: ${JSON.stringify(found.targets)}`);
+    for (const wave of [2, 3]) {
+      await untilStory((s) => s.run.scene === 'rescue' && s.run.left === wave, `a wing of ${wave} never came for Vale`, 20_000);
+      const hunting = await page.evaluate(() => window.vg18.combat.enemies.filter((enemy) => enemy.huntsWard).length);
+      expect(hunting === wave, `the wing should be after Vale, not the pilot (${hunting} of ${wave})`);
+      await page.evaluate(() => window.vg18.debugStoryKill(9));
+    }
+    await untilStory((s) => s.sectors.trojans.step === 2, 'Vale never got under way', 20_000);
+    // The pilot keeps station on her, inside the lane the survey crews cut through the rock, and shoots down the wing that meets her.
+    let met = false;
+    const home = await (async () => {
+      const start = Date.now();
+      for (;;) {
+        const s = await story();
+        if (s.sectors.trojans.stage !== 3) return s;
+        if (s.sectors.trojans.step !== 2) throw new Error(`Vale was lost on the way home: ${JSON.stringify({ sector: s.sectors.trojans, mode: (await state()).mode })}`);
+        if (Date.now() - start > 120_000 * PATIENCE) throw new Error(`Vale never reached the hold: ${JSON.stringify(s.run)}`);
+        if (s.run.scene === 'rescue' && s.run.ships === 2) met = true;
+        await sweep();
+        await page.evaluate(() => { window.vg18.debugStoryGo(60); window.vg18.debugStoryKill(9); });
+        await wait(300);
+      }
+    })();
+    expect(met, 'no wing met Vale on her way home');
+    expect((await state()).mode === 'flight', 'the lane home should be clear of rock for a pilot who stays beside her');
+    expect(home.sectors.trojans.stage === 4 && home.run.ward === 0 && home.hunters.includes('nine'), `bringing her home should lead to the assault: ${JSON.stringify(home.sectors.trojans)}`);
+
+    // The assault: his screen, then the man himself, and the sector is free.
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStoryGo(3500); });
+    await untilStory((s) => s.run.scene === 'screen' && s.run.left === 4, 'the Tallyman\'s screen never came out');
+    await page.evaluate(() => window.vg18.debugStoryKill(9));
+    await untilStory((s) => s.run.scene === 'boss' && s.run.left === 1, 'the Tallyman never came out himself');
+    const flagship = await page.evaluate(() => { const boss = window.vg18.combat.enemies.find((enemy) => enemy.name === 'The Tallyman'); return boss ? boss.def.kind : null; });
+    expect(flagship === 'carrier', `the Tallyman should fly a carrier, not ${flagship}`);
+    const rich = (await state()).credits;
+    await page.evaluate(() => window.vg18.debugStoryKill(1));
+    const free = await untilStory((s) => s.sectors.trojans.free === true, 'destroying the Tallyman did not free the sector');
+    expect((await state()).credits >= rich + 6000 && free.objective === null && free.sectors.trojans.raidAt > free.playTime, `freeing the sector should pay, and set a raid for later: ${JSON.stringify(free.sectors.trojans)}`);
+    await page.evaluate(() => window.vg18.combat.clear());
+    expect((await story()).quiet === true, 'a freed sector should be quiet to fly in');
+
+    // The chart shows whose ground it is.
+    await page.keyboard.press('KeyM');
+    await eventually(async () => await page.locator('.map-wrap').isVisible(), 'the map did not open');
+    const drawn = await page.evaluate(() => window.vg18.map.state.sectors.filter((sector) => sector.note).map((sector) => `${sector.name}:${sector.standing}:${sector.note}`));
+    expect(drawn.length === 1 && drawn[0] === 'Tempest Trojans:free:Free', `the chart should show the Trojans as free: ${drawn}`);
+    await page.keyboard.press('KeyM');
+    await until((s) => s.mode === 'flight' && !s.paused, 'the map did not close');
+
+    // Keeping it: a raid falls due, the pilot is told, and breaking it pays. A patrol bought first thins the raid.
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugTeleport('trojan-hold', 500); });
+    await dock('Trojan Hold');
+    await eventually(async () => (await text('.overlay.clear .panel.left .panel-body')).includes('Garrison') && (await text('.overlay.clear .panel.left .panel-body')).includes('Fortress'), 'a freed sector should be offered its defences');
+    await page.evaluate(() => window.vg18.debugCredits(8000));
+    await tap('.tab[data-tab="log"]');
+    await tap('.tab[data-tab="league"]');
+    const wealth = (await state()).credits;
+    await tap('button[data-act="defence"]');
+    const guarded = await untilStory((s) => s.sectors.trojans.defence === 1, 'the patrol was not bought');
+    expect((await state()).credits === wealth - 8000, 'a patrol should cost 8,000');
+    expect(guarded.heat < free.heat, 'a berth at the pilot\'s own hold should cool the heat');
+    await page.screenshot({ path: `${shots}smoke-defence.png` });
+    await launch();
+    await page.evaluate(() => { const s = window.vg18.debugStory(); window.vg18.debugStorySet({ raidAt: s.playTime + 0.5 }); });
+    const raided = await untilStory((s) => s.sectors.trojans.raid > 0, 'the raid never began', 15_000);
+    expect(raided.objective?.urgent === true && raided.targets[0]?.label.startsWith('Raid'), `a raid should be put in front of the pilot: ${JSON.stringify(raided.objective)}`);
+    // The garrison is not bought, so it is the pilot's to answer; the patrol has taken one ship off it.
+    const size = Math.max(2, 2 + raided.sectors.trojans.raidStrength - 1);
+    await untilStory((s) => s.run.scene === 'raid' && s.run.left === size, `the raiders (${size} of them) never showed`);
+    const bank = (await state()).credits;
+    await page.evaluate(() => window.vg18.debugStoryKill(9));
+    const held = await untilStory((s) => s.sectors.trojans.raid === 0, 'the raid was not broken');
+    expect(held.sectors.trojans.free === true && (await state()).credits >= bank + 800 && held.sectors.trojans.raidAt > held.playTime, `breaking the raid should keep the sector, pay, and set the next: ${JSON.stringify(held.sectors.trojans)}`);
+
+    // One nobody answers takes the sector back; only the last fight need be won again, and the patrol is kept.
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStorySet({ raid: 0.4 }); window.vg18.debugTeleport('ringside', 30000); });
+    const fallen = await untilStory((s) => s.sectors.trojans.free === false, 'the sector never fell', 15_000);
+    expect(fallen.sectors.trojans.lost === 1 && fallen.sectors.trojans.stage === 4 && fallen.sectors.trojans.defence === 1 && fallen.sectors.trojans.hold === 2, `a fallen sector should want only its last fight again: ${JSON.stringify(fallen.sectors.trojans)}`);
+    expect(fallen.objective?.title === 'Break the Tallyman', 'the pilot should be sent back to Blackwake');
+    await page.evaluate(() => { window.vg18.combat.clear(); window.vg18.debugStorySet({ hunters: [], heat: 0, hunterAt: 1e9 }); window.vg18.debugSetCourse(null); window.vg18.debugTeleport('meridia', 30000); });
+    expect(paid.credits > 0 && (await page.evaluate(() => window.vg18.renderer.gl.getContext().getError())) === 0, 'the story raised a graphics error');
   });
 
   await step('loses the ship in a proper explosion and is issued a replacement', async () => {

@@ -26,8 +26,8 @@ export class WardShip implements PlayerCombatant {
   /** Unit vector of the lane it flies. */
   readonly lane = new Vector3(1, 0, 0);
 
-  constructor(scene: Scene, assets: ShipAssets) {
-    this.model = new ShipModel(assets, LIVERY, { singleGlow: true });
+  constructor(scene: Scene, assets: ShipAssets, livery: ShipConfig = LIVERY) {
+    this.model = new ShipModel(assets, livery, { singleGlow: true });
     this.model.group.scale.setScalar(SCALE);
     this.model.group.visible = false;
     scene.add(this.model.group);

@@ -604,6 +604,13 @@ export class Audio {
     [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => this.tone('sine', f, f, 0.5, 0.11, i * 0.09));
   }
 
+  /** Someone on the radio: the squelch opening, and two short tones. */
+  radio(): void {
+    this.burst(0.07, 0.12, 2600, 1800, 'bandpass');
+    this.tone('sine', 1320, 1320, 0.05, 0.07, 0.06);
+    this.tone('sine', 990, 990, 0.07, 0.07, 0.13);
+  }
+
   /** A flare leaving the tail: a hiss and a pop. */
   flare(): void {
     this.burst(0.5, 0.26, 1800, 7000, 'bandpass');
